@@ -370,6 +370,7 @@ func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_cover()
 	infantry_tests.tick_nade()
 	infantry_tests.tick_bench()
+	infantry_tests.tick_wheels()
 	infantry_tests.tick_yaw()
 	infantry_tests.tick_zoom()
 	infantry_tests.tick_arms()

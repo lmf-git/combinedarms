@@ -19,7 +19,10 @@ extends RefCounted
 
 const REACH := 1.5           # how far from a wall B finds it
 const GAP := 0.08            # his back off it
-const LOW_PROBE := 0.6       # a low wall is solid at this height over his feet
+## Blind, the most the aim is let be off his body's heading.
+const BLIND_TURN := 1.0
+const LOW_PROBE := 0.6
+var _turn_sign := 0.0       # a low wall is solid at this height over his feet
 const HIGH_PROBE := 1.55     # and a high one at this
 const EDGE_STEP := 0.42      # how far along it the end is looked for
 ## Blind fire: how much worse than from the hip.
@@ -251,8 +254,12 @@ func tick(wish: Vector3, delta: float) -> Vector3:
 	# the trigger without them: blind
 	var blind: bool = firing and not aiming and (low or edge != 0)
 	blind_s = move_toward(blind_s, 1.0 if blind else 0.0, delta * 9.0)
+	# at the end of it, round the corner -- low cover too: over the top of
+	# it only where there is no end to go round
+	# (on the sights, up over low cover wherever he is along it)
 	if low:
 		w.stance = 0 if pop else 1
+	if low and edge == 0:
 		pose = Vector2(0.0, blind_s)
 	else:
 		pose = Vector2(_corner_side(body_yaw) * blind_s, 0.0)
@@ -267,6 +274,23 @@ func tick(wish: Vector3, delta: float) -> Vector3:
 func face(delta: float) -> float:
 	var out_yaw: float = atan2(-n.x, -n.z)
 	var want: float = w.yaw if pop_s > 0.5 else out_yaw
+	if blind_s <= 0.05:
+		_turn_sign = 0.0
+	# Firing blind he turns as far as he must for his arms to reach the
+	# weapon pointed where he is looking: with his back square to the wall a
+	# rifle aimed back over it was held behind his own head, the arms wrung
+	# through it. As near his back to the wall as that allows.
+	if blind_s > 0.05 and pop_s <= 0.5:
+		var off: float = wrapf(out_yaw - w.yaw, -PI, PI)
+		# which way round, kept: aimed straight back over the wall it is a
+		# tie, and the kick of every round had him swing from one side to
+		# the other
+		if _turn_sign == 0.0:
+			_turn_sign = signf(off + 1e-4)
+		elif signf(off) != _turn_sign and absf(off) > PI - 0.6:
+			off -= signf(off) * TAU
+		var turned: float = w.yaw + clampf(off, -BLIND_TURN, BLIND_TURN)
+		want = lerp_angle(out_yaw, turned, clampf(blind_s * 1.5, 0.0, 1.0))
 	body_yaw = lerp_angle(body_yaw, want, clampf(delta * 10.0, 0.0, 1.0))
 	return body_yaw
 

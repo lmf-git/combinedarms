@@ -59,8 +59,7 @@ var _wreck_at := Vector3.INF
 
 func _place_wreck_box() -> void:
 	if _wreck_box >= 0:
-		Obstacles.remove(_wreck_box)
-		_wreck_box = -1
+		_drop_wreck_box()
 	var size := Vector3(3.4, 2.0, 7.0)
 	for c in get_children():
 		if c is CollisionShape3D and (c as CollisionShape3D).shape is BoxShape3D:
@@ -82,8 +81,18 @@ func _keep_wreck_box() -> void:
 
 func _exit_tree() -> void:
 	if _wreck_box >= 0:
-		Obstacles.remove(_wreck_box)
-		_wreck_box = -1
+		_drop_wreck_box()
+
+## The wreck's box gone from where it was -- moved with it, or the wreck
+## cleared away -- and whatever was lying on top of it falls: a wheel thrown
+## onto the roof stayed up where the roof had been.
+func _drop_wreck_box() -> void:
+	var c: Vector3 = Obstacles.centre_of(_wreck_box)
+	var h: Vector2 = Obstacles.half_of(_wreck_box)
+	var yaw: float = Obstacles.yaw_of(_wreck_box)
+	Obstacles.remove(_wreck_box)
+	_wreck_box = -1
+	Effects.wake_debris(Transform3D(Basis(Vector3.UP, yaw), c), h, -INF)
 var _burn := 0.0
 var _fire: GPUParticles3D
 var _wreck_smoke: GPUParticles3D

@@ -1524,6 +1524,21 @@ class Debris extends Node3D:
 			floor_y = maxf(floor_y, Sim.sea_surface(global_position.x,
 				global_position.z))
 		floor_y += rest_offset
+		if global_position.y <= floor_y and _floor_n < 12 and _floor_y > -INF:
+			# Landing: on what is under it now, not what was under it a few
+			# ticks ago. Off the edge of a wreck's roof between two asks it
+			# came down on the roof's height a stride past the roof -- a
+			# wheel asleep in the air beside the car it came off.
+			var fresh: float = maxf(Sim.height_at(gp.x, gp.z),
+				Obstacles.floor_under(gp.x, gp.z, gp.y + reach_up))
+			if fresh < _floor_y - 0.02:
+				_floor_y = fresh
+				_floor_at = Vector2(gp.x, gp.z)
+				_floor_q = gp.y
+				_floor_n = 12
+				floor_y = fresh + rest_offset
+				if floats:
+					floor_y = maxf(floor_y, Sim.sea_surface(gp.x, gp.z) + rest_offset)
 		if global_position.y <= floor_y:
 			global_position.y = floor_y
 			if vel.y < -1.2:

@@ -116,10 +116,16 @@ func parse_arg(a: String) -> bool:
 	elif a == "--busttest":
 		_race_test = true
 		_bust_test = true
+	elif a == "--wheeltest":
+		_wheel_test = true
 	elif a == "--benchtest":
 		_bench_test = true
 	elif a == "--covertest":
 		_cover_test = true
+	elif a.begins_with("--covertest="):
+		_cover_test = true
+		_cover_shot = a.substr(12)
+		world.street_fight.skip_deploy = true
 	elif a == "--doortest":
 		_door_test = true
 	elif a == "--crashtest":
@@ -7064,11 +7070,47 @@ func _run_cover_test() -> void:
 			moved, wall_d0, wall_d1, cv.edge, cv.active])
 		if absf(moved) < 0.5 or absf(wall_d1 - wall_d0) > 0.35 or not cv.active:
 			bad.append("did not keep along the cover")
-		# blind over the top: turned to face over it, trigger without the sights
+		# blind at the end of it: round the corner, not over the top
 		var over: Vector3 = -cv.n
 		w.yaw = atan2(-over.x, -over.z)
 		w.pitch = 0.05
 		var top: float = Obstacles.top_of(low_id)
+		var end_x: float = (w.global_position - p0).dot(cv.along)
+		var out_most := -INF
+		var pose_x := 0.0
+		var aim_off := 0.0
+		Input.action_press(&"foot_fire")
+		for i in 60:
+			await world.get_tree().physics_frame
+			out_most = maxf(out_most, (w.body.muzzle_pos() - w.global_position).dot(cv.along * float(cv.edge)))
+			pose_x = maxf(pose_x, absf(cv.pose.x))
+			if i > 30:
+				aim_off = maxf(aim_off, absf(w.body.in_aim_yaw))
+			if i == 40:
+				await _cover_pic("blind_low_end")
+		Input.action_release(&"foot_fire")
+		for i in 30:
+			await world.get_tree().physics_frame
+		print("[cover] blind at the low end: round the corner %.2f, muzzle %.2f m out past him, aim %.2f rad off his body" % [
+			pose_x, out_most, aim_off])
+		if pose_x < 0.5 or out_most < 0.4:
+			bad.append("over the top at the end, not round it")
+		if aim_off > WalkerCover.BLIND_TURN + 0.3:
+			bad.append("aimed round the back of his head blind")
+		# back along it off the end, and blind over the top: turned to face
+		# over it, trigger without the sights
+		var view_right := Vector3(cos(w.yaw), 0.0, -sin(w.yaw))
+		var back_key: StringName = &"roll_right" if view_right.dot(-cv.along * float(cv.edge)) > 0.0 else &"roll_left"
+		Input.action_press(back_key)
+		for i in 60 * 3:
+			await world.get_tree().physics_frame
+			if cv.edge == 0 and absf((w.global_position - p0).dot(cv.along) - end_x) > 0.8:
+				break
+		Input.action_release(back_key)
+		for i in 20:
+			await world.get_tree().physics_frame
+		w.yaw = atan2(-over.x, -over.z)
+		print("[cover] back from the end: edge %d" % cv.edge)
 		var a0: int = w.ammo
 		var b0: int = cv.blind_shots
 		var muzzle_hi := -INF
@@ -7076,11 +7118,16 @@ func _run_cover_test() -> void:
 		for i in 60:
 			await world.get_tree().physics_frame
 			muzzle_hi = maxf(muzzle_hi, w.body.muzzle_pos().y - top)
+			if i == 50:
+				aim_off = absf(w.body.in_aim_yaw)
+				await _cover_pic("blind_over")
 		Input.action_release(&"foot_fire")
 		for i in 30:
 			await world.get_tree().physics_frame
-		print("[cover] blind over: %d rounds (%d blind), muzzle got %.2f m over the top, eye %.2f m under it" % [
-			a0 - w.ammo, cv.blind_shots - b0, muzzle_hi, top - w.body.eye_pos().y])
+		print("[cover] blind over: %d rounds (%d blind), muzzle got %.2f m over the top, eye %.2f m under it, aim %.2f rad off his body" % [
+			a0 - w.ammo, cv.blind_shots - b0, muzzle_hi, top - w.body.eye_pos().y, aim_off])
+		if aim_off > WalkerCover.BLIND_TURN + 0.3:
+			bad.append("held the weapon behind his head over the top")
 		if cv.blind_shots - b0 < 1 or muzzle_hi < 0.05:
 			bad.append("no blind fire over the top")
 		# up on the sights
@@ -7770,4 +7817,67 @@ func _run_bench_test() -> void:
 	if Obstacles._dead[best] == 0:
 		bad.append("the car did not knock it over")
 	print("[bench] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------------ wheels
+## --wheeltest (--preset=cqb): cars blown up, some on slopes, one shoved after
+## it burns: every wheel thrown off ends on something, not in the air.
+var _wheel_test := false
+## --covertest=DIR: pictures of the blind poses into DIR, in a window.
+var _cover_shot := ""
+
+func _cover_pic(nm: String) -> void:
+	if _cover_shot == "" or DisplayServer.get_name() == "headless":
+		return
+	var w: Walker = world.walker
+	for v in [false, true]:
+		w.third = v
+		for i in 3:
+			await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png(_cover_shot.path_join(nm + ("_3p" if v else "") + ".png"))
+	w.third = false
+
+func tick_wheels() -> void:
+	if _wheel_test and is_instance_valid(world.walker):
+		_wheel_test = false
+		_run_wheel_test()
+
+func _run_wheel_test() -> void:
+	for i in 120:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	var cars: Array = []
+	for k in 8:
+		var a: float = float(k) * TAU / 8.0
+		var at: Vector3 = w.global_position + Vector3(cos(a), 0, sin(a)) * (14.0 + float(k) * 2.0)
+		at.y = Sim.height_at(at.x, at.z) + 0.6
+		var car: Tank = world._spawn_tank(at, a, 1, "car_saloon")
+		car.linear_velocity = Vector3(randf_range(-6, 6), 0, randf_range(-6, 6))
+		cars.append(car)
+	for i in 30:
+		await world.get_tree().physics_frame
+	for c in cars:
+		(c as Tank).take_hit(9999.0, null)
+	for i in 60 * 6:
+		await world.get_tree().physics_frame
+	# one shoved along after it has burnt: what lay on it comes down
+	if is_instance_valid(cars[0]):
+		(cars[0] as Tank).global_position += Vector3(3.0, 0, 0)
+	for i in 60 * 3:
+		await world.get_tree().physics_frame
+	var n := 0
+	var bad := 0
+	for d in world.get_tree().get_nodes_in_group("wreckage"):
+		if not (d is Effects.Debris) or not String((d as Node).name).ends_with("wheel"):
+			continue
+		n += 1
+		var p: Vector3 = (d as Node3D).global_position
+		var fl: float = maxf(Sim.height_at(p.x, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
+		var gap: float = p.y - fl - (d as Effects.Debris).rest_offset
+		if gap > 0.15 or not (d as Effects.Debris).at_rest():
+			bad += 1
+			print("[wheels]   %s %.2f m above what is under it, at rest %s" % [d.name, gap, (d as Effects.Debris).at_rest()])
+	print("[wheels] %d wheels off, %d in the air" % [n, bad])
+	print("[wheels] RESULT: %s" % ("ok" if n > 0 and bad == 0 else "FAILED"))
 	world.get_tree().quit()

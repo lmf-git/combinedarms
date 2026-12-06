@@ -1192,14 +1192,17 @@ func _blind_way(threat: Vector3) -> Vector2:
 	var right := Vector3(-to.z, 0.0, to.x)
 	var hit_low: bool = Obstacles.segment(p + Vector3(0, 0.8, 0), p + Vector3(0, 0.8, 0) + to * 2.0) < 1.0
 	var hit_top: bool = Obstacles.segment(p + Vector3(0, 1.75, 0), p + Vector3(0, 1.75, 0) + to * 2.0) < 1.0
-	if hit_low and not hit_top:
-		return Vector2(0.0, 1.0)
 	if not hit_low:
 		return Vector2.ZERO          # nothing in front of him: that is not cover
+	# round the end of it where there is one, low or high; over the top
+	# only where there is not
+	var probe_h: float = 0.8 if not hit_top else 1.3
 	for sd in [1.0, -1.0]:
-		var o: Vector3 = p + right * sd * 0.75 + Vector3(0, 1.3, 0)
+		var o: Vector3 = p + right * sd * 0.75 + Vector3(0, probe_h, 0)
 		if Obstacles.segment(o, o + to * 2.0) >= 1.0:
 			return Vector2(sd, 0.0)
+	if not hit_top:
+		return Vector2(0.0, 1.0)
 	return Vector2.ZERO
 
 func _near_sound(id: String, db: float) -> void:
