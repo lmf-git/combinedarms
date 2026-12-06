@@ -22,9 +22,10 @@ pub const CELLS: usize = 16;
 /// Mirrors `Terrain.HALF_CELLS`.
 const HALF_CELLS: i32 = 8;
 /// The finest cell the ground can hold. Mirrors `Terrain.BASE_CELL`.
-pub const BASE_CELL: f32 = 15.0;
-/// 15 x 16 x 8192. Mirrors `Terrain.ROOT_SPAN`.
-pub const ROOT_SPAN: f32 = BASE_CELL * CELLS as f32 * 8192.0;
+pub const BASE_CELL: f32 = 7.5;
+/// 7.5 x 16 x 16384 -- the same root as 15 x 16 x 8192, with one level more
+/// under it. Mirrors `Terrain.ROOT_SPAN`.
+pub const ROOT_SPAN: f32 = BASE_CELL * CELLS as f32 * 16384.0;
 
 /// Vertices in a chunk: two triangles a cell, plus the skirt's four curtains of
 /// two triangles each. Mirrors the script's `count`.

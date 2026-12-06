@@ -122,6 +122,10 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 	var key := "%s|%s|%s%s" % [style, paint.to_html(false), faction, "" if wheels else "|bare"]
 	if _cache.has(key):
 		return _cache[key]
+	# a police car is a saloon in livery, with the lights on the roof
+	var police: bool = style == "police"
+	if police:
+		style = "saloon"
 	var d := dims(style)
 	var st := MeshKit.begin()
 	var L: float = d["len"]
@@ -261,6 +265,18 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 	MeshKit.box(st, Vector3(0.52, 0.11, 0.02), Vector3(0, cl + 0.22, front - 0.045))
 	st.set_color(Color(0.92, 0.78, 0.10) if faction == "uk" else PLATE)
 	MeshKit.box(st, Vector3(0.52, 0.11, 0.02), Vector3(0, cl + 0.47, back + 0.01))
+	if police:
+		# a band down each side, and the bar of lights across the roof
+		st.set_color(Color(0.08, 0.16, 0.45))
+		for sx in [-1.0, 1.0]:
+			MeshKit.box(st, Vector3(0.03, 0.16, L * 0.86), Vector3(sx * (hw + 0.005), belt - 0.22, 0.0))
+		var bar_z: float = (float(d["ws1"]) + float(d["rs1"])) * 0.5
+		st.set_color(TRIM)
+		MeshKit.box(st, Vector3(1.10, 0.06, 0.26), Vector3(0, roof + 0.03, bar_z))
+		st.set_color(Color(0.95, 0.12, 0.10))
+		MeshKit.box(st, Vector3(0.50, 0.11, 0.24), Vector3(-0.28, roof + 0.11, bar_z))
+		st.set_color(Color(0.10, 0.25, 0.98))
+		MeshKit.box(st, Vector3(0.50, 0.11, 0.24), Vector3(0.28, roof + 0.11, bar_z))
 	if style == "taxi":
 		# the light on the roof
 		st.set_color(Color(0.95, 0.90, 0.60))

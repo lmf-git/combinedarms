@@ -108,7 +108,15 @@ func _sync(_urgent: bool) -> void:
 			for k in range(_edit_seen - Obstacles.edit_base, Obstacles.edits.size()):
 				var r: Rect2 = Obstacles.edits[k]
 				rects.append_array([r.position.x, r.position.y, r.end.x, r.end.y])
-		Sim.native.nav_set_boxes(Obstacles._ent, Obstacles._dead, rects, all)
+		# a shut door is a way through to a man on foot: he opens it as he
+		# comes to it (`Door`), so the planner sees the doorway, not the door
+		var dead: PackedByteArray = Obstacles._dead
+		if not Door.by_box.is_empty():
+			dead = dead.duplicate()
+			for id in Door.by_box:
+				if int(id) < dead.size():
+					dead[int(id)] = 1
+		Sim.native.nav_set_boxes(Obstacles._ent, dead, rects, all)
 		_box_gen = Obstacles.generation
 		_edit_seen = Obstacles.edit_count()
 	if _cut_gen != Sim.roads.cut_gen or not is_same(_deck_src, Sim.roads.road_bridges):

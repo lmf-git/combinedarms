@@ -1132,6 +1132,41 @@ func bridge_floor(x: float, z: float, y_ref: float) -> float:
 				best = y
 	return best
 
+## Which way is up off a deck at a point on it, `y` being its height there
+## (what `bridge_floor` answered): the deck's own grade and cross fall, from
+## its height either side. A wheel on a deck was given straight up, so a car
+## running down a viaduct at four per cent read the deck dropping away under
+## it as the tyre being driven into the road -- a metre and a half a second at
+## racing speed -- and the damper threw it off and it fell back, all the way
+## across: six metres a second squared of chatter where the road had none.
+func deck_normal(x: float, z: float, y: float) -> Vector3:
+	const E := 1.5
+	var ref: float = y + 1.0
+	var hx0: float = bridge_floor(x - E, z, ref)
+	var hx1: float = bridge_floor(x + E, z, ref)
+	var hz0: float = bridge_floor(x, z - E, ref)
+	var hz1: float = bridge_floor(x, z + E, ref)
+	# off the edge of the deck on one side: the other side, against the middle
+	var sx: float
+	if hx0 > -1e8 and hx1 > -1e8:
+		sx = (hx1 - hx0) / (2.0 * E)
+	elif hx1 > -1e8:
+		sx = (hx1 - y) / E
+	elif hx0 > -1e8:
+		sx = (y - hx0) / E
+	else:
+		sx = 0.0
+	var sz: float
+	if hz0 > -1e8 and hz1 > -1e8:
+		sz = (hz1 - hz0) / (2.0 * E)
+	elif hz1 > -1e8:
+		sz = (hz1 - y) / E
+	elif hz0 > -1e8:
+		sz = (y - hz0) / E
+	else:
+		sz = 0.0
+	return Vector3(-sx, 1.0, -sz).normalized()
+
 ## Up on a deck here (within `below` under it to `above` over it): which way
 ## is out across it from the centreline, and how far out from it this point
 ## is -- (out x, out z, offset), or Vector3.INF off every deck. What keeps a
@@ -1261,9 +1296,9 @@ func _push_corridor() -> void:
 		flat.append(float(leg[5]))
 		flat.append(float(leg[6]) if leg.size() > 6 else 0.0)
 		flat.append(float(leg[7]) if leg.size() > 7 else 0.0)
-	# Every deck end, the way the deck leaves it and its design height: the
-	# bank at a bridge end is shaped from these (`world::Abut`), whatever angle
-	# the road arrives at.
+	# Every deck end, the way the deck leaves it, its design height and how
+	# steeply the deck climbs away from it: the bank at a bridge end is shaped
+	# from these (`world::Abut`), whatever angle the road arrives at.
 	var ends := PackedFloat32Array()
 	for br in road_bridges:
 		var bp: PackedVector2Array = br.get("pts", PackedVector2Array())
@@ -1271,10 +1306,12 @@ func _push_corridor() -> void:
 		if bp.size() < 2 or by.size() != bp.size():
 			continue
 		var last := bp.size() - 1
-		for e in [[bp[0], bp[1], by[0]], [bp[last], bp[last - 1], by[last]]]:
+		for e in [[bp[0], bp[1], by[0], by[1]], [bp[last], bp[last - 1], by[last], by[last - 1]]]:
 			var at: Vector2 = e[0]
+			var run: float = maxf(at.distance_to(e[1] as Vector2), 1.0)
 			var d: Vector2 = ((e[1] as Vector2) - at).normalized()
-			ends.append_array(PackedFloat32Array([at.x, at.y, d.x, d.y, float(e[2])]))
+			var grade: float = (float(e[3]) - float(e[2])) / run
+			ends.append_array(PackedFloat32Array([at.x, at.y, d.x, d.y, float(e[2]), grade]))
 	Sim.native.set_corridor(flat, ends)
 
 func set_street_approaches(legs: Array) -> void:

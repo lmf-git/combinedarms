@@ -753,12 +753,21 @@ static func treads_at(xf: Transform3D, treads: Array, p: Vector3) -> float:
 ## hips; he faces -Z. `kind` "airline" is shirt sleeves and a headset,
 ## "aircrew" a flying suit and a helmet. `outboard` is the side his
 ## stick is on (-1 left), for where the hands go.
-static func crew_figure(kind: String, outboard: float, seed_v: int) -> Node3D:
+## `ik_arms`: no arms of his own -- they are drawn by whatever puts his hands
+## where they go (`CarArms`), which finds where they rest at meta "hand_rest"
+## and what they are in at "sleeve" and "glove".
+static func crew_figure(kind: String, outboard: float, seed_v: int, ik_arms := false) -> Node3D:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
-	var airline: bool = kind == "airline"
+	# a policeman sits in a car the way an airline pilot sits at the controls,
+	# in a dark blue shirt and a peaked cap
+	var police: bool = kind == "police"
+	var airline: bool = kind == "airline" or police
 	var top: Color = Color(0.88, 0.89, 0.91) if airline else Pilot.SUIT
 	var legs: Color = Color(0.10, 0.12, 0.19) if airline else Pilot.SUIT.darkened(0.08)
+	if police:
+		top = Color(0.10, 0.14, 0.28)
+		legs = Color(0.07, 0.08, 0.12)
 	var skin: Color = [Color(0.86, 0.68, 0.56), Color(0.70, 0.52, 0.40),
 		Color(0.48, 0.33, 0.24), Color(0.80, 0.62, 0.50)][rng.randi() % 4]
 	var fig := Node3D.new()
@@ -766,6 +775,8 @@ static func crew_figure(kind: String, outboard: float, seed_v: int) -> Node3D:
 	var body := MeshKit.begin()
 	var lower := MeshKit.begin()
 	var hands := MeshKit.begin()
+	var arms := MeshKit.begin()
+	var hand_rest: Array = []
 	# trunk: pelvis to shoulders, wider than deep
 	var levels := [[-0.06, 0.17, 0.12, 0.0], [0.18, 0.15, 0.11, 0.03], [0.36, 0.185, 0.115, 0.05],
 		[0.48, 0.20, 0.11, 0.06], [0.55, 0.12, 0.08, 0.06]]
@@ -798,13 +809,25 @@ static func crew_figure(kind: String, outboard: float, seed_v: int) -> Node3D:
 		else:
 			hand = Vector3(0.02, 0.08, -0.38) if s > 0.0 else Vector3(-0.28, 0.20, -0.22)
 		var elbow: Vector3 = (sh + hand) * 0.5 + Vector3(s * 0.07, -0.12, 0.06)
-		_tube(body, sh, elbow, 0.055, 0.048)
-		_tube(body, elbow, hand, 0.046, 0.038)
+		hand_rest.append(hand)
+		if ik_arms:
+			continue
+		_tube(arms, sh, elbow, 0.055, 0.048)
+		_tube(arms, elbow, hand, 0.046, 0.038)
 		MeshKit.box(hands, Vector3(0.075, 0.05, 0.10), hand + Vector3(0, 0, -0.03))
 	var mb := MeshKit.mi(MeshKit.finish(body, MeshKit.mat(top, 0.85, 0.0)), "Body")
 	var ml := MeshKit.mi(MeshKit.finish(lower, MeshKit.mat(legs, 0.85, 0.0)), "Legs")
-	var mh := MeshKit.mi(MeshKit.finish(hands, MeshKit.mat(skin if airline else Pilot.GLOVE, 0.8, 0.0)), "Hands")
-	for m in [mb, ml, mh]:
+	var glove_m := MeshKit.mat(skin if airline else Pilot.GLOVE, 0.8, 0.0)
+	var sleeve_m := MeshKit.mat(top, 0.85, 0.0)
+	var parts: Array = [mb, ml]
+	if ik_arms:
+		fig.set_meta("hand_rest", hand_rest)
+		fig.set_meta("sleeve", sleeve_m)
+		fig.set_meta("glove", glove_m)
+	else:
+		parts.append(MeshKit.mi(MeshKit.finish(hands, glove_m), "Hands"))
+		parts.append(MeshKit.mi(MeshKit.finish(arms, sleeve_m), "Arms"))
+	for m in parts:
 		(m as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		fig.add_child(m)
 	# the head on a pivot of its own, so it can drop when he is hit
@@ -823,6 +846,15 @@ static func crew_figure(kind: String, outboard: float, seed_v: int) -> Node3D:
 			MeshKit.mat([Color(0.08, 0.06, 0.05), Color(0.30, 0.22, 0.12), Color(0.55, 0.55, 0.55)][rng.randi() % 3], 0.9, 0.0),
 			Vector3(0.95, 0.9, 1.0), true)
 		hp.add_child(hair)
+	if police:
+		var cap := MeshKit.begin()
+		MeshKit.box(cap, Vector3(0.24, 0.09, 0.25), Vector3(0, 0.29, 0.0))
+		MeshKit.box(cap, Vector3(0.20, 0.015, 0.09), Vector3(0, 0.25, -0.15))
+		hp.add_child(MeshKit.mi(MeshKit.finish(cap, MeshKit.mat(Color(0.06, 0.07, 0.10), 0.7, 0.0)), "Cap"))
+		var badge := MeshKit.begin()
+		MeshKit.box(badge, Vector3(0.05, 0.04, 0.01), Vector3(0, 0.29, -0.128))
+		hp.add_child(MeshKit.mi(MeshKit.finish(badge, MeshKit.mat(Color(0.85, 0.75, 0.35), 0.3, 0.8)), "Badge"))
+	elif airline:
 		var set_st := MeshKit.begin()
 		MeshKit.box(set_st, Vector3(0.025, 0.06, 0.08), Vector3(-0.11, 0.16, -0.01))
 		MeshKit.box(set_st, Vector3(0.025, 0.06, 0.08), Vector3(0.11, 0.16, -0.01))
@@ -852,7 +884,7 @@ const TRUNK_R := 0.19
 ## Where along `from`-`to` it first passes through one of `crew` still
 ## alive ({node, alive}, figures under `owner`), as (fraction, index); x is
 ## -1 if it misses them all. Shared by aircraft and vehicles.
-static func crew_cross(owner: Node3D, crew: Array, from: Vector3, to: Vector3) -> Vector2:
+static func crew_cross(owner: Node3D, crew: Array, from: Vector3, to: Vector3, empty: Array = []) -> Vector2:
 	var inv := owner.global_transform.affine_inverse()
 	var la: Vector3 = inv * from
 	var lb: Vector3 = inv * to
@@ -862,7 +894,8 @@ static func crew_cross(owner: Node3D, crew: Array, from: Vector3, to: Vector3) -
 		if not bool(crew[i]["alive"]):
 			continue
 		var n: Node3D = crew[i]["node"] as Node3D
-		if not is_instance_valid(n):
+		# an empty seat: nobody there to hit
+		if not is_instance_valid(n) or empty.has(i):
 			continue
 		# its frame relative to the owner, through any parents in between
 		var xf: Transform3D = inv * n.global_transform

@@ -326,6 +326,10 @@ static func _settle(at: Vector3, reach: float, drop: Callable) -> void:
 			if d3 < -0.02 and p3.y - (Sim.height_at(p3.x, p3.z) - d3) < 0.4:
 				(n as Node).queue_free()
 	# the pieces lying about: they fall again, onto what is there now
+	# vehicles standing parked, and wrecks: off their brakes, to fall in
+	for n in tree.get_nodes_in_group("vehicles"):
+		if n is Tank and near.call(n):
+			(n as Tank).unpark()
 	for n in tree.get_nodes_in_group("wreckage"):
 		if n is Node3D and near.call(n) and n.has_method("wake"):
 			n.call("wake")

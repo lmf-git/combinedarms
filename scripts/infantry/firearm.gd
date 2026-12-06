@@ -542,6 +542,10 @@ class Frag extends Node3D:
 	var thrower: Node = null
 	const RADIUS := 8.5
 	const DAMAGE := 150.0
+	## Against a vehicle: how far from the hull it reaches, and what it does
+	## to a car right against it.
+	const VEHICLE_R := 4.0
+	const VEHICLE_DMG := 40.0
 	## A stun grenade instead: a bang and a flash and nothing else. Whoever is
 	## looking at it with nothing in between cannot see for a few seconds, and
 	## whoever has his back to it for rather less. It does not care whose side
@@ -602,11 +606,104 @@ class Frag extends Node3D:
 			0.6 if flash else 0.1)), "M"))
 		reset_physics_interpolation.call_deferred()
 
+	## Thrown inside a hold (an aircraft's, a cabin's): it flies in the hold's
+	## own space, off its floor, stairs, sides and roof, as the man who threw
+	## it walks there (`Walker._step_in_frame`). It knew only the ground and
+	## the buildings, and went down through the floor of anything moving.
+	var hold: Node3D = null
+	var hold_owner: Node = null
+
+	func _in_hold(delta: float) -> void:
+		var half: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
+		vel.y -= 9.81 * delta
+		var h0: Vector3 = position
+		var h1: Vector3 = h0 + vel * delta
+		# the floor where it is: the zones walked on, or the deck at 0
+		var h_floor := 0.0
+		if hold.has_meta("walk"):
+			var best := -INF
+			for zd in hold.get_meta("walk"):
+				var z: Dictionary = zd
+				if h1.x < float(z["x0"]) or h1.x > float(z["x1"]) or h1.z < float(z["z0"]) or h1.z > float(z["z1"]):
+					continue
+				var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
+				var f: float = lerpf(float(z["y0"]), float(z["y1"]), (h1.z - float(z["z0"])) / span)
+				if f <= h0.y + 0.3:
+					best = maxf(best, f)
+			if best > -INF:
+				h_floor = best
+			elif _past_ramp(h1, half):
+				h_floor = -INF
+			else:
+				# into the side of something it cannot be over: back off it
+				vel.x *= -0.4
+				vel.z *= -0.4
+				h1 = Vector3(h0.x, h1.y, h0.z)
+				h_floor = h0.y if h0.y < 0.5 else 0.0
+				_clink()
+		# the sides and the front, and out over an open ramp at the back
+		var lim: float = half.x - 0.08
+		if absf(h1.x) > lim:
+			h1.x = clampf(h1.x, -lim, lim)
+			vel.x = -vel.x * 0.4
+			_clink()
+		if h1.z < -half.z + 0.08:
+			h1.z = -half.z + 0.08
+			vel.z = -vel.z * 0.4
+			_clink()
+		if h1.z > half.z - 0.08 and not _ramp_open():
+			h1.z = half.z - 0.08
+			vel.z = -vel.z * 0.4
+			_clink()
+		var roof: float = FlightDeck.roof_at(hold, h1)
+		if roof < INF and h1.y > roof - 0.08 and vel.y > 0.0:
+			h1.y = roof - 0.08
+			vel.y = -vel.y * 0.3
+			_clink()
+		if h_floor > -INF and h1.y <= h_floor + 0.05:
+			h1.y = h_floor + 0.05
+			if vel.y < -1.5:
+				_clink()
+			vel.y = -vel.y * 0.32
+			vel.x *= 0.62
+			vel.z *= 0.62
+			if absf(vel.y) < 0.6:
+				vel.y = 0.0
+		position = h1
+		rotation += Vector3(7.0, 3.0, 5.0) * delta * clampf(vel.length() * 0.2, 0.0, 1.0)
+		# off the end of the ramp, or down past it: out into the world
+		if h1.z > half.z + 0.5 and (h_floor == -INF or h1.y < -1.0):
+			_out_of_hold()
+
+	func _ramp_open() -> bool:
+		return is_instance_valid(hold_owner) and bool(hold_owner.get("ramp_open"))
+
+	func _past_ramp(p: Vector3, half: Vector3) -> bool:
+		return p.z > half.z and _ramp_open()
+
+	func _out_of_hold() -> void:
+		var xf: Transform3D = global_transform
+		var carry := Vector3.ZERO
+		if is_instance_valid(hold_owner) and "linear_velocity" in hold_owner:
+			carry = hold_owner.linear_velocity
+		vel = hold.global_transform.basis * vel + carry
+		var scene_root := get_tree().current_scene
+		get_parent().remove_child(self)
+		scene_root.add_child(self)
+		global_transform = xf
+		hold = null
+		hold_owner = null
+
 	func _physics_process(delta: float) -> void:
 		fuse -= delta
 		if fuse <= 0.0:
 			_burst()
 			return
+		if hold != null:
+			if is_instance_valid(hold):
+				_in_hold(delta)
+				return
+			hold = null
 		# what anything falls at; it was fourteen, which with the throw below
 		# put a grenade sixteen metres out at best
 		vel.y -= 9.81 * delta
@@ -710,12 +807,41 @@ class Frag extends Node3D:
 			KillFeed.cause = was_cause
 			queue_free()
 			return
-		# under a vehicle it is the one thing a man on foot has that hurts it
+		# Vehicles: by how near it went off to the hull, not to the middle of
+		# it -- that was five metres from the centre of a tank, which is
+		# against its side, and nothing at all by a lorry's cab -- and to any
+		# of them but a crewed one of your own side. A car is tin and glass:
+		# it takes it in full, dented, the windows in and the tyres down. Armour
+		# shrugs it off, unless it went off underneath.
 		for v in get_tree().get_nodes_in_group("hittable"):
-			if is_instance_valid(v) and v is Tank and (v as Tank).alive \
-					and (v as Tank).team != team \
-					and (v as Node3D).global_position.distance_to(at) < 5.0:
-				v.take_hit(70.0, thrower if is_instance_valid(thrower) else null)
+			if not (is_instance_valid(v) and v is Tank and (v as Tank).alive):
+				continue
+			var t: Tank = v
+			if t.team == team and (t.ai or t.occupied or t.driven):
+				continue
+			var hd: float = t.hull_distance(at)
+			if hd > VEHICLE_R:
+				continue
+			var k: float = pow(1.0 - hd / VEHICLE_R, 1.2)
+			var lp: Vector3 = t.global_transform.affine_inverse() * at
+			var under: bool = lp.y < t.bounds.position.y + t.bounds.size.y * 0.3 \
+				and absf(lp.x) < t.bounds.size.x * 0.5 and absf(lp.z) < t.bounds.size.z * 0.5
+			var dmg: float = VEHICLE_DMG * k
+			if not t.is_civil():
+				dmg *= 0.9 if under else 0.25
+			t.take_hit(dmg, thrower if is_instance_valid(thrower) else null)
+			var push: Vector3 = (t.global_position - at)
+			push.y = maxf(push.y, 0.5)
+			t.apply_central_impulse(push.normalized() * t.mass * 1.6 * k)
+			if t.damage_fx != null:
+				var near_pt: Vector3 = t.global_transform * lp.clamp(t.bounds.position, t.bounds.end)
+				t.damage_fx.dent(near_pt, (t.global_position - at).normalized(), 9.0 * k + 3.0)
+				if t.damage_fx.has_method("_break_glass"):
+					t.damage_fx._break_glass(lp, 1 + int(k * 3.0))
+			if t.tyres != null:
+				for i in t.tyres.count():
+					if t.tyres.wheel_world(i).distance_to(at) < 2.2:
+						t.tyres.puncture(i, true)
 		var seen := {}
 		for grp in ["infantry", "hittable"]:
 			for n in get_tree().get_nodes_in_group(grp):

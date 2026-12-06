@@ -1903,6 +1903,15 @@ func _stand_up(delta: float) -> void:
 			var inside: bool = is_instance_valid(w) and w.frame == _su_jet.interior()
 			print("[standup] up out of the seat: on foot=%s, standing inside=%s, autopilot %s" % [
 				str(world.on_foot), str(inside), _su_jet.ap_mode])
+			# the seat he left empty, the one beside it still filled
+			var seats: Array = []
+			for ci in _su_jet.crew.size():
+				var cn: Node3D = _su_jet.crew[ci]["node"] as Node3D
+				seats.append(is_instance_valid(cn) and cn.visible)
+			print("[standup] crew seats shown: %s" % str(seats))
+			if seats.size() > 1 and (bool(seats[0]) or not bool(seats[1])):
+				_su_finish("FAILED -- pilot's seat shown or copilot gone: %s" % str(seats))
+				return
 			if _su_shot != "":
 				var vc: Camera3D = world.get_viewport().get_camera_3d()
 				print("[standup] view from %s (%s), walker cam current=%s, aircraft model visible=%s, interior visible=%s" % [

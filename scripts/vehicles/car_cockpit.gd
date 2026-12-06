@@ -1,9 +1,10 @@
 class_name CarCockpit
 extends Node3D
 ## The driver's end of a car that is driven: a steering wheel that turns with
-## the front wheels, a gear lever that goes through an H, and -- seen from his
-## own seat -- his arms, hands on the wheel at ten to two, the inside one going
-## over to the lever when the gearbox changes.
+## the front wheels, a gear lever that goes through an H, and where his hands
+## are on them -- at ten to two, the inside one going over to the lever when
+## the gearbox changes (`hand_targets`). His arms are drawn to them by the
+## seat's rig (`CarArms`), which also takes them off the wheel to a weapon.
 ##
 ## The street car's mesh bakes its wheel in, which cannot turn; a car built to
 ## be driven leaves it out (`StreetCars.car(..., false)`) and this puts one in.
@@ -23,23 +24,22 @@ var _steer: Node3D                # turned about its own z, which faces the driv
 var _tilt: Basis
 var _lever: Node3D
 var _lever_tilt := Vector2.ZERO   # fore-aft, across
-var _arms: Array = []             # [upper, fore, hand] per side, out then in
-var _shoulders: Array = []
+## Where his hands are this frame (the car's frame): [outboard, inboard].
+var _grips: Array = [Vector3.ZERO, Vector3.ZERO]
 var _drv := -1.0                  # which side the driver sits: -1 left
 var _gear_seen := 0
 var _shift := SHIFT_T
 var _from_tilt := Vector2.ZERO
 var _ang := 0.0                   # the wheel's turn as drawn
 
-static func make(tk: Tank, at: Array, drv: float, shift: Vector3, sxw: float, shirt: Color,
-		skin: Color) -> CarCockpit:
+static func make(tk: Tank, at: Array, drv: float, shift: Vector3, _sxw: float, _shirt: Color,
+		_skin: Color) -> CarCockpit:
 	var c := CarCockpit.new()
 	c.name = "Cockpit"
 	c.tank = tk
 	c._drv = drv
 	var wc: Vector3 = at[0]
 	var wn: Vector3 = at[1]
-	var zf: float = at[2]
 	var lever_at: Vector3 = at[3]
 	c._steer = Node3D.new()
 	c._steer.position = wc + shift
@@ -65,28 +65,6 @@ static func make(tk: Tank, at: Array, drv: float, shift: Vector3, sxw: float, sh
 	ls.set_color(Color(0.06, 0.06, 0.06))
 	MeshKit.box(ls, Vector3(0.05, 0.05, 0.05), Vector3(0, 0.21, 0))
 	c._lever.add_child(MeshKit.mi(MeshKit.finish(ls, StreetCars.cabin_material()), "Lever"))
-	# the arms, out to the wheel from his shoulders
-	var seat := Vector3(drv * sxw, wc.y + 0.30, zf + 0.10) + shift
-	var sleeve := MeshKit.mat(shirt, 0.85, 0.0)
-	var glove := MeshKit.mat(skin, 0.75, 0.0)
-	for s in [drv, -drv]:
-		c._shoulders.append(seat + Vector3(s * 0.20, 0.0, 0.0))
-		var parts: Array = []
-		for k in 2:
-			var seg := Node3D.new()
-			var sm := MeshKit.begin()
-			var r: float = 0.050 if k == 0 else 0.040
-			MeshKit.box(sm, Vector3(r * 2.0, r * 2.0, 1.0), Vector3(0, 0, -0.5))
-			seg.add_child(MeshKit.mi(MeshKit.finish(sm, sleeve if k == 0 else glove), "Arm"))
-			c.add_child(seg)
-			parts.append(seg)
-		var hand := Node3D.new()
-		var hm := MeshKit.begin()
-		MeshKit.box(hm, Vector3(0.085, 0.10, 0.06), Vector3.ZERO)
-		hand.add_child(MeshKit.mi(MeshKit.finish(hm, glove), "Hand"))
-		c.add_child(hand)
-		parts.append(hand)
-		c._arms.append(parts)
 	for n in c.find_children("*", "MeshInstance3D", true, false):
 		(n as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	c._lever_tilt = _gate(0)
@@ -102,7 +80,7 @@ static func _gate(g: int) -> Vector2:
 
 ## Each frame: the wheel to where the front wheels are (`lock`, -1 to 1 of
 ## full lock), the lever and the hands.
-func update(delta: float, lock: float, arms_shown: bool) -> void:
+func update(delta: float, lock: float) -> void:
 	_ang = lerpf(_ang, clampf(lock, -1.0, 1.0) * FULL_LOCK, 1.0 - exp(-HANDS * delta))
 	var ang: float = _ang
 	_steer.basis = _tilt * Basis(Vector3.BACK, ang)
@@ -117,14 +95,9 @@ func update(delta: float, lock: float, arms_shown: bool) -> void:
 	var move: float = smoothstep(0.15, 0.40, _shift)
 	_lever_tilt = _from_tilt.lerp(_gate(_gear_seen), move)
 	_lever.basis = Basis(Vector3.RIGHT, _lever_tilt.x) * Basis(Vector3.BACK, -_lever_tilt.y)
-	for parts in _arms:
-		for n in parts:
-			(n as Node3D).visible = arms_shown
-	if not arms_shown:
-		return
 	var hold: float = ang
 	var knob: Vector3 = _lever.transform * Vector3(0, 0.21, 0)
-	for i in _arms.size():
+	for i in 2:
 		var outer: bool = i == 0
 		var s: float = _drv if outer else -_drv
 		# ten to two: the outboard hand on the side the driver sits
@@ -133,16 +106,8 @@ func update(delta: float, lock: float, arms_shown: bool) -> void:
 		var grip: Vector3 = _steer.transform * on_rim
 		if not outer:
 			grip = grip.lerp(knob + Vector3(0, 0.03, 0), reach)
-		var sh: Vector3 = _shoulders[i]
-		var mid: Vector3 = (sh + grip) * 0.5 + Vector3(s * 0.08, -0.10, 0.02)
-		_lay(_arms[i][0], sh, mid)
-		_lay(_arms[i][1], mid, grip)
-		(_arms[i][2] as Node3D).transform = Transform3D(_steer.basis, grip) \
-			if outer or reach < 0.5 else Transform3D(Basis(), grip)
+		_grips[i] = grip
 
-## A unit-long segment along -z laid from `a` to `b`.
-static func _lay(n: Node3D, a: Vector3, b: Vector3) -> void:
-	var d: Vector3 = b - a
-	var l: float = maxf(d.length(), 0.01)
-	var up: Vector3 = Vector3.UP if absf(d.normalized().y) < 0.95 else Vector3.BACK
-	n.transform = Transform3D(Basis.looking_at(d, up) * Basis.from_scale(Vector3(1, 1, l)), a)
+## His hands, [left, right], in the car's frame: on the wheel and the lever.
+func hand_targets() -> Array:
+	return [_grips[0], _grips[1]] if _drv < 0.0 else [_grips[1], _grips[0]]

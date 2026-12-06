@@ -16,6 +16,8 @@ func parse_arg(a: String) -> bool:
 		_bridge_drive = true
 	elif a == "--rampground":
 		_ramp_ground = true
+	elif a == "--roadride":
+		_road_ride = true
 	elif a == "--junctions":
 		_junctions = true
 	elif a.begins_with("--junctionshots="):
@@ -51,6 +53,157 @@ func parse_arg(a: String) -> bool:
 		return false
 	return true
 
+
+#region --roadride
+## What a car meets driving the roads near the field: how far the drawn ground
+## stands over the field it rides on, beside the carriageway and on it, at each
+## cell the mesh can be drawn at; how rough the field is along the centreline;
+## and at every bridge end, town or country, how far the drawn ground comes up
+## through the deck. --preset=free --roadride
+var _road_ride := false
+
+func tick_road_ride() -> void:
+	if _road_ride and world.running:
+		_road_ride = false
+		_run_road_ride()
+
+static func _pct(a: Array, q: float) -> float:
+	if a.is_empty():
+		return 0.0
+	a.sort()
+	return float(a[mini(int(q * float(a.size())), a.size() - 1)])
+
+func _run_road_ride() -> void:
+	for i in 30:
+		await world.get_tree().physics_frame
+	var reach := 4000.0
+	var offs := [0.0, 3.0, -3.0, 6.0, -6.0, 9.0, -9.0, 13.0, -13.0]
+	var pts := PackedVector2Array()
+	var cl: Array = []          # centreline runs, 1 m apart
+	for leg in Sim.roads.corr:
+		var a: Vector2 = leg[0]
+		var b: Vector2 = leg[1]
+		if a.length() > reach and b.length() > reach:
+			continue
+		var run := a.distance_to(b)
+		if run < 2.0:
+			continue
+		var dir := (b - a) / run
+		var side := Vector2(-dir.y, dir.x)
+		var line := PackedFloat32Array()
+		for s in range(0, int(run), 1):
+			var q: Vector2 = a + dir * float(s)
+			# not on a deck: that is not the ground
+			if Sim.roads.bridge_floor(q.x, q.y, 1e6) > -1e8:
+				line = PackedFloat32Array()
+				continue
+			line.append(Sim.height_at(q.x, q.y))
+			if s % 2 == 0:
+				for o in offs:
+					pts.append(q + side * float(o))
+		if line.size() > 8:
+			cl.append(line)
+	var field := PackedFloat32Array()
+	field.resize(pts.size())
+	for i in pts.size():
+		field[i] = Sim.height_at(pts[i].x, pts[i].y)
+	for cell in [15.0, 7.5, 3.75]:
+		var drawn: PackedFloat32Array = Sim.native.surfaces_at(pts, cell)
+		var over: Array = []
+		var on_road: Array = []
+		var bad := 0
+		for i in pts.size():
+			var d: float = drawn[i] - field[i]
+			over.append(absf(d))
+			if i % offs.size() == 0:
+				on_road.append(absf(d))
+			if d > 0.3:
+				bad += 1
+		print("[roadride] cell %.2f m: |drawn - field| median %.3f, p95 %.3f, p99 %.3f, max %.2f; on the centreline p99 %.3f max %.2f; %d of %d points drawn > 0.3 m over" % [
+			cell, _pct(over, 0.5), _pct(over, 0.95), _pct(over, 0.99), _pct(over, 1.0),
+			_pct(on_road, 0.99), _pct(on_road, 1.0), bad, pts.size()])
+	var curv: Array = []
+	for line in cl:
+		for i in range(1, line.size() - 1):
+			curv.append(absf(line[i - 1] - 2.0 * line[i] + line[i + 1]))
+	print("[roadride] centreline 2nd difference per metre: median %.4f, p95 %.4f, p99 %.4f, max %.3f over %d stations" % [
+		_pct(curv, 0.5), _pct(curv, 0.95), _pct(curv, 0.99), _pct(curv, 1.0), curv.size()])
+	# every bridge end: drawn ground against the deck and the field, under and
+	# round where the deck meets its ramp
+	var ends := 0
+	for br in Sim.roads.road_bridges:
+		var bp: PackedVector2Array = br.get("pts", PackedVector2Array())
+		if bp.size() < 2:
+			continue
+		for e in 2:
+			var a: Vector2 = bp[0] if e == 0 else bp[bp.size() - 1]
+			var inner: Vector2 = bp[1] if e == 0 else bp[bp.size() - 2]
+			var out: Vector2 = (a - inner).normalized()
+			var side := Vector2(-out.y, out.x)
+			var q2 := PackedVector2Array()
+			for along in range(-25, 31, 1):
+				for across in range(-9, 10, 1):
+					q2.append(a + out * float(along) + side * float(across))
+			var town: float = Sim.pad_weight(a.x, a.y)
+			var line := "[roadride] end %s %s:" % [str(a.round()), "town" if town >= 0.3 else "country"]
+			for cell in [15.0, 7.5]:
+				var dr: PackedFloat32Array = Sim.native.surfaces_at(q2, cell)
+				var up := 0.0
+				var up_at := Vector2.ZERO
+				for k in q2.size():
+					var dk: float = Sim.roads.bridge_floor(q2[k].x, q2[k].y, 1e6)
+					if dk < -1e8:
+						continue
+					if dr[k] - dk > up:
+						up = dr[k] - dk
+						up_at = Vector2(float(k) / 19.0 - 25.0, k % 19 - 9).floor()
+				line += " cell %.1f: ground through deck by %.2f m at %s;" % [cell, up, str(up_at)]
+			# and the field itself
+			var fup := 0.0
+			var fat := Vector2.ZERO
+			for k in q2.size():
+				var dk2: float = Sim.roads.bridge_floor(q2[k].x, q2[k].y, 1e6)
+				if dk2 < -1e8:
+					continue
+				var f: float = Sim.height_at(q2[k].x, q2[k].y)
+				if f - dk2 > fup:
+					fup = f - dk2
+					fat = Vector2(float(k) / 19.0 - 25.0, k % 19 - 9).floor()
+			line += " field through deck by %.2f m at %s" % [fup, str(fat)]
+			if fup > 0.2:
+				var qq: Vector2 = a + out * fat.x + side * fat.y
+				line += "\n    there: deck %.2f, ground %.2f, unroaded %.2f, road surface %s, deck ys %s" % [
+					Sim.roads.bridge_floor(qq.x, qq.y, 1e6), Sim.height_at(qq.x, qq.y),
+					Sim.native.ground(qq.x, qq.y, 2) - Sim.planet_drop(qq.x, qq.y),
+					str(Sim.native.road_surface_at(qq.x, qq.y)),
+					str(Array(br.get("ys", PackedFloat32Array())).slice(0, 3) if e == 0 else Array(br.get("ys", PackedFloat32Array())).slice(-3))]
+				line += " pts %s" % str(Array(bp).slice(0, 3) if e == 0 else Array(bp).slice(-3))
+			print(line)
+			ends += 1
+	print("[roadride] %d bridge ends" % ends)
+	# what the finer level costs: leaves the tree wants with the eye 1.5 m
+	# over the road, by depth, at a spread of points along it
+	var by_depth := {}
+	var looks := 0
+	var total := 0
+	var near_legs: Array = []
+	for leg2 in Sim.roads.corr:
+		if (leg2[0] as Vector2).length() <= reach:
+			near_legs.append(leg2[0])
+	for li in range(0, near_legs.size(), maxi(1, int(near_legs.size() * 0.025))):
+		var a2: Vector2 = near_legs[li]
+		var eye := Vector3(a2.x, Sim.height_at(a2.x, a2.y) + 1.5, a2.y)
+		var flat: PackedInt32Array = Sim.native.terrain_tree(eye)
+		looks += 1
+		for i in range(0, flat.size(), 12):
+			by_depth[flat[i]] = int(by_depth.get(flat[i], 0)) + 1
+			total += 1
+	var fine14: int = int(by_depth.get(14, 0))
+	print("[roadride] leaves over %d eye points on the road: mean %.0f a look, of them depth 14: %.1f, depth 13: %.1f" % [
+		looks, float(total) / maxf(looks, 1.0), float(fine14) / maxf(looks, 1.0),
+		float(by_depth.get(13, 0)) / maxf(looks, 1.0)])
+	world.get_tree().quit()
+#endregion
 
 #region --groundprobe
 ## How far the drawn ground -- terrain chunks and road ribbons -- stands above

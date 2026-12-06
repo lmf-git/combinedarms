@@ -513,7 +513,9 @@ func _decide() -> void:
 		# in from the man he could see -- never firing back, because a man in
 		# cover does not shoot, and never leaving, because he was still
 		# under fire: in the open, aiming at nothing, until he was dead.
-		if _arrived(COVER_AT) and is_instance_valid(target):
+		# -- unless the rounds are coming in too thick to come up into: then he
+		# stays down and puts his weapon over the top blind (`_blind_fire`)
+		if _arrived(COVER_AT) and is_instance_valid(target) and _pinned < PINNED:
 			_cover_failed()
 			return
 		# Still cover? What made it -- a wall, a car, a cloud of smoke -- may
@@ -901,6 +903,9 @@ func _move(delta: float) -> void:
 				take_hit((-_vy - 13.0) * 7.5, null)
 			_vy = 0.0
 	var hit_id: int = Obstacles.blocks(p, BODY_R)
+	# a shut door in his way: he opens it, and goes on through
+	if Door.ran_into(hit_id, self, flat, false):
+		hit_id = Obstacles.blocks(p, BODY_R)
 	if hit_id >= 0:
 		var try_x := Vector3(p.x, p.y, was.z)
 		var try_z := Vector3(was.x, p.y, p.z)
@@ -1050,6 +1055,10 @@ func _shoot(delta: float) -> void:
 		_reload = _reload_span
 		_near_sound("mag_out", -11.0)
 		return
+	if state == COVER:
+		_blind_fire(delta)
+		return
+	body.in_blind = Vector2.ZERO
 	if state != FIGHT or not is_instance_valid(target) or not target.is_alive():
 		_burst = 0
 		return
@@ -1115,6 +1124,83 @@ func _shoot(delta: float) -> void:
 	_cd = float(gun["cd"]) if gun["auto"] else maxf(float(gun["cd"]), 0.26) + randf() * 0.25
 	if _burst <= 0:
 		_pause = randf_range(0.35, 0.95) / skill * (1.0 + 2.0 * _pinned)
+
+## Down behind cover with rounds coming in, he does not look over it -- but he
+## can put his weapon over it, or round the side of it, and fire back towards
+## where he last saw them: wild, and enough to make them keep their heads down
+## too. A man in cover used to wait in silence until it was quiet.
+var _blind_side := Vector2.ZERO
+var _blind_look := 0.0
+var blind_shots := 0
+
+func _blind_fire(delta: float) -> void:
+	var want := Vector2.ZERO
+	var threat: Vector3 = _cover_from if _cover_from != Vector3.INF else _seen_at
+	if is_instance_valid(target):
+		threat = target.global_position
+	var fresh: bool = _seen_t < 8.0 and threat != Vector3.INF
+	if _arrived(COVER_AT) and fresh and _rounds > 0 \
+			and threat.distance_to(global_position) < 90.0:
+		_blind_look -= delta
+		if _blind_look <= 0.0:
+			_blind_look = 1.0
+			_blind_side = _blind_way(threat)
+		want = _blind_side
+	var k: float = clampf(delta * 6.0, 0.0, 1.0)
+	body.in_blind = body.in_blind.lerp(want, k)
+	if want == Vector2.ZERO or body.in_blind.length() < 0.8:
+		_burst = 0
+		return
+	# turned to them, behind the wall
+	var to: Vector3 = threat - global_position
+	yaw = lerp_angle(yaw, atan2(-to.x, -to.z), k)
+	if _burst <= 0:
+		if _pause > 0.0:
+			return
+		_burst = randi_range(3, 7) if bool(gun["auto"]) else randi_range(1, 3)
+	if _cd > 0.0:
+		return
+	var from: Vector3 = body.muzzle_pos()
+	var mark: Vector3 = threat + Vector3(randf_range(-2.0, 2.0), randf_range(0.6, 2.2), randf_range(-2.0, 2.0))
+	var aim: Vector3 = (mark - from).normalized()
+	var err: float = 0.06 / skill
+	var b := Basis.looking_at(aim, Vector3.UP)
+	aim = (b * Vector3(randfn(0.0, err), randfn(0.0, err), -1.0)).normalized()
+	var world := get_tree().current_scene
+	Firearm.fire(world, self, team, gun, from, aim, float(gun["hip"]) * 2.0,
+		dmg_scale if threat == _seen_at else 1.0)
+	arena.heard(from, team)
+	loud = 1.6
+	body.kick(clampf(float(gun["kick"]) * 34.0, 0.3, 1.5))
+	_rounds -= 1
+	shots += 1
+	blind_shots += 1
+	_burst -= 1
+	_cd = float(gun["cd"]) if gun["auto"] else maxf(float(gun["cd"]), 0.3) + randf() * 0.3
+	if _burst <= 0:
+		_pause = randf_range(1.2, 2.8)
+
+## Which way his weapon can get out from behind this cover towards `threat`:
+## over the top (0, 1), round the left (-1, 0) or right (+1, 0), or not at all.
+func _blind_way(threat: Vector3) -> Vector2:
+	var p: Vector3 = global_position
+	var to: Vector3 = threat - p
+	to.y = 0.0
+	if to.length() < 0.5:
+		return Vector2.ZERO
+	to = to.normalized()
+	var right := Vector3(-to.z, 0.0, to.x)
+	var hit_low: bool = Obstacles.segment(p + Vector3(0, 0.8, 0), p + Vector3(0, 0.8, 0) + to * 2.0) < 1.0
+	var hit_top: bool = Obstacles.segment(p + Vector3(0, 1.75, 0), p + Vector3(0, 1.75, 0) + to * 2.0) < 1.0
+	if hit_low and not hit_top:
+		return Vector2(0.0, 1.0)
+	if not hit_low:
+		return Vector2.ZERO          # nothing in front of him: that is not cover
+	for sd in [1.0, -1.0]:
+		var o: Vector3 = p + right * sd * 0.75 + Vector3(0, 1.3, 0)
+		if Obstacles.segment(o, o + to * 2.0) >= 1.0:
+			return Vector2(sd, 0.0)
+	return Vector2.ZERO
 
 func _near_sound(id: String, db: float) -> void:
 	var ear := get_viewport().get_camera_3d()

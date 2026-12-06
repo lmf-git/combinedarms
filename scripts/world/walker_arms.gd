@@ -74,7 +74,15 @@ func _fight(delta: float) -> void:
 		w._melee_t += delta / Melee.SPAN
 		if not w.melee_landed and w._melee_t >= Melee.STRIKE:
 			w.melee_landed = true
-			Melee.strike(w, Melee.victim(w, w.side, Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))))
+			var face := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+			var v: Node3D = Melee.victim(w, w.side, face)
+			# nobody to put the knife in, and a shut door in front: it is kicked in
+			var dr: Door = Door.facing(w.global_position + Vector3(0, 1.0, 0), face) \
+				if v == null else null
+			if dr != null:
+				dr.smash(face * 7.0)
+			else:
+				Melee.strike(w, v)
 		if w._melee_t >= 1.0:
 			w._melee_t = -1.0
 	if w._throw_t >= 0.0:
@@ -127,6 +135,9 @@ func _fight(delta: float) -> void:
 
 	# Down the sights it goes where it is pointed; from the hip it does not.
 	var s: float = lerpf(float(g["hip"]), float(g["ads"]), w._ads)
+	# held up over the wall, or out round it, and not looked along
+	if w.cover.blind_now():
+		s = w.cover.blind_spread(s)
 	var loose: float = 1.0 - 0.75 * w._ads
 	if w.prone:
 		s *= 0.45
@@ -275,6 +286,8 @@ func _fight(delta: float) -> void:
 			carrier_vel = w.frame_owner.get_meta("net_vel") if w.frame_owner.has_meta("net_vel") \
 				else (w.frame_owner.get("linear_velocity") if "linear_velocity" in w.frame_owner else Vector3.ZERO)
 		Firearm.fire(world, w, w.side, g, from, aim, s, 1.0, quiet, carrier_vel)
+		if w.cover.blind_now():
+			w.cover.blind_shots += 1
 		# and on everyone else's screen: the flash, the report and the round
 		var nl: Variant = world.get("net") if world != null else null
 		if nl != null and is_instance_valid(nl) and (nl as NetLink).active:
@@ -553,11 +566,22 @@ func _throw() -> void:
 	# over forty at best, which is what a strong arm manages. It fell sixteen
 	# metres out at best under a heavy gravity, short of the next doorway.
 	f.vel = look * 18.0 + Vector3(0, 4.0, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6
-	world.add_child(f)
 	# out of the hand that threw it
 	var hand: Vector3 = w.body.fore_l.global_transform * Vector3(0, -Pilot.ARM_2, 0)
-	f.global_position = hand if hand.distance_to(w.body.eye_pos()) < 1.2 \
+	var start: Vector3 = hand if hand.distance_to(w.body.eye_pos()) < 1.2 \
 		else w.body.eye_pos() + look * 0.5
+	if w.frame != null and is_instance_valid(w.frame):
+		# inside a hold: thrown in the hold, and gentler -- it is a few
+		# metres long -- with his own walking (already the hold's) on it
+		f.hold = w.frame
+		f.hold_owner = w.frame_owner
+		var inv: Basis = w.frame.global_transform.basis.orthonormalized().inverse()
+		f.vel = inv * (look * 9.0) + Vector3(0, 2.0, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6
+		w.frame.add_child(f)
+		f.global_position = start
+	else:
+		world.add_child(f)
+		f.global_position = start
 	if Sim.net != null:
 		Sim.net.launches.share_round(f)
 	Sfx.play_at(world, "cloth", f.global_position, -8.0, 1.3, 30.0)

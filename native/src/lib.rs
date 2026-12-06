@@ -1211,12 +1211,12 @@ impl Terra {
     /// The corridor: every leg as (ax, az, bx, bz, made a, made b, natural a,
     /// natural b, which ends are an abutment, half width or 0 for a trunk
     /// road's), and every deck end as (x, z, the deck's direction x and z, its
-    /// design height): see `world::Abut`. Stamped into a grid here, once,
+    /// design height, the deck's grade away from it): see `world::Abut`. Stamped into a grid here, once,
     /// rather than walked per query.
     #[func]
     fn set_corridor(&self, data: PackedFloat32Array, abuts: PackedFloat32Array) {
-        let ends: Vec<world::Abut> = abuts.as_slice().chunks_exact(5)
-            .map(|q| world::Abut { x: q[0], z: q[1], ux: q[2], uz: q[3], y: q[4] })
+        let ends: Vec<world::Abut> = abuts.as_slice().chunks_exact(6)
+            .map(|q| world::Abut { x: q[0], z: q[1], ux: q[2], uz: q[3], y: q[4], grade: q[5] })
             .collect();
         let mut legs = Vec::with_capacity(data.len() / 10);
         for q in data.as_slice().chunks_exact(10) {

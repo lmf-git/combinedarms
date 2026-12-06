@@ -26,13 +26,27 @@ use rayon::prelude::*;
 use std::sync::Mutex;
 
 /// Mirrors `Terrain.MAX_DEPTH`.
-const MAX_DEPTH: i32 = 13;
+const MAX_DEPTH: i32 = 14;
 /// A node stops splitting once the eye is further away than this many of its
 /// own spans. Mirrors `Terrain.SPLIT_K`.
 const SPLIT_K: f32 = 2.0;
 /// How far the drawn surface has to stand off the real one, in metres, before
 /// subdividing is worth the triangles. Mirrors `Terrain.ERR_ABS`.
 const ERR_ABS: f32 = 0.4;
+/// The same for the levels a vehicle on the ground is drawn at -- the finest
+/// three, which only exist within a kilometre or so of the eye. At 0.4 m the
+/// country round a road stayed on thirty metre cells right up to the car,
+/// which drove on the true ground with the drawn bank closing over its sills;
+/// the finest level was almost never asked for at all. Mirrors
+/// `Terrain.ERR_NEAR`.
+const ERR_NEAR: f32 = 0.1;
+const NEAR_FROM: i32 = MAX_DEPTH - 3;
+
+/// The error a node at this depth has to exceed to be split.
+#[inline]
+fn err_limit(depth: i32) -> f32 {
+    if depth >= NEAR_FROM { ERR_NEAR } else { ERR_ABS }
+}
 /// How much less a node entirely under water is worth subdividing. Mirrors
 /// `Terrain.SEABED_DETAIL`.
 const SEABED_DETAIL: f32 = 0.12;
@@ -276,7 +290,7 @@ pub fn wanted(eye: [f32; 3]) -> Vec<Leaf> {
             // close you have to get before it is: every hand-over that happens
             // at all happens at exactly SPLIT_K spans, which is the distance the
             // blend is built around, so it is always complete.
-            if e > ERR_ABS {
+            if e > err_limit(depth) {
                 opened.insert(k, ());
                 for c in 0..4 {
                     next.push((ix * 2 + (c & 1), iz * 2 + (c >> 1)));
@@ -420,7 +434,7 @@ fn splits_one(g: &Ground, table: &mut Map<i64, (f32, f32)>,
     if (dx * dx + dz * dz + dy * dy).sqrt() >= reach {
         return false;
     }
-    e > ERR_ABS
+    e > err_limit(depth)
 }
 
 /// The highest ground in a node, measuring it if nobody has yet. The pop

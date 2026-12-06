@@ -1163,9 +1163,9 @@ func _start(id: String, mission: String) -> void:
 	# hangar has picked.
 	if mission == "campaign":
 		id = Campaign.vehicle_of(Campaign.pick)
-	var keep := mission == "strike" or mission in ["ground", "arms", "campaign", "race"]
+	var keep := mission == "strike" or mission in ["ground", "arms", "campaign", "race", "police"]
 	# a race is run in something with wheels: a car, unless one was picked
-	if mission == "race" and not id.begins_with("veh:"):
+	if mission in ["race", "police"] and not id.begins_with("veh:"):
 		id = "veh:car_saloon"
 	# "foot" is a choice in the modes that are fought over a town: no vehicle
 	_cqb_on_foot = id == "foot" or mission in ["cqb", "range"]
@@ -1293,6 +1293,12 @@ func _start(id: String, mission: String) -> void:
 			# the field as the ramp lays it, in the car; then out onto the road
 			missions.setup_ramp(true)
 			race = Race.new()
+			add_child(race)
+			race.begin(self, tank)
+		"police":
+			# the race's road, with the police on it
+			missions.setup_ramp(true)
+			race = PoliceEscape.new()
 			add_child(race)
 			race.begin(self, tank)
 		"campaign":

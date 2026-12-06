@@ -25,19 +25,29 @@ const HALF_CELLS := 8
 ## Innermost cell size. This is the finest detail the ground can hold, and it is
 ## also the finest anything *painted into* the ground can hold — a road stain
 ## narrower than a cell has no vertices to land on and flickers with the grid.
-## Halved from 30 m, with a level added so the outermost ring still reaches the
-## same distance: 15 x 2^7 is the same 1920 m cell the old outer ring used.
-const BASE_CELL := 15.0
+## Halved from 30 m, and halved again from 15 m: at 15 m a car on the road
+## drove on the true ground while the mesh was drawn flat across the bank
+## beside it, and sank to its sills in grass it was not touching. A level is
+## added each time, so the outermost ring still reaches the same distance and
+## the extra triangles are only spent within a few hundred metres of the eye,
+## and only where the ground bends enough between samples to need them.
+const BASE_CELL := 7.5
+## The cell the world's own levelled shapes are sized for -- an aerodrome's
+## pad, the seat under a bridge end -- so that a chunk one level coarser than
+## the finest can still draw them. These were sized for BASE_CELL when it was
+## 15 m and are world geometry, not mesh: they must not change when the mesh
+## does. Mirrors `SEAT_CELL` and the aerodrome pad in world.rs.
+const LEVEL_CELL := 15.0
 ## The world is one square, halved and halved again wherever the ground is
 ## worth more triangles than it is getting. A leaf at depth d has a span of
 ## ROOT_SPAN / 2^d and always CELLS cells across it, so depth is cell size.
-## Thirteen halvings of 1966 km land on a 240 m leaf drawn at BASE_CELL.
-const MAX_DEPTH := 13
-## 15 x 16 x 8192. Root covers +-983 km, which is the +-600 km world with room
-## to spare, and every grid at every depth is a whole number of BASE_CELL steps
-## from the world origin -- which is what lets a fine edge land exactly on a
-## coarse one without any snapping.
-const ROOT_SPAN := BASE_CELL * float(CELLS) * 8192.0
+## Fourteen halvings of 1966 km land on a 120 m leaf drawn at BASE_CELL.
+const MAX_DEPTH := 14
+## 7.5 x 16 x 16384 (the same as 15 x 16 x 8192). Root covers +-983 km, which
+## is the +-600 km world with room to spare, and every grid at every depth is a
+## whole number of BASE_CELL steps from the world origin -- which is what lets
+## a fine edge land exactly on a coarse one without any snapping.
+const ROOT_SPAN := BASE_CELL * float(CELLS) * 16384.0
 
 ## A node stops splitting once the eye is further away than this many of its own
 ## spans. This alone is the old ring scheme: rings of 48 chunks are exactly what
@@ -54,6 +64,12 @@ const SPLIT_K := 2.0
 ## could never clear its own threshold, so the tree never subdivided at all and
 ## the whole world came out as four chunks.
 const ERR_ABS := 0.4
+## ...and for the three finest levels, which only exist within a kilometre or
+## so of the eye: there, the ground a vehicle drives on. At 0.4 m the country
+## round a road stayed on thirty metre cells right up to a car, which drove on
+## the true ground with the drawn bank closing over its sills. Read by the
+## extension (`err_limit` in tree.rs).
+const ERR_NEAR := 0.1
 
 ## How much less a node that is entirely under water is worth subdividing. The
 ## error metric measures the seabed as faithfully as it measures a mountain
@@ -1673,11 +1689,11 @@ func _commit(job: Array, built: Variant) -> MeshInstance3D:
 			var dd := sqrt(ddx * ddx + ddz * ddz + ddy * ddy)
 			debug_pop.append([clampf((dd - lo) / maxf(lo, 1.0), 0.0, 1.0),
 				depth, dd, lo, bx, bz])
-	# Only the two finest levels -- a 960 m leaf and smaller. A shadow map
+	# Only the three finest levels -- a 480 m leaf and smaller. A shadow map
 	# spends its resolution on whatever is in it, and a node the size of a
 	# county in there costs every close shadow its definition.
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
-		if depth >= MAX_DEPTH - 1 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if depth >= MAX_DEPTH - 2 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	stats["seam"] = maxf(float(stats.get("seam", 0.0)), float(out[2]))
 	stats["tris"] += CELLS * CELLS * 2
@@ -1999,11 +2015,12 @@ static func surface_height(x: float, z: float) -> float:
 ## was about the rings being nailed there, so a second airfield four hundred
 ## kilometres away was told its runway had to be four kilometres wide to show up.
 ## Under the quadtree any point reaches BASE_CELL once you are standing on it,
-## so every field is levelled to the same tolerance as the home one. It also
+## so every field is levelled to the same tolerance as the home one -- sized for
+## LEVEL_CELL, a level coarser, so it still shows from a little way off. It also
 ## takes a ring walk out of `Sim.height_at`, which is the hottest call in the
 ## map bake.
 static func cell_at(_x: float, _z: float) -> float:
-	return BASE_CELL
+	return LEVEL_CELL
 
 
 ## The year has turned: the snow line and the treeline move with it.

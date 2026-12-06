@@ -22,6 +22,11 @@ func parse_arg(a: String) -> bool:
 		_arms_test = true
 	elif a == "--steadytest":
 		_steady_test = true
+	elif a == "--copilottest":
+		_nade_test = true
+		_copilot_test = true
+	elif a == "--nadetest":
+		_nade_test = true
 	elif a == "--holdfire":
 		_holdfire = true
 	elif a == "--zerotest":
@@ -98,6 +103,28 @@ func parse_arg(a: String) -> bool:
 	elif a == "--railtest":
 		_race_test = true
 		_rail_test = true
+	elif a == "--cargunstest":
+		_race_test = true
+		_car_guns_test = true
+	elif a == "--policetest":
+		_race_test = true
+		_police_test = true
+	elif a.begins_with("--carpose"):
+		_race_test = true
+		_car_pose = a.substr(10) if a.begins_with("--carpose=") else ""
+		_car_pose_test = true
+	elif a == "--busttest":
+		_race_test = true
+		_bust_test = true
+	elif a == "--benchtest":
+		_bench_test = true
+	elif a == "--covertest":
+		_cover_test = true
+	elif a == "--doortest":
+		_door_test = true
+	elif a == "--crashtest":
+		_race_test = true
+		_crash_test = true
 	elif a == "--raceself":
 		_race_test = true
 		_race_self = true
@@ -5103,7 +5130,7 @@ func _run_bino_test() -> void:
 		bad.append("the knife key put the binoculars up")
 	# no two of the things done on foot on one key
 	var foot := [&"bay", &"melee", &"grenade", &"flashbang", &"pickup", &"prone", &"crouch",
-		&"reload", &"fire_mode", &"camera", &"interact"]
+		&"reload", &"fire_mode", &"camera", &"interact", &"cover"]
 	var seen := {}
 	for act in foot:
 		if not InputMap.has_action(act):
@@ -5350,12 +5377,112 @@ var _race_test := false
 var _race_self := false
 ## --railtest (--preset=race): a car driven at the side of a bridge stays on it.
 var _rail_test := false
+## --crashtest (--preset=race): your car driven into a house front, and then
+## glanced off a bridge rail: does the car show it, does the house, and does
+## the rail send it on along the deck rather than holding it.
+var _crash_test := false
 
 func tick_race_test() -> void:
 	if not _race_test or not is_instance_valid(world.race) or world.race.racers.is_empty():
 		return
 	_race_test = false
 	_run_race_test()
+
+func _crash_drive(rc: Race) -> void:
+	var tk: Tank = rc.me
+	var bad: Array = []
+	while rc.t < 0.2:
+		await world.get_tree().physics_frame
+	# into the nearest town, so its houses are opened up (`TownSet`)
+	var sites: Array = world.scenery.sites
+	var near_c := Vector2.INF
+	for st in sites:
+		var sc: Vector2 = st["c"]
+		if near_c == Vector2.INF or sc.distance_to(Vector2(tk.global_position.x, tk.global_position.z)) \
+				< near_c.distance_to(Vector2(tk.global_position.x, tk.global_position.z)):
+			near_c = sc
+	var into_town := Vector3(near_c.x, 0.0, near_c.y)
+	into_town.y = Sim.height_at(into_town.x, into_town.z)
+	for k in Engine.physics_ticks_per_second * 25:
+		tk.global_position = into_town + Vector3(0, tk.rest_height() + 0.05, 0)
+		tk.linear_velocity = Vector3.ZERO
+		await world.get_tree().physics_frame
+		var any := false
+		for t in TownSet.live:
+			if is_instance_valid(t) and t._hollowed.size() > 3:
+				any = true
+		if any and k > Engine.physics_ticks_per_second * 3:
+			break
+	# the nearest house with rooms in it
+	var best: Array = []
+	var best_d := INF
+	for t in TownSet.live:
+		if not is_instance_valid(t):
+			continue
+		for h in t._hollowed:
+			if (h as Array).size() > 6 and is_instance_valid(h[6]):
+				var c: Vector3 = h[3]
+				var dd: float = c.distance_to(tk.global_position)
+				if dd < best_d:
+					best_d = dd
+					best = h
+	if best.is_empty():
+		print("[crash] RESULT: FAILED -- no house to drive into")
+		world.get_tree().quit()
+		return
+	var shell: BuildingShell = best[6]
+	var c0: Vector3 = best[3]
+	# square on to a long face, from twenty-five metres out
+	var fr: Transform3D = shell.frame
+	var face_n: Vector3 = fr.basis.z.normalized()
+	var start: Vector3 = c0 + face_n * (shell.half.y + 25.0)
+	start.y = Sim.height_at(start.x, start.z)
+	var aim: Vector3 = -face_n
+	aim.y = 0.0
+	aim = aim.normalized()
+	var glass0 := 0
+	for g in tk.get_children():
+		if String(g.name).begins_with("Glass") and (g as Node3D).visible:
+			glass0 += 1
+	var hp0: float = tk.health
+	var verts0: PackedVector3Array = (tk.get_node("Chassis") as MeshInstance3D).mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	tk.global_transform = Transform3D(Basis(Vector3.UP, atan2(-aim.x, -aim.z)), start + Vector3(0, tk.rest_height() + 0.05, 0))
+	tk.linear_velocity = aim * 20.0
+	tk.angular_velocity = Vector3.ZERO
+	tk.reset_physics_interpolation()
+	Input.action_press(&"pitch_down")
+	for k in Engine.physics_ticks_per_second * 4:
+		await world.get_tree().physics_frame
+	Input.action_release(&"pitch_down")
+	var glass1 := 0
+	for g in tk.get_children():
+		if String(g.name).begins_with("Glass") and (g as Node3D).visible:
+			glass1 += 1
+	var verts1: PackedVector3Array = (tk.get_node("Chassis") as MeshInstance3D).mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var bent := 0
+	var most := 0.0
+	for i in mini(verts0.size(), verts1.size()):
+		var dv: float = verts0[i].distance_to(verts1[i])
+		if dv > 0.01:
+			bent += 1
+		most = maxf(most, dv)
+	var fx := 0
+	for ch in tk.get_children():
+		if ch is GPUParticles3D and (ch as GPUParticles3D).emitting:
+			fx += 1
+	print("[crash] house at %s, %.0f m off: knocks %s" % [str(c0.round()), best_d, str(tk.crash_log)])
+	print("[crash] car: health %.0f -> %.0f, %d of %d vertices bent (most %.2f m), glass %d -> %d, %d smoke/fire emitters" % [
+		hp0, tk.health, bent, verts0.size(), most, glass0, glass1, fx])
+	if tk.crash_log.is_empty():
+		bad.append("never touched the house")
+	elif int(tk.crash_log.reduce(func(a, b): return a + int(b[2]), 0)) == 0:
+		bad.append("the house took nothing")
+	if bent == 0:
+		bad.append("no dent")
+	if tk.health >= hp0:
+		bad.append("the car took nothing")
+	print("[crash] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
 
 func _rail_drive(rc: Race) -> void:
 	var tk: Tank = rc.me
@@ -5401,8 +5528,15 @@ func _rail_drive(rc: Race) -> void:
 				worst = 99.0
 				break
 			worst = maxf(worst, ds.z)
+			if k % 30 == 0:
+				var hd: Vector3 = -tk.global_transform.basis.z
+				print("[rail]   t %.2f: %.0f km/h, %.1f m out, heading %.0f deg off the deck, yaw rate %.0f deg/s, slip %.0f" % [
+					float(k) / Engine.physics_ticks_per_second, tk.speed * 3.6, ds.z,
+					rad_to_deg(Vector2(hd.x, hd.z).angle_to(Vector2(dir.x, dir.z))),
+					rad_to_deg(tk.angular_velocity.y), _slip_deg(tk)])
 		Input.action_release(&"pitch_down")
 		var q2: Vector3 = tk.global_position
+		print("[rail] health %.0f, alive %s" % [tk.health, str(tk.alive)])
 		print("[rail] at the %s parapet, %.0f m up: furthest out %.1f m from the middle, %.0f km/h after, %.1f m over the deck" % [
 			"right" if side > 0.0 else "left", best_h, worst, tk.speed * 3.6,
 			q2.y - Sim.roads.bridge_floor(q2.x, q2.z, q2.y + 1.0)])
@@ -5431,6 +5565,15 @@ func _race_self_drive(rc: Race) -> void:
 	var last := -100.0
 	var b: AABB = tk.bounds
 	var low: float = tk._wheel_r * 0.6
+	var seen_max := 0.0
+	var seen_n := 0
+	var jolt: Array = []
+	var jolt_deck: Array = []
+	var jolt_log := 0
+	var deck_ticks := 0
+	var pr_rate: Array = []
+	var last_vy := 0.0
+	var have_vy := false
 	var probes: Array = [Vector3(b.position.x, low, b.position.z), Vector3(b.end.x, low, b.position.z),
 		Vector3(b.position.x, low, b.end.z), Vector3(b.end.x, low, b.end.z),
 		Vector3(0, low, b.position.z), Vector3(0, low, b.end.z), Vector3(0, low * 0.8, 0)]
@@ -5489,12 +5632,65 @@ func _race_self_drive(rc: Race) -> void:
 				Sim.roads.road_distance(tk.global_position.x, tk.global_position.z), tk.gear + 1,
 				tk.in_throttle, str(tk.in_brake)])
 		dug_max = maxf(dug_max, worst)
+		# and against the ground as it is drawn: what is seen of the body sunk
+		# in the grass, which the field says it is clear of
+		var eye: Vector3 = tk.global_position + Vector3(0, 3.0, 0)
+		var seen := 0.0
+		for pr in probes:
+			var wp2: Vector3 = tk.global_transform * (pr as Vector3)
+			var dg: float = Terrain.drawn_ground(wp2.x, wp2.z, eye)
+			if Sim.roads.bridge_floor(wp2.x, wp2.z, wp2.y + 0.5) > -1e8:
+				continue
+			seen = maxf(seen, dg - wp2.y)
+		seen_max = maxf(seen_max, seen)
+		if seen > 0.1:
+			seen_n += 1
+		# the ride: vertical acceleration of the body, tick to tick
+		var vy: float = tk.linear_velocity.y
+		if have_vy and tk.linear_velocity.length() > 8.0:
+			var ay: float = (vy - last_vy) * float(Engine.physics_ticks_per_second)
+			var gq: Vector3 = tk.global_position
+			var on_deck: bool = Sim.roads.bridge_floor(gq.x, gq.z, gq.y + 0.5) > -1e8
+			if on_deck:
+				jolt_deck.append(absf(ay))
+				deck_ticks += 1
+				if deck_ticks > 600 and deck_ticks <= 640:
+					var wd := PackedFloat32Array()
+					for wi in tk._w_wp.size():
+						var wq: Vector3 = tk._w_wp[wi]
+						wd.append(wq.y - tk._w_r[wi] - Sim.roads.bridge_floor(wq.x, wq.z, wq.y))
+					var dk: float = Sim.roads.bridge_floor(gq.x, gq.z, gq.y + 0.5)
+					print("[race]   deck tick %d: ay %.1f vy %.2f, origin over deck %.3f, tyre bottoms over deck %s, comp %s, pitch %.2f roll %.2f" % [
+						deck_ticks, ay, vy, gq.y - dk, str(wd), str(tk._w_comp),
+						rad_to_deg(tk.rotation.x), rad_to_deg(tk.rotation.z)])
+			else:
+				jolt.append(absf(ay))
+			if absf(ay) > 15.0 and jolt_log < 25:
+				jolt_log += 1
+				var d2: float = Sim.roads.road_distance(gq.x, gq.z)
+				print("[race]   jolt %.1f m/s2 at %s, %.0f km/h, %s, %.1f m off the road line, comp %s" % [
+					ay, str(gq.round()), tk.speed * 3.6, "deck" if on_deck else "ground", d2, str(tk._w_comp)])
+			pr_rate.append(absf(tk.angular_velocity.dot(tk.global_transform.basis.x)))
+		last_vy = vy
+		have_vy = true
 		if rc.t - last >= 10.0:
 			last = rc.t
 			print("[race] self t %.0f: cp %d, %.0f km/h, slip %.1f, body under ground %.2f m" % [rc.t,
 				int(me_r.get("cp", 0)), tk.speed * 3.6, _slip_deg(tk), worst])
 	print("[race] self: slip most %.1f deg, mean %.2f deg; yaw rate most %.0f deg/s; all four off the ground %d ticks; body in the ground %d ticks, deepest %.2f m; time %s" % [
 		slip_max, slip_sum / maxf(float(n), 1.0), yaw_max, air_n, dug_n, dug_max, Race._clock(rc.t)])
+	jolt.sort()
+	jolt_deck.sort()
+	if jolt_deck.size() > 0:
+		var dn: int = jolt_deck.size()
+		print("[race] self: on decks, vertical accel median %.2f p95 %.2f p99 %.2f max %.1f m/s2 over %d ticks" % [
+			jolt_deck[int(dn * 0.5)], jolt_deck[int(dn * 0.95)], jolt_deck[int(dn * 0.99)], jolt_deck[dn - 1], dn])
+	pr_rate.sort()
+	var jn: int = jolt.size()
+	if jn > 0:
+		print("[race] self: body under the drawn ground %d ticks over 0.1 m, deepest %.2f m; vertical accel median %.2f p95 %.2f p99 %.2f max %.1f m/s2; pitch rate p95 %.1f max %.1f deg/s" % [
+			seen_n, seen_max, jolt[int(jn * 0.5)], jolt[int(jn * 0.95)], jolt[int(jn * 0.99)], jolt[jn - 1],
+			rad_to_deg(pr_rate[int(jn * 0.95)]), rad_to_deg(pr_rate[jn - 1])])
 	print("[race] RESULT: %s" % ("ok" if dug_max < 0.15 and slip_max < 15.0 else "FAILED"))
 	world.get_tree().quit()
 
@@ -5529,6 +5725,21 @@ func _run_race_test() -> void:
 	print("[race] about: %s" % str(census))
 	if _race_self:
 		await _race_self_drive(rc)
+		return
+	if _crash_test:
+		await _crash_drive(rc)
+		return
+	if _car_guns_test:
+		await _car_guns_drive()
+		return
+	if _police_test:
+		await _police_drive(rc as PoliceEscape)
+		return
+	if _bust_test:
+		await _bust_drive(rc as PoliceEscape)
+		return
+	if _car_pose_test:
+		await _car_pose_drive(rc)
 		return
 	if _rail_test:
 		await _rail_drive(rc)
@@ -6253,3 +6464,1310 @@ func _fl_photo(nm: String, eye: Vector3, look: Vector3) -> void:
 	if is_instance_valid(world.walker) and is_instance_valid(world.walker.cam):
 		world.walker.cam.make_current()
 #endregion
+
+
+# ------------------------------------------------------------------- doors
+## --doortest (--preset=cqb): the doors in the town's buildings. How many hang
+## once the interiors near the player are built; one walked into, one run into,
+## one kicked; and how many the men the game moves get through on their own in
+## a minute of fighting.
+var _door_test := false
+
+func tick_door() -> void:
+	if _door_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_door_test = false
+		_run_door_test()
+
+func _door_near(w: Walker, skip: Array) -> Door:
+	var best: Door = null
+	var bd := 1e9
+	for d in Door.all:
+		var door: Door = d
+		if not is_instance_valid(door) or not door.is_shut() or skip.has(door):
+			continue
+		# a ground floor one, with room in front of it to stand
+		if absf(door.global_position.y - Sim.height_at(door.global_position.x,
+				door.global_position.z)) > 1.6:
+			continue
+		var dd: float = door.global_position.distance_to(w.global_position)
+		if dd < bd:
+			bd = dd
+			best = door
+	return best
+
+## Stand him `back` in front of `door`, facing it, on whichever side is open.
+func _face_door(w: Walker, door: Door, back: float) -> bool:
+	var xf: Transform3D = door.global_transform
+	for sgn in [1.0, -1.0]:
+		var p: Vector3 = xf * Vector3(0, 0, sgn * back)
+		p.y = Sim.height_at(p.x, p.z) + 0.05
+		var inside: float = door.global_position.y + 0.05
+		p.y = maxf(p.y, inside)
+		if Obstacles.blocks(p, Walker.BODY_R) >= 0:
+			continue
+		w.global_position = p
+		var to: Vector3 = door.global_position - p
+		w.yaw = atan2(-to.x, -to.z)
+		w.vel = Vector3.ZERO
+		return true
+	return false
+
+func _run_door_test() -> void:
+	var w: Walker = world.walker
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and sd != w:
+			(sd as Node).set_process(false)
+			(sd as Node).set_physics_process(false)
+	for i in 240:
+		await world.get_tree().physics_frame
+	print("[door] %d doors hung" % Door.all.size())
+	var used: Array = []
+	var results: Array = []
+	for how in ["walk", "run", "kick"]:
+		var door: Door = _door_near(w, used)
+		if door == null:
+			print("[door] FAIL no shut door left for %s" % how)
+			results.append(false)
+			continue
+		used.append(door)
+		if not _face_door(w, door, 2.6 if how == "kick" else 3.5):
+			print("[door] FAIL nowhere to stand before door for %s" % how)
+			results.append(false)
+			continue
+		# stopped against it, shut: it is a wall
+		var blocked: bool = Obstacles.blocks(door.global_position + Vector3(0, 0.1, 0), 0.3) >= 0
+		var ok := false
+		if how == "kick":
+			var ft: Vector3 = door.global_position - w.global_position
+			ft.y = 0.0
+			w.global_position += ft.normalized() * (ft.length() - 1.0)
+			for i in 10:
+				await world.get_tree().physics_frame
+			Sim._taps[&"melee"] = Time.get_ticks_msec()
+			for i in 60:
+				await world.get_tree().physics_frame
+			ok = not is_instance_valid(door) or door.state == Door.GONE
+		else:
+			if how == "run":
+				Input.action_press(&"throttle_up")
+			Input.action_press(&"pitch_down")
+			var t0: Vector3 = w.global_position
+			for i in 150:
+				await world.get_tree().physics_frame
+			Input.action_release(&"pitch_down")
+			Input.action_release(&"throttle_up")
+			var opened: bool = not is_instance_valid(door) or door.state != Door.SHUT
+			var through: float = w.global_position.distance_to(t0)
+			ok = opened and through > 4.0
+			print("[door] %s: opened=%s moved %.1f m, rate %.1f" % [how, opened, through,
+				door._rate if is_instance_valid(door) else -1.0])
+		print("[door] %s: was solid=%s -> %s" % [how, blocked, "PASS" if ok else "FAIL"])
+		results.append(ok and blocked)
+	# the men, let loose
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and sd != w:
+			(sd as Node).set_process(true)
+			(sd as Node).set_physics_process(true)
+	var shut0 := 0
+	for d in Door.all:
+		if is_instance_valid(d) and (d as Door).is_shut():
+			shut0 += 1
+	var start: Dictionary = {}
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and sd != w:
+			start[sd] = (sd as Node3D).global_position
+	var near_door := 0
+	for i in 60 * 60:
+		await world.get_tree().physics_frame
+		if i % 30 == 0:
+			for sd in start:
+				if not is_instance_valid(sd):
+					continue
+				for d in Door.all:
+					if is_instance_valid(d) and (d as Door).is_shut() \
+							and (d as Node3D).global_position.distance_to((sd as Node3D).global_position) < 1.2:
+						near_door += 1
+	var moved := 0.0
+	var n_alive := 0
+	for sd in start:
+		if is_instance_valid(sd):
+			moved += (sd as Node3D).global_position.distance_to(start[sd])
+			n_alive += 1
+	print("[door] %d men, mean moved %.0f m, %d samples within 1.2 m of a shut door" % [
+		n_alive, moved / maxf(n_alive, 1), near_door])
+	var shut1 := 0
+	for d in Door.all:
+		if is_instance_valid(d) and (d as Door).is_shut():
+			shut1 += 1
+	print("[door] AI opened %d doors in 60 s (%d -> %d shut)" % [shut0 - shut1, shut0, shut1])
+	# one of ours told to stand on the far side of a shut door
+	var gd: Door = _door_near(w, used)
+	var ai_ok := false
+	if gd != null:
+		var xf: Transform3D = gd.global_transform
+		var a: Vector3 = xf * Vector3(0, 0, 4.0)
+		var b: Vector3 = xf * Vector3(0, 0, -4.0)
+		if Obstacles.blocks(Vector3(a.x, Sim.height_at(a.x, a.z) + 0.1, a.z), 0.4) >= 0:
+			var t: Vector3 = a
+			a = b
+			b = t
+		# nobody else about to distract him, and his post an order
+		for sd in world.cqb.soldiers:
+			if is_instance_valid(sd) and sd != w:
+				(sd as Node).set_process(false)
+				(sd as Node).set_physics_process(false)
+				(sd as Node3D).global_position += Vector3(0, -500, 0)
+		CqbMatch.scripted = true
+		if OS.get_environment("DOOR_BASE") == "1":
+			gd._clear_box()
+			for i in 30:
+				await world.get_tree().physics_frame
+		var man: Soldier = world.cqb.spawn_man(0, a, "", "Doorman", b)
+		b = man.get_meta("post", b)
+		print("[door] doorman from %s to %s, door at %s" % [a, b, gd.global_position])
+		var min_d := 1e9
+		var path_len := 0.0
+		var last: Vector3 = man.global_position
+		for i in 60 * 25:
+			await world.get_tree().physics_frame
+			if not is_instance_valid(man):
+				break
+			min_d = minf(min_d, man.global_position.distance_to(gd.global_position) if is_instance_valid(gd) else 0.0)
+			path_len += man.global_position.distance_to(last)
+			last = man.global_position
+			if Vector2(man.global_position.x - b.x, man.global_position.z - b.z).length() < 1.5:
+				break
+		var opened: bool = not is_instance_valid(gd) or not gd.is_shut()
+		var at_b: float = Vector2(man.global_position.x - b.x, man.global_position.z - b.z).length() \
+			if is_instance_valid(man) else -1.0
+		ai_ok = opened and at_b >= 0.0 and at_b < 2.0
+		print("[door] doorman closest to the door %.2f m, walked %.1f m" % [min_d, path_len])
+		print("[door] AI through a door to his post: opened=%s, %.1f m off it -> %s" % [opened, at_b,
+			"PASS" if ai_ok else "FAIL"])
+	results.append(ai_ok)
+	var all_ok: bool = not results.has(false)
+	print("[door] %s" % ("ALL PASS" if all_ok else "SOME FAIL"))
+	world.get_tree().quit()
+
+
+# --------------------------------------------------------------- car guns
+## --cargunstest (--preset=race): shooting from a car. A man beside you, and a
+## car of theirs alongside with a man in it: he leans out and shoots at it.
+## Then the driver's pistol out of his own window at it, and across the car,
+## which he cannot.
+var _car_guns_test := false
+
+func _car_guns_drive() -> void:
+	var car: Tank = world.tank
+	var g: CarGuns = car.car_guns
+	if g == null:
+		print("[carguns] RESULT: FAILED -- no CarGuns on %s" % car.kind)
+		world.get_tree().quit()
+		return
+	car.passengers = 1
+	# off the grid: held there for the countdown, nobody leans out
+	car.freeze = false
+	var xf: Transform3D = car.global_transform
+	var right: Vector3 = xf.basis.x
+	var side: float = g._side(1)
+	# theirs, 14 m off the passenger's side, crewed and sitting still
+	var at: Vector3 = xf.origin + right * side * 14.0
+	at.y = Sim.height_at(at.x, at.z) + 1.0
+	var foe: Tank = world._spawn_tank(at, 0.0, 1, "car_saloon")
+	foe.ai = true
+	foe.set_physics_process(false)
+	var hp0: float = foe.health
+	for i in 240:
+		await world.get_tree().physics_frame
+		if i % 40 == 0:
+			print("[carguns]   t%d lean %.2f target %s cd %.2f burst %d ammo %d reload %.2f shots %d freeze %s" % [i, g._rider_lean, str(g._rider_target), g._rider_cd, g._rider_burst, g._rider_ammo, g._rider_reload, g.rider_shots, car.freeze])
+	# his upper body out over his hips
+	var leaned: Vector3 = ((car.crew[1]["node"] as Node3D).get_meta("upper", Transform3D.IDENTITY) as Transform3D).origin
+	print("[carguns] passenger: %d rounds, leaned out %.2f m, their car %.0f -> %.0f hp" % [
+		g.rider_shots, leaned.length(), hp0, foe.health if is_instance_valid(foe) else -1.0])
+	var rider_ok: bool = g.rider_shots > 0 and leaned.length() > 0.3 \
+		and (not is_instance_valid(foe) or foe.health < hp0)
+	# the driver: point the view at it on the passenger's side -- across the car
+	car.passengers = 0
+	for i in 30:
+		await world.get_tree().physics_frame
+	var foe2_at: Vector3 = xf.origin + right * g._side(0) * 14.0
+	foe2_at.y = Sim.height_at(foe2_at.x, foe2_at.z) + 1.0
+	var foe2: Tank = world._spawn_tank(foe2_at, 0.0, 1, "car_hatch")
+	foe2.ai = true
+	foe2.set_physics_process(false)
+	var h2: float = foe2.health
+	var cam: Camera3D = car.cam
+	var shots0: int = g.shots
+	# across himself first
+	cam.global_transform = Transform3D(Basis.looking_at(at - cam.global_position), cam.global_position)
+	g.player_fire(true, true, 0.016)
+	var across: int = g.shots - shots0
+	for k in 8:
+		for i in 12:
+			await world.get_tree().physics_frame
+		car.gunner = false
+		var c0: Vector3 = car.global_position + Vector3(0, 1.4, 0)
+		cam.global_transform = Transform3D(Basis.looking_at(foe2.global_position + Vector3(0, 0.8, 0) - c0), c0)
+		g.player_fire(true, true, 0.2)
+	for i in 60:
+		await world.get_tree().physics_frame
+	var own: int = g.shots - shots0 - across
+	print("[carguns] driver: %d across the car (want 0), %d out of his window, their car %.0f -> %.0f hp, own car %.0f hp" % [
+		across, own, h2, foe2.health if is_instance_valid(foe2) else -1.0, car.health])
+	var drv_ok: bool = across == 0 and own >= 6 and (not is_instance_valid(foe2) or foe2.health < h2)
+	# over into the other seat: somebody drives, and his rifle out of the window
+	var rc: Race = world.race
+	rc.t = maxf(rc.t, 0.5)
+	for r in rc.racers:
+		(r["tank"] as Tank).freeze = false
+	Sim._taps[&"gunner_station"] = Time.get_ticks_msec()
+	for i in 10:
+		await world.get_tree().physics_frame
+	var seat_ok: bool = g.player_seat == 1 and rc.autopilot
+	var p0: Vector3 = car.global_position
+	for i in 60 * 6:
+		await world.get_tree().physics_frame
+	var raced: float = car.global_position.distance_to(p0)
+	# and off the course, the driver who keeps to the road
+	rc.me = null
+	var p1: Vector3 = car.global_position
+	var off_max := 0.0
+	for i in 60 * 8:
+		await world.get_tree().physics_frame
+		if i > 120:
+			off_max = maxf(off_max, Sim.roads.road_distance(car.global_position.x, car.global_position.z))
+	var cruised: float = car.global_position.distance_to(p1)
+	rc.me = car
+	print("[carguns] passenger seat: %s, the race's driver took it %.0f m, the road driver %.0f m (at most %.1f m off the road)" % [
+		seat_ok, raced, cruised, off_max])
+	# a target on the passenger's side, and the trigger held
+	var px: Transform3D = car.global_transform
+	var f3_at: Vector3 = px.origin + px.basis.x * g._side(1) * 16.0
+	f3_at.y = Sim.height_at(f3_at.x, f3_at.z) + 1.0
+	var foe3: Tank = world._spawn_tank(f3_at, 0.0, 1, "car_estate")
+	foe3.driven = true
+	foe3.set_physics_process(false)
+	var h3: float = foe3.health
+	car.gunner = true
+	var ps0: int = g.p_shots
+	Input.action_press(&"fire")
+	for i in 90:
+		var d3: Vector3 = foe3.global_position + Vector3(0, 0.8, 0) - (car.global_transform * g.passenger_eye())
+		var l3: Vector3 = car.global_transform.basis.inverse() * d3
+		var a3: float = atan2(-l3.x, -l3.z)
+		car.aim_yaw = -(a3 + car.global_rotation.y)
+		car.aim_pitch = 0.0
+		await world.get_tree().physics_frame
+	Input.action_release(&"fire")
+	for i in 30:
+		await world.get_tree().physics_frame
+	var lean_p: float = g._p_lean
+	print("[carguns] from the passenger seat with %s: %d rounds, their car %.0f -> %.0f hp" % [
+		String(g._player_kit().get("id", "?")), g.p_shots - ps0, h3,
+		foe3.health if is_instance_valid(foe3) else -1.0])
+	var pass_ok: bool = seat_ok and raced > 10.0 and cruised > 30.0 and off_max < 8.0 \
+		and g.p_shots - ps0 >= 3 and (not is_instance_valid(foe3) or foe3.health < h3)
+	Sim._taps[&"gunner_station"] = Time.get_ticks_msec()
+	for i in 10:
+		await world.get_tree().physics_frame
+	print("[carguns] back at the wheel: %s (lean was %.2f)" % [g.player_seat == 0 and not rc.autopilot, lean_p])
+	print("[carguns] RESULT: %s" % ("ok" if rider_ok and drv_ok and pass_ok else "FAILED"))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------ police escape
+## --policetest (--preset=police): yours driven on the line at a racer's pace
+## for two minutes with the police after it. How close they stay, how much
+## the man leaning out of their window fires and hits, what the stingers and
+## roadblocks did -- and then one stinger driven over on purpose, to see the
+## tyres go, flat, off the rim, with sparks.
+var _police_test := false
+
+func _police_drive(pe: PoliceEscape) -> void:
+	if pe == null:
+		print("[police] RESULT: FAILED -- not a police escape")
+		world.get_tree().quit()
+		return
+	var tk: Tank = pe.me
+	tk.scripted = true
+	pe.autopilot = true
+	for r in pe.racers:
+		if r["tank"] == tk:
+			r["at"] = 4
+			r["skill"] = 0.85
+			r["stuck"] = 0.0
+	while pe.t < 0.2:
+		await world.get_tree().physics_frame
+	var hp0: float = tk.health
+	var gaps: Array = []
+	var rider_shots := 0
+	var t0: float = pe.t
+	var last := -100.0
+	while pe.t - t0 < 120.0 and not pe.finished:
+		await world.get_tree().physics_frame
+		if pe.t - last >= 5.0:
+			last = pe.t
+			var near := INF
+			var rs := 0
+			var pv := ""
+			for r in pe.racers:
+				if r.has("police") and is_instance_valid(r["tank"]):
+					var pt: Tank = r["tank"]
+					pv += "%.0f/%.1f/g%d/%s " % [pt.linear_velocity.length(), pt.in_throttle, pt.gear,
+						"B" if pt.in_brake else "-"]
+					near = minf(near, pt.global_position.distance_to(tk.global_position))
+					if pt.car_guns != null:
+						rs += pt.car_guns.rider_shots
+			rider_shots = maxi(rider_shots, rs)
+			gaps.append(near)
+			var es: EngineSound = tk.get_node_or_null("EngineSound") as EngineSound
+			if es != null:
+				print("[police] your engine: gear %d, %.0f rpm, pitch %.2f, %.1f dB, playing %s" % [
+					tk.gear, tk.rpm, es.pitch_scale, es.volume_db, es.playing])
+			print("[police] t %3.0f  cp %d  you %.0f m/s  police %s m (%s) their rounds %d  your hp %.0f  tyres out %d  seat %.0f%s%s%s" % [
+				pe.t, int(pe.racers[0]["cp"]), tk.linear_velocity.length(),
+				str(int(near)) if near < INF else "-", pv, rs, tk.health, pe.tyres_out, tk.seat_hp,
+				"  DRIVER DEAD" if tk.crew_dead else "", "  FROZEN" if tk.freeze else "",
+				"  occupied" if tk.occupied else ""])
+	print("[police] after the chase: busted=%s escaped=%s, hp %.0f -> %.0f, units lost %d, cause '%s', last knocks %s" % [
+		pe.busted, pe.escaped, hp0, tk.health, pe.units_lost, tk.last_cause,
+		str(tk.crash_log.slice(maxi(tk.crash_log.size() - 3, 0)))])
+	var chase_ok: bool = rider_shots > 0 and not gaps.is_empty()
+	# a stinger, on purpose: the car put in front of one and driven across
+	var sp: Array = pe._strips[0] if not pe._strips.is_empty() else []
+	var tyre_ok := false
+	if not sp.is_empty():
+		pe.autopilot = false
+		# a fresh car for it: yours may be in pieces by now
+		var fresh: Tank = world._spawn_tank(tk.global_position + Vector3(0, 0, 0), 0.0, 0, "car_saloon")
+		fresh.driven = true
+		fresh.scripted = true
+		tk = fresh
+		var a: Vector3 = sp[0]
+		var b: Vector3 = sp[1]
+		var mid: Vector3 = (a + b) * 0.5
+		var across: Vector3 = (b - a).normalized()
+		var along := Vector3(-across.z, 0, across.x)
+		for r in pe.racers:
+			if r.has("police") and is_instance_valid(r["tank"]):
+				(r["tank"] as Tank).freeze = true
+		pe._put(tk, mid - along * 14.0, atan2(-along.x, -along.z))
+		tk.health = 200.0
+		for i in 60 * 12:
+			tk.in_throttle = 0.6
+			tk.in_steer = 0.0
+			tk.in_brake = false
+			await world.get_tree().physics_frame
+			if (tk.global_position - mid).dot(along) > 6.0:
+				break
+		var miss: float = Geometry3D.get_closest_point_to_segment(tk.global_position, a, b) \
+			.distance_to(tk.global_position)
+		print("[police] past the stinger by %.1f m (%.1f m off it now)" % [
+			(tk.global_position - mid).dot(along), miss])
+		for i in 120:
+			tk.in_throttle = 0.4
+			await world.get_tree().physics_frame
+		var st: PackedInt32Array = tk.tyres.state
+		print("[police] over the stinger: tyre states %s (0 ok 1 leaking 2 flat 3 rim), air %s" % [
+			str(st), str(tk.tyres.air)])
+		var down: int = 0
+		for x in st:
+			if x != Tyres.OK:
+				down += 1
+		# on the flat, far enough to come off the rim
+		for i in 60 * 30:
+			tk.in_throttle = 0.9
+			tk.in_steer = 0.0
+			await world.get_tree().physics_frame
+		var rims := 0
+		var sparking := 0
+		for i in tk.tyres.state.size():
+			if tk.tyres.state[i] == Tyres.RIM:
+				rims += 1
+			var p: GPUParticles3D = tk.tyres._sparks[i]
+			if p != null and p.emitting:
+				sparking += 1
+		print("[police] shred %s touching %s speed %.1f" % [str(tk.tyres._shred), str(tk.tyres.touching), tk.speed])
+		print("[police] driven on: %d on the rim, %d sparking, %.0f m/s, body %.2f m off the road" % [
+			rims, sparking, tk.linear_velocity.length(),
+			tk.global_position.y - Sim.height_at(tk.global_position.x, tk.global_position.z)])
+		tyre_ok = down >= 1 and rims >= 1
+	# blown up: wheels off it, and down into its own hole
+	tk.in_throttle = 0.0
+	tk.in_brake = true
+	for i in 60 * 8:
+		await world.get_tree().physics_frame
+		if tk.linear_velocity.length() < 0.3:
+			break
+	tk.linear_velocity = Vector3.ZERO
+	for i in 60:
+		await world.get_tree().physics_frame
+	var y0: float = tk.global_position.y
+	var g0: float = Sim.height_at(tk.global_position.x, tk.global_position.z) - Craters.dip(tk.global_position.x, tk.global_position.z)
+	var nc0: int = Craters.list.size()
+	var bp: Vector3 = tk.global_position + Vector3(0, 1.5, 0)
+	var bg: float = Sim.height_at(bp.x, bp.z)
+	print("[police] blast at %.2f over the ground, floor under %.2f, deck %.2f, sea %.2f" % [bp.y - bg,
+		Obstacles.floor_under(bp.x, bp.z, bp.y + 0.3) - bg, Sim.roads.bridge_floor(bp.x, bp.z, bp.y + 0.3) - bg,
+		Sim.sea_at(bp.x, bp.z) - bg])
+	tk.take_hit(tk.health + 500.0, null)
+	for i in 30:
+		await world.get_tree().physics_frame
+	print("[police] craters %d -> %d" % [nc0, Craters.list.size()])
+	var cc: Vector3 = (Craters.list[Craters.list.size() - 1] as Array)[0]
+	var trace: Array = []
+	for i in 8:
+		for j in 30:
+			await world.get_tree().physics_frame
+		trace.append("%.1fm/%.2f/up%.2f" % [Vector2(tk.global_position.x - cc.x, tk.global_position.z - cc.z).length(),
+			Craters.dip(tk.global_position.x, tk.global_position.z), tk.global_transform.basis.y.y])
+	var hole: float = Craters.dip(tk.global_position.x, tk.global_position.z)
+	for i in 60 * 4:
+		await world.get_tree().physics_frame
+	print("[police] wreck trace (from crater middle / dip / up): %s" % " ".join(trace))
+	print("[police] wreck: crater %.2f m under it, wreck went down %.2f m (stood %.2f over the old ground, now %.2f over the new)" % [
+		-hole, y0 - tk.global_position.y, y0 - g0,
+		tk.global_position.y - Sim.height_at(tk.global_position.x, tk.global_position.z)])
+	var off := 0
+	for i in tk.tyres.state.size():
+		if tk.tyres.gone(i):
+			off += 1
+	print("[police] wrecked: %d wheels thrown" % off)
+	print("[police] RESULT: %s" % ("ok" if chase_ok and tyre_ok and off >= 1 else "FAILED"))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------------ cover
+## --covertest (--preset=cqb): taking cover. Behind something waist high:
+## into it, along it to its end, a burst blind over the top, and up on the
+## sights. Against a building wall at its corner: blind round it, and leaned
+## out on the sights. And one of theirs pinned in cover, firing blind back.
+var _cover_test := false
+
+func tick_cover() -> void:
+	if _cover_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_cover_test = false
+		_run_cover_test()
+
+## The nearest box standing on the ground, between `lo` and `hi` tall, at
+## least `long` metres along its longer side, with room in front of it.
+func _cover_box(w: Walker, lo: float, hi: float, long: float, skip: Array) -> int:
+	var best := -1
+	var bd := 120.0
+	var here: Vector3 = w.global_position
+	for id in Obstacles._dead.size():
+		if Obstacles._dead[id] != 0 or skip.has(id) or Door.by_box.has(id):
+			continue
+		var c: Vector3 = Obstacles.centre_of(id)
+		var d: float = Vector2(c.x - here.x, c.z - here.z).length()
+		if d > bd:
+			continue
+		var b: int = id * Obstacles.STRIDE
+		var base: float = Obstacles._ent[b + 1]
+		var tall: float = Obstacles._ent[b + 4]
+		var g: float = Sim.height_at(c.x, c.z)
+		if absf(base - g) > 0.5 or base + tall - g < lo or base + tall - g > hi:
+			continue
+		var h: Vector2 = Obstacles.half_of(id)
+		if maxf(h.x, h.y) * 2.0 < long:
+			continue
+		bd = d
+		best = id
+	return best
+
+## Stand him in front of the long face of box `id`, `t` of the way along it
+## (-1..1), facing out from it.
+func _before(w: Walker, id: int, t: float) -> bool:
+	var c: Vector3 = Obstacles.centre_of(id)
+	var h: Vector2 = Obstacles.half_of(id)
+	var yaw: float = Obstacles.yaw_of(id)
+	var bs := Basis(Vector3.UP, yaw)
+	var long_x: bool = h.x >= h.y
+	var ax: Vector3 = bs * (Vector3(1, 0, 0) if long_x else Vector3(0, 0, 1))
+	var nx: Vector3 = bs * (Vector3(0, 0, 1) if long_x else Vector3(1, 0, 0))
+	var run: float = h.x if long_x else h.y
+	var off: float = (h.y if long_x else h.x) + 0.9
+	for sg in [1.0, -1.0]:
+		var p: Vector3 = c + ax * run * t + nx * sg * off
+		p.y = Sim.height_at(p.x, p.z) + 0.02
+		if Obstacles.blocks(p, Walker.BODY_R) >= 0:
+			continue
+		w.global_position = p
+		w.vel = Vector3.ZERO
+		var out: Vector3 = nx * sg
+		w.yaw = atan2(-out.x, -out.z)
+		return true
+	return false
+
+func _run_cover_test() -> void:
+	var w: Walker = world.walker
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and sd != w:
+			(sd as Node).set_process(false)
+			(sd as Node).set_physics_process(false)
+			(sd as Node3D).global_position += Vector3(0, -500, 0)
+	for i in 180:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	# ---- low cover
+	var low_id: int = _cover_box(w, 0.8, 1.35, 2.0, [])
+	if low_id < 0:
+		print("[cover] FAIL -- no low cover in reach")
+		bad.append("no low cover")
+	else:
+		_before(w, low_id, 0.0)
+		for i in 10:
+			await world.get_tree().physics_frame
+		var fp: Vector3 = w.global_position
+		var ln := ""
+		for hh in [0.3, 0.6, 1.0, 1.55]:
+			for dd in [0.5, 0.9, 1.2]:
+				var q: Vector3 = fp + Vector3(-sin(w.yaw), 0, -cos(w.yaw)) * -float(dd) + Vector3(0, hh, 0)
+				ln += "%s@%.1f/%.1f " % [Obstacles.hit(q, 0.04), hh, dd]
+		print("[cover] before: on_floor %s prone %s trav '%s' wall %d, feet %.2f over ground, box base %.2f top %.2f; probes behind: %s" % [
+			w.on_floor, w.prone, w._trav, w._wall, fp.y - Sim.height_at(fp.x, fp.z),
+			Obstacles._ent[low_id * Obstacles.STRIDE + 1] - fp.y, Obstacles.top_of(low_id) - fp.y, ln])
+		print("[cover] enter() -> %s, active %s" % [w.cover.enter(), w.cover.active])
+		w.cover.leave()
+		Sim._taps[&"cover"] = Time.get_ticks_msec()
+		for i in 20:
+			await world.get_tree().physics_frame
+		var cv: WalkerCover = w.cover
+		# back to it: his body faces out of it whichever way the view goes
+		w.yaw += 2.6
+		for i in 30:
+			await world.get_tree().physics_frame
+		var body_out: float = (-w.global_transform.basis.z).dot(cv.n)
+		print("[cover] low: in cover %s, low %s, crouched %s, edge %d, body facing out %.2f with the view turned %.1f rad off it" % [
+			cv.active, cv.low, w.crouching, cv.edge, body_out, absf(w.body.in_aim_yaw)])
+		if body_out < 0.9:
+			bad.append("his back is not to the wall")
+		if not (cv.active and cv.low and w.crouching):
+			bad.append("not down in low cover")
+		# along it, right, until it ends
+		var p0: Vector3 = w.global_position
+		var wall_d0: float = (p0 - Obstacles.centre_of(low_id)).dot(cv.n)
+		# facing out from it, so right is along +along... or whichever way
+		var key: StringName = &"roll_right"
+		Input.action_press(key)
+		for i in 60 * 6:
+			await world.get_tree().physics_frame
+			if cv.edge != 0 and i > 30:
+				break
+		for i in 30:
+			await world.get_tree().physics_frame
+		Input.action_release(key)
+		var moved: float = (w.global_position - p0).dot(cv.along)
+		var wall_d1: float = (w.global_position - Obstacles.centre_of(low_id)).dot(cv.n)
+		print("[cover] along it %.2f m, off its face %.2f -> %.2f m, at an end %d, still in %s" % [
+			moved, wall_d0, wall_d1, cv.edge, cv.active])
+		if absf(moved) < 0.5 or absf(wall_d1 - wall_d0) > 0.35 or not cv.active:
+			bad.append("did not keep along the cover")
+		# blind over the top: turned to face over it, trigger without the sights
+		var over: Vector3 = -cv.n
+		w.yaw = atan2(-over.x, -over.z)
+		w.pitch = 0.05
+		var top: float = Obstacles.top_of(low_id)
+		var a0: int = w.ammo
+		var b0: int = cv.blind_shots
+		var muzzle_hi := -INF
+		Input.action_press(&"foot_fire")
+		for i in 60:
+			await world.get_tree().physics_frame
+			muzzle_hi = maxf(muzzle_hi, w.body.muzzle_pos().y - top)
+		Input.action_release(&"foot_fire")
+		for i in 30:
+			await world.get_tree().physics_frame
+		print("[cover] blind over: %d rounds (%d blind), muzzle got %.2f m over the top, eye %.2f m under it" % [
+			a0 - w.ammo, cv.blind_shots - b0, muzzle_hi, top - w.body.eye_pos().y])
+		if cv.blind_shots - b0 < 1 or muzzle_hi < 0.05:
+			bad.append("no blind fire over the top")
+		# up on the sights
+		Input.action_press(&"ads")
+		for i in 40:
+			await world.get_tree().physics_frame
+		var eye_up: float = w.body.eye_pos().y - top
+		var stood: bool = not w.crouching
+		Input.action_release(&"ads")
+		for i in 40:
+			await world.get_tree().physics_frame
+		print("[cover] popped up: stood %s, eye %.2f m over the top; down again %s" % [stood, eye_up, w.crouching])
+		if not stood or eye_up < 0.1 or not w.crouching:
+			bad.append("did not pop up over it")
+		Sim._taps[&"cover"] = Time.get_ticks_msec()
+		for i in 10:
+			await world.get_tree().physics_frame
+		if cv.active:
+			bad.append("H did not take him out of cover")
+	# ---- a high wall, at its end
+	var hi_id: int = _cover_box(w, 2.6, 60.0, 6.0, [])
+	if hi_id < 0:
+		bad.append("no wall")
+	else:
+		_before(w, hi_id, 0.85)
+		for i in 10:
+			await world.get_tree().physics_frame
+		Sim._taps[&"cover"] = Time.get_ticks_msec()
+		for i in 20:
+			await world.get_tree().physics_frame
+		var cv2: WalkerCover = w.cover
+		# along it to an end, whichever way that is nearer
+		var key2: StringName = &"roll_right"
+		var go_t := 0
+		var p_s: Vector3 = w.global_position
+		Input.action_press(key2)
+		while go_t < 60 * 5 and cv2.edge == 0:
+			await world.get_tree().physics_frame
+			go_t += 1
+		Input.action_release(key2)
+		if cv2.edge == 0:
+			key2 = &"roll_left"
+			Input.action_press(key2)
+			go_t = 0
+			while go_t < 60 * 10 and cv2.edge == 0:
+				await world.get_tree().physics_frame
+				go_t += 1
+			Input.action_release(key2)
+		print("[cover] high: in %s, low %s, at an end %d after %.1f m" % [cv2.active, cv2.low, cv2.edge,
+			w.global_position.distance_to(p_s)])
+		if not cv2.active or cv2.low or cv2.edge == 0:
+			bad.append("did not get to the end of the wall")
+		else:
+			# blind round it, looking out past the corner
+			var round_dir: Vector3 = (cv2.along * float(cv2.edge) - cv2.n * 0.6).normalized()
+			w.yaw = atan2(-round_dir.x, -round_dir.z)
+			var b1: int = cv2.blind_shots
+			var side_out := -INF
+			var face_pt: Vector3 = w.global_position
+			Input.action_press(&"foot_fire")
+			for i in 60:
+				await world.get_tree().physics_frame
+				side_out = maxf(side_out, (w.body.muzzle_pos() - face_pt).dot(cv2.along * float(cv2.edge)))
+			Input.action_release(&"foot_fire")
+			for i in 30:
+				await world.get_tree().physics_frame
+			print("[cover] blind round the corner: %d rounds, muzzle %.2f m out along the wall past him" % [
+				cv2.blind_shots - b1, side_out])
+			if cv2.blind_shots - b1 < 1:
+				bad.append("no blind fire round the corner")
+			Input.action_press(&"ads")
+			for i in 40:
+				await world.get_tree().physics_frame
+			var lean: float = w._lean
+			Input.action_release(&"ads")
+			print("[cover] leaned out on the sights: %.2f" % lean)
+			if absf(lean) < 0.5 or signf(lean) != float(cv2.edge) * signf(w.global_transform.basis.x.dot(cv2.along) + 1e-4):
+				bad.append("did not lean out round the corner")
+		cv2.leave()
+	# ---- a car in one piece
+	var spot: Vector3 = w.global_position
+	var car_at := Vector3.INF
+	for k in 24:
+		var a: float = TAU * float(k) / 24.0
+		var q: Vector3 = spot + Vector3(cos(a), 0, sin(a)) * 8.0
+		q.y = Sim.height_at(q.x, q.z)
+		if Obstacles.blocks(q + Vector3(0, 0.3, 0), 3.2) < 0:
+			car_at = q
+			break
+	if car_at == Vector3.INF:
+		bad.append("no room for a car")
+	else:
+		var car: Tank = world._spawn_tank(car_at, 0.0, 0, "car_saloon")
+		for i in 90:
+			await world.get_tree().physics_frame
+		var cx: Transform3D = car.global_transform
+		# beside its driver's door, 1 m off, facing away from it
+		var side: Vector3 = cx.basis.x
+		side.y = 0.0
+		side = side.normalized()
+		var stand: Vector3 = cx.origin + side * (car.bounds.end.x + 0.9) + (-cx.basis.z) * 0.3
+		stand.y = Sim.height_at(stand.x, stand.z) + 0.02
+		w.global_position = stand
+		w.vel = Vector3.ZERO
+		w.yaw = atan2(-side.x, -side.z)
+		for i in 10:
+			await world.get_tree().physics_frame
+		var cv3: WalkerCover = w.cover
+		Sim._taps[&"cover"] = Time.get_ticks_msec()
+		for i in 20:
+			await world.get_tree().physics_frame
+		var gap_c: float = car.hull_distance(w.global_position + Vector3(0, 0.6, 0))
+		print("[cover] car: in cover %s, low %s, crouched %s, %.2f m off its side, facing out along %.2f" % [
+			cv3.active, cv3.low, w.crouching, gap_c, cv3.n.dot(side)])
+		if not (cv3.active and cv3.low and w.crouching) or cv3.n.dot(side) < 0.9:
+			bad.append("no cover against the car")
+		# along it to the end
+		Input.action_press(&"roll_left")
+		var tt := 0
+		while tt < 60 * 6 and cv3.edge == 0:
+			await world.get_tree().physics_frame
+			tt += 1
+		Input.action_release(&"roll_left")
+		print("[cover] car: along its side to an end %d (%.1f s), still in %s" % [cv3.edge, float(tt) / 60.0, cv3.active])
+		if cv3.edge == 0 or not cv3.active:
+			bad.append("did not stop at the end of the car")
+		# blind over the bonnet
+		var over2: Vector3 = -cv3.n
+		w.yaw = atan2(-over2.x, -over2.z)
+		var bc: int = cv3.blind_shots
+		Input.action_press(&"foot_fire")
+		for i in 50:
+			await world.get_tree().physics_frame
+		Input.action_release(&"foot_fire")
+		for i in 20:
+			await world.get_tree().physics_frame
+		print("[cover] car: %d blind over it" % (cv3.blind_shots - bc))
+		if cv3.blind_shots - bc < 1:
+			bad.append("no blind fire over the car")
+		# and it drives off
+		var away_xf: Transform3D = car.global_transform
+		away_xf.origin += -away_xf.basis.z * 14.0
+		car.global_transform = away_xf
+		car.linear_velocity = Vector3.ZERO
+		for i in 60:
+			await world.get_tree().physics_frame
+		print("[cover] car driven off %.1f m: still in cover %s" % [car.global_position.distance_to(cx.origin), cv3.active])
+		if cv3.active:
+			bad.append("still in cover with the car gone")
+		cv3.leave()
+		car.queue_free()
+	# ---- theirs, pinned behind low cover, shooting back blind
+	if low_id >= 0:
+		_before(w, low_id, 0.0)
+		var out: Vector3 = Vector3(-sin(w.yaw), 0, -cos(w.yaw))
+		var them_at: Vector3 = w.global_position
+		# him on this side of it, you on the far side
+		w.global_position -= out * 18.0
+		w.global_position.y = Sim.height_at(w.global_position.x, w.global_position.z) + 0.02
+		var sd: Soldier = world.cqb.spawn_man(1, them_at, "ak", "Blind")
+		sd.global_position = them_at
+		for i in 5:
+			await world.get_tree().physics_frame
+		var t0 := 0
+		while t0 < 60 * 8:
+			sd.state = Soldier.COVER
+			sd._goal = sd.global_position
+			sd._cover_from = w.global_position
+			sd._seen_at = w.global_position
+			sd._seen_t = 0.0
+			sd._pinned = 1.0
+			sd.target = null
+			await world.get_tree().physics_frame
+			t0 += 1
+			if t0 % 60 == 0:
+				print("[cover] them t%d: state %d arrived %s pose %s way %s rounds %d reload %.1f cd %.2f burst %d pause %.2f" % [
+					t0, sd.state, sd._arrived(Soldier.COVER_AT), str(sd.body.in_blind), str(sd._blind_side),
+					sd._rounds, sd._reload, sd._cd, sd._burst, sd._pause])
+		print("[cover] theirs, pinned: %d rounds blind (pose %s)" % [sd.blind_shots, str(sd.body.in_blind)])
+		if sd.blind_shots < 2:
+			bad.append("they did not fire blind from cover")
+	print("[cover] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------------ grenades
+## --preset=free:c130 --nadetest: a grenade and a stun grenade thrown down the
+## hold of an aircraft in flight stay in it, on its floor; then grenades by a
+## car and by a tank, on the ground, and what each does.
+var _nade_test := false
+
+func tick_nade() -> void:
+	if _nade_test and world.running and is_instance_valid(world.player):
+		_nade_test = false
+		_run_nade_test()
+
+func _run_nade_test() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var p: Aircraft = world.player
+	var at := Vector3(0.0, Sim.height_at(0.0, -6000.0) + 1500.0, -6000.0)
+	p.global_transform = Transform3D(Basis.IDENTITY, at)
+	p.linear_velocity = Vector3(0, 0, -105.0)
+	p.gear_down = false
+	p.throttle = 0.7
+	p.power = 0.7
+	p.active = true
+	p.set_autopilot("hold")
+	for i in 120:
+		await world.get_tree().physics_frame
+	var hold: Node3D = p.hold_node()
+	world.crew.spawn_walker(hold.global_position)
+	var w: Walker = world.walker
+	w.global_transform = hold.global_transform
+	w.enter_frame(hold, p)
+	w.activate()
+	w.position = Vector3(0.0, 0.0, 0.0)
+	w.yaw = PI          # down the hold, towards the shut ramp
+	w.pitch = -0.2
+	w.grenades = 3
+	w.flashes = 2
+	w.side = 0
+	for i in 90:
+		await world.get_tree().physics_frame
+	if _copilot_test:
+		await _shoot_copilot(p, hold, w)
+		return
+	for kind in ["grenade", "flashbang"]:
+		var lowest := INF
+		var held_in := true
+		var frag: Firearm.Frag = null
+		Sim._taps[StringName(kind)] = Time.get_ticks_msec()
+		for i in 200:
+			await world.get_tree().physics_frame
+			if frag == null:
+				for c in hold.get_children():
+					if c is Firearm.Frag:
+						frag = c
+			if frag != null and is_instance_valid(frag):
+				if frag.get_parent() != hold:
+					held_in = false
+				lowest = minf(lowest, frag.position.y)
+			elif frag != null:
+				break
+		print("[nade] %s in the hold: thrown into it %s, stayed in it %s, lowest %.2f m over its floor" % [
+			kind, frag != null, held_in, lowest])
+		if frag == null or not held_in or lowest < -0.05:
+			bad.append("%s fell through the hold" % kind)
+	w.exit_frame(world)
+	# ---- on the ground, by vehicles
+	var g0 := Vector3(-3200.0, 0.0, -3200.0)
+	g0.y = Sim.height_at(g0.x, g0.z)
+	for kind2 in ["car_saloon", "m1a2"]:
+		if not VehicleSpec.KINDS.has(kind2):
+			continue
+		var v: Tank = world._spawn_tank(g0, 0.0, 0, kind2)
+		for i in 60:
+			await world.get_tree().physics_frame
+		var hp0: float = v.health
+		for d in [3.0, 1.2]:
+			var f := Firearm.Frag.new()
+			f.team = 0
+			f.fuse = 0.05
+			world.add_child(f)
+			f.global_position = v.global_transform * Vector3(v.bounds.end.x + d, 0.0, 0.0)
+			f.global_position.y = Sim.height_at(f.global_position.x, f.global_position.z) + 0.05
+			for i in 10:
+				await world.get_tree().physics_frame
+		var tyres_down := 0
+		if v.tyres != null:
+			for i in v.tyres.count():
+				if v.tyres.state[i] != Tyres.OK:
+					tyres_down += 1
+		print("[nade] %s: %.0f -> %.0f hp (%s), tyres down %d" % [kind2, hp0, v.health,
+			"wrecked" if not v.alive else "running", tyres_down])
+		if v.health >= hp0:
+			bad.append("no harm to %s" % kind2)
+		if kind2 == "car_saloon" and v.alive and v.health > hp0 * 0.5:
+			bad.append("a car beside two grenades barely scratched")
+		v.queue_free()
+		g0.x += 30.0
+	print("[nade] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------------ busted
+## --busttest (--preset=police): stopped with them behind you. They pull up
+## rather than ram you, get out, and one at your door drags you out -- and
+## a car that drives off from under his hand leaves them going back to theirs.
+## And a round through your seat is a wound, not the end of you.
+var _bust_test := false
+
+func _bust_drive(pe: PoliceEscape) -> void:
+	var bad: Array = []
+	var me: Tank = pe.me
+	while pe.t < 0.2:
+		await world.get_tree().physics_frame
+	# a round through your seat
+	me.occupied = true
+	var hp_s: float = me.seat_hp
+	me.hit_crew(0, me.global_position + Vector3(0, 1, 0), null)
+	print("[bust] shot in your seat: %.0f -> %.0f, driver dead %s" % [hp_s, me.seat_hp, me.crew_dead])
+	if me.crew_dead or me.seat_hp >= hp_s:
+		bad.append("one round in the seat ended the car")
+	me.seat_hp = 100.0
+	for pass_n in [0, 1]:
+		# stopped on the road, them 30 m back and coming
+		me.scripted = true
+		pe.autopilot = false
+		var dir: Vector3 = -me.global_transform.basis.z
+		var police: Array = []
+		var k := 0
+		for r in pe.racers:
+			if r.has("police") and is_instance_valid(r["tank"]):
+				var pt: Tank = r["tank"]
+				police.append(pt)
+				pe._put(pt, me.global_position - dir * (30.0 + 12.0 * k) + me.global_transform.basis.x * (2.5 * k),
+					atan2(-dir.x, -dir.z))
+				pt.freeze = false
+				pt.linear_velocity = dir * 12.0
+				pt.remove_meta("officers_out")
+				k += 1
+		var hp0: float = me.health
+		var out_at := -1.0
+		var door_at := -1.0
+		var drove_off := false
+		var gone_back := false
+		var max_v := 0.0
+		for i in 60 * 25:
+			if drove_off:
+				me.in_throttle = 0.7
+				me.in_brake = false
+			else:
+				me.in_throttle = 0.0
+				me.in_brake = true
+			await world.get_tree().physics_frame
+			max_v = maxf(max_v, me.linear_velocity.length())
+			if out_at < 0.0 and not pe.officers.is_empty():
+				out_at = float(i) / 60.0
+			if door_at < 0.0 and pe._bust > 0.0:
+				door_at = float(i) / 60.0
+				if pass_n == 1:
+					drove_off = true
+			if pe.busted:
+				break
+			if pass_n == 1 and drove_off and i > 60 * 2 + int(door_at * 60.0):
+				var back := 0
+				for o in pe.officers:
+					if is_instance_valid(o) and (o as PoliceOfficer).state == PoliceOfficer.BACK:
+						back += 1
+				if back > 0 or pe.officers.is_empty():
+					gone_back = true
+					break
+		print("[bust] pass %d: out of their cars at %.1f s, at your door %.1f s, busted %s, you knocked %.0f -> %.0f hp, pushed to %.1f m/s, drove off %s, they went back %s" % [
+			pass_n, out_at, door_at, pe.busted, hp0, me.health, max_v, drove_off, gone_back])
+		if out_at < 0.0:
+			bad.append("nobody got out")
+		if door_at < 0.0:
+			bad.append("nobody got to the door")
+		if pass_n == 0:
+			if not pe.busted:
+				bad.append("not dragged out")
+			if me.health < hp0 - 3.0:
+				bad.append("they rammed a stopped car")
+			# again, from the start
+			pe.busted = false
+			pe.finished = false
+			pe._bust = 0.0
+			for o in pe.officers:
+				if is_instance_valid(o):
+					(o as Node).queue_free()
+			pe.officers.clear()
+			for pt in police:
+				pt.remove_meta("officers_out")
+				pt.driven = true
+				pt.passengers = 1
+			me.linear_velocity = Vector3.ZERO
+			for i in 30:
+				await world.get_tree().physics_frame
+		else:
+			if pe.busted:
+				bad.append("busted though you drove off")
+			if not gone_back:
+				bad.append("they did not go back to their car")
+	print("[bust] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+
+## --preset=free:c130 --copilottest: up out of the seat and back in the hold,
+## the copilot can be shot -- he is on your side, and right there.
+var _copilot_test := false
+
+func _shoot_copilot(p: Aircraft, hold: Node3D, w: Walker) -> void:
+	var bad: Array = []
+	print("[copilot] crew %d, shown %s/%s" % [p.crew.size(), p._crew_shown, p._second_shown])
+	if p.crew.size() < 2:
+		print("[copilot] RESULT: FAILED -- no copilot")
+		world.get_tree().quit()
+		return
+	var cp: Node3D = p.crew[1]["node"]
+	var head: Vector3 = cp.global_transform * FlightDeck.HEAD_AT
+	# behind him, in the hold's frame
+	var lh: Vector3 = hold.global_transform.affine_inverse() * head
+	w.position = Vector3(lh.x - 0.3, 1.45, lh.z + 2.8)
+	w.yaw = 0.0
+	for i in 20:
+		await world.get_tree().physics_frame
+	var e0: Vector3 = w.body.eye_pos()
+	var hd: Vector3 = cp.global_transform * FlightDeck.HEAD_AT
+	print("[copilot] walker at %s (asked %s), %.2f m from his head; crew_cross on the line %s; in hit list %s; ammo %d; obstacle %.2f" % [
+		str(w.position), str(Vector3(lh.x, maxf(lh.y - 2.2, 0.0), lh.z + 1.6)), e0.distance_to(hd),
+		str(p.crew_cross(e0, hd + (hd - e0).normalized())), Sim.hit_nodes.has(p), w.ammo, Obstacles.segment(e0, hd)])
+	var mz: Vector3 = w.body.muzzle_pos()
+	var hinv: Transform3D = hold.global_transform.affine_inverse()
+	print("[copilot] muzzle in hold %s, air %s, walk %s; head in hold %s air %s; walk zones %s" % [
+		str(hinv * mz), Effects._hold_air(p, mz), Effects._in_walk(hold, hinv * mz),
+		str(hinv * hd), Effects._hold_air(p, hd), str(hold.get_meta("walk", []))])
+	var shots := 0
+	for i in 30:
+		# laid on his head, and let settle, before each round
+		for j in 12:
+			head = cp.global_transform * FlightDeck.HEAD_AT
+			var eye: Vector3 = w.body.muzzle_pos()
+			var hb: Basis = hold.global_transform.basis.orthonormalized()
+			var ld: Vector3 = hb.inverse() * (head - eye).normalized()
+			w.yaw = atan2(-ld.x, -ld.z)
+			w.pitch = asin(clampf(ld.y, -1.0, 1.0))
+			await world.get_tree().physics_frame
+		if i < 2:
+			var hbi: Basis = hold.global_transform.basis.orthonormalized().inverse()
+			print("[copilot] aim yaw %.2f pitch %.2f; want %s; view %s; muzzle %s head %s; third %s" % [w.yaw, w.pitch,
+				str(hbi * (head - w.body.muzzle_pos()).normalized()), str(hbi * -w._aim_xf.basis.z),
+				str(hold.global_transform.affine_inverse() * w.body.muzzle_pos()), str(hold.global_transform.affine_inverse() * head), w.third])
+		Input.action_press(&"foot_fire")
+		await world.get_tree().physics_frame
+		Input.action_release(&"foot_fire")
+		for j in 6:
+			await world.get_tree().physics_frame
+		shots += 1
+		if not bool(p.crew[1]["alive"]):
+			break
+	print("[copilot] ammo now %d, block %.2f, shot_cd %.2f" % [w.ammo, w._block, w._shot_cd])
+	print("[copilot] after %d shots: copilot alive %s, aircraft %.0f hp, crew dead %s" % [
+		shots, p.crew[1]["alive"], p.health, p.crew_dead])
+	if bool(p.crew[1]["alive"]):
+		bad.append("the copilot could not be shot")
+	print("[copilot] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------- arms in a car
+## --carpose[=DIR] (--preset=police): one rig of arms a seat, posed to the
+## wheel at rest and to the weapon when it is up. How far each hand is from
+## where it is meant to be, and -- with a directory, in a window -- pictures:
+## at the wheel, on the sights out of the window, from the other seat, and a
+## policeman leaning out of his, from outside.
+var _car_pose_test := false
+var _car_pose := ""
+
+func _pose_shot(name: String) -> void:
+	if _car_pose == "":
+		return
+	for i in 3:
+		await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png(_car_pose.path_join(name + ".png"))
+	print("[carpose] picture %s" % name)
+
+## How far each of seat `i`'s hands is from its target, and the weapon shown.
+func _pose_gaps(tk: Tank, i: int, label: String, bad: Array, want_gun: bool) -> void:
+	var r: CarArms = tk.car_guns._rigs.get(i, null)
+	if r == null or not is_instance_valid(r):
+		print("[carpose] %s: no arms" % label)
+		bad.append("%s: no arms" % label)
+		return
+	var hands: Array = []
+	for k in 2:
+		hands.append((r._bones[k][2] as Node3D).position)
+	var gun_up: bool = r.weapon != null and r.weapon.visible
+	var to_grip := -1.0
+	if gun_up:
+		var g: Vector3 = r.grip_at(r.weapon.transform, true, 1.0)
+		to_grip = minf((hands[0] as Vector3).distance_to(g), (hands[1] as Vector3).distance_to(g))
+	var wheel := -1.0
+	if i == 0 and tk.cockpit != null:
+		var t: Array = tk.cockpit.hand_targets()
+		wheel = minf((hands[0] as Vector3).distance_to(t[0]), (hands[1] as Vector3).distance_to(t[1]))
+	print("[carpose] %s: arms shown %s, weapon %s, a hand %.3f m from its grip, %.3f m from the wheel" % [
+		label, r.visible, gun_up, to_grip, wheel])
+	if not r.visible:
+		bad.append("%s: arms not drawn" % label)
+	if want_gun and (not gun_up or to_grip > 0.06):
+		bad.append("%s: weapon not in hand" % label)
+	if not want_gun and gun_up:
+		bad.append("%s: weapon out at rest" % label)
+
+func _car_pose_drive(rc: Race) -> void:
+	var bad: Array = []
+	var tk: Tank = rc.me
+	while rc.t < 0.2:
+		await world.get_tree().physics_frame
+	tk.freeze = false
+	tk.scripted = true
+	tk.in_throttle = 0.25
+	for i in 120:
+		await world.get_tree().physics_frame
+	tk.in_throttle = 0.0
+	tk.in_brake = true
+	for i in 60:
+		await world.get_tree().physics_frame
+	# your hands from here on: nothing pressed is nothing driven; and from
+	# your own seat
+	tk.scripted = false
+	tk.gunner = true
+	var fig0: Node3D = tk.crew[0]["node"]
+	var fx0: Transform3D = fig0.transform
+	if tk.cockpit != null:
+		var t0: Array = tk.cockpit.hand_targets()
+		print("[carpose] figure scale %.2f at %s; shoulders %s %s; wheel hands %s %s; reach %.2f" % [
+			fx0.basis.get_scale().x, str(fx0.origin), str(fx0 * Vector3(-0.2, 0.47, 0.06)), str(fx0 * Vector3(0.2, 0.47, 0.06)),
+			str(t0[0]), str(t0[1]), (CarArms.UPPER + CarArms.FORE) * fx0.basis.get_scale().x])
+	# at the wheel, looking ahead and a little down at it (the view is
+	# turned by -aim_yaw from the car's heading)
+	tk.aim_yaw = -tk.global_rotation.y
+	tk.aim_pitch = -0.25
+	for i in 30:
+		await world.get_tree().physics_frame
+	_pose_gaps(tk, 0, "at the wheel", bad, false)
+	var r0: CarArms = tk.car_guns._rigs.get(0, null)
+	if r0 != null and tk.cockpit != null:
+		var t: Array = tk.cockpit.hand_targets()
+		var on_wheel: float = maxf((r0._bones[0][2] as Node3D).position.distance_to(t[0]),
+			(r0._bones[1][2] as Node3D).position.distance_to(t[1]))
+		if on_wheel > 0.08:
+			bad.append("hands off the wheel at rest (%.2f m)" % on_wheel)
+	await _pose_shot("1_wheel")
+	# on the sights out of the window: hold ADS, look left out of it
+	Input.action_press(&"ads")
+	# out of his own window: left of the car is +look for a driver on the left
+	tk.aim_yaw = -tk.global_rotation.y - deg_to_rad(75.0) * -float(tk.car_guns._side(0))
+	tk.aim_pitch = -0.05
+	for i in 60:
+		await world.get_tree().physics_frame
+	_pose_gaps(tk, 0, "driver on the sights", bad, true)
+	await _pose_shot("2_driver_sights")
+	Input.action_release(&"ads")
+	var pf0: int = Engine.get_physics_frames()
+	var ms0: int = Time.get_ticks_msec()
+	for i in 260:
+		await world.get_tree().physics_frame
+	print("[carpose] after letting go: up %.2f ads %.2f drv_up %.2f held %s; %d physics frames, %d ms, time scale %.2f, cg physics %s" % [tk.car_guns._up[0], tk.car_guns.ads_k, tk.car_guns._drv_up, Sim.held(&"ads"),
+		Engine.get_physics_frames() - pf0, Time.get_ticks_msec() - ms0, Engine.time_scale, tk.car_guns.is_physics_processing()])
+	_pose_gaps(tk, 0, "driver back on the wheel", bad, false)
+	# the other seat
+	tk.car_guns.swap_seat()
+	tk.aim_yaw = -tk.global_rotation.y - deg_to_rad(75.0) * -float(tk.car_guns._side(1))
+	Input.action_press(&"ads")
+	for i in 60:
+		await world.get_tree().physics_frame
+	_pose_gaps(tk, 1, "passenger on the sights", bad, true)
+	await _pose_shot("3_passenger_sights")
+	Input.action_release(&"ads")
+	tk.car_guns.swap_seat()
+	for i in 30:
+		await world.get_tree().physics_frame
+	# a policeman leaning out at you, from outside
+	var pol: Tank = null
+	for r in rc.racers:
+		if r.has("police") and is_instance_valid(r["tank"]):
+			pol = r["tank"]
+	if pol == null:
+		bad.append("no police car")
+	else:
+		tk.freeze = true
+		pol.scripted = true
+		pol.in_throttle = 0.0
+		pol.in_brake = true
+		var side: Vector3 = pol.global_transform.basis.x * pol.car_guns._side(1)
+		# you off to his side, where he can shoot from his window
+		tk.global_position = pol.global_position + side * 14.0 + Vector3(0, 0.5, 0)
+		pol.car_guns._rider_look = 0.0
+		var leaned := 0.0
+		for i in 120:
+			await world.get_tree().physics_frame
+			leaned = maxf(leaned, pol.car_guns._rider_lean)
+		print("[carpose] policeman leaned %.2f, %d rounds" % [leaned, pol.car_guns.rider_shots])
+		_pose_gaps(pol, 1, "policeman leaning out", bad, true)
+		_pose_gaps(pol, 0, "police driver", bad, false)
+		if _car_pose != "":
+			var cam := Camera3D.new()
+			world.add_child(cam)
+			var eye: Vector3 = pol.global_position + side * 4.5 + pol.global_transform.basis.z * 3.0 + Vector3(0, 1.6, 0)
+			cam.look_at_from_position(eye, pol.global_transform * pol.car_guns._window_point(1), Vector3.UP)
+			cam.current = true
+			await _pose_shot("4_policeman")
+	print("[carpose] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+
+# ------------------------------------------------------------------ benches
+## --benchtest (--preset=cqb): a bench in the street is something you walk
+## into, not through; a car at speed knocks it over and goes on.
+var _bench_test := false
+
+func tick_bench() -> void:
+	if _bench_test and is_instance_valid(world.walker) and Scenery.current != null:
+		_bench_test = false
+		_run_bench_test()
+
+func _run_bench_test() -> void:
+	for i in 120:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var w: Walker = world.walker
+	var sc: Scenery = Scenery.current
+	# the nearest bench-sized piece of street furniture
+	var best := -1
+	var bd := INF
+	for code in sc._furn_obs:
+		var id: int = sc._furn_obs[code]
+		if Obstacles._dead[id] != 0:
+			continue
+		var cc: Vector3 = Obstacles.centre_of(id)
+		var tall: float = Obstacles.top_of(id) - Obstacles._ent[id * Obstacles.STRIDE + 1]
+		if tall > 1.3:
+			continue
+		var d: float = cc.distance_to(w.global_position)
+		# a clear run up to it, on the side its face is on, for the car
+		var nn: Vector3 = Basis(Vector3.UP, Obstacles.yaw_of(id)) * Vector3(0, 0, 1)
+		var ok_run := true
+		for sg in [1.0]:
+			var a0: Vector3 = cc + nn * 15.0 * sg
+			var a1: Vector3 = cc + nn * 1.0 * sg
+			a0.y = Sim.height_at(a0.x, a0.z) + 0.7
+			a1.y = Sim.height_at(a1.x, a1.z) + 0.7
+			for side_off in [-1.0, 0.0, 1.0]:
+				var off: Vector3 = Vector3(nn.z, 0, -nn.x) * side_off
+				if Obstacles.segment(a0 + off, a1 + off) < 1.0:
+					ok_run = false
+		if not ok_run:
+			continue
+		if d < bd:
+			bd = d
+			best = id
+	if best < 0:
+		print("[bench] RESULT: FAILED -- no bench in town")
+		world.get_tree().quit()
+		return
+	var c: Vector3 = Obstacles.centre_of(best)
+	var yaw: float = Obstacles.yaw_of(best)
+	var n: Vector3 = Basis(Vector3.UP, yaw) * Vector3(0, 0, 1)
+	var start: Vector3 = c + n * 2.5
+	start.y = Sim.height_at(start.x, start.z) + 0.02
+	w.global_position = start
+	w.vel = Vector3.ZERO
+	w.yaw = atan2(n.x, n.z)          # facing it
+	for i in 10:
+		await world.get_tree().physics_frame
+	Input.action_press(&"pitch_down")
+	for i in 120:
+		await world.get_tree().physics_frame
+	Input.action_release(&"pitch_down")
+	var past: float = (w.global_position - c).dot(-n)
+	print("[bench] walked into it: %.2f m past its middle (half depth %.2f), blocked %s" % [
+		past, Obstacles.half_of(best).y, past < 0.0])
+	if past > -0.05:
+		bad.append("walked through the bench")
+	# a car through it
+	var car_at: Vector3 = c + n * 14.0
+	car_at.y = Sim.height_at(car_at.x, car_at.z) + 0.3
+	var car: Tank = world._spawn_tank(car_at, atan2(n.x, n.z), 0, "car_saloon")
+	car.scripted = true
+	car.driven = true
+	w.global_position = c + Basis(Vector3.UP, yaw) * Vector3(6, 0, 0)
+	for i in 60 * 6:
+		car.in_throttle = 0.7
+		car.in_steer = 0.0
+		await world.get_tree().physics_frame
+		if (car.global_position - c).dot(-n) > 4.0:
+			break
+	var front: Vector3 = car.global_position - car.global_transform.basis.z * 2.4 + Vector3(0, 0.6, 0)
+	var hid: int = Obstacles.hit(front, 1.2)
+	print("[bench] car speed %.1f, freeze %s, in front: obstacle %d (bench %d) top %.2f, hull r %.2f, start %.1f m" % [car.linear_velocity.length(), car.freeze, hid, best,
+		Obstacles.top_of(hid) - Sim.height_at(front.x, front.z) if hid >= 0 else -1.0, car.hull_radius(), (car_at - c).dot(-n)])
+	print("[bench] car: %.1f m past it, bench %s" % [(car.global_position - c).dot(-n),
+		"knocked over" if Obstacles._dead[best] != 0 else "standing"])
+	if Obstacles._dead[best] == 0:
+		bad.append("the car did not knock it over")
+	print("[bench] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()

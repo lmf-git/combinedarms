@@ -523,8 +523,9 @@ func _town_detail() -> void:
 				kiosk.append(xf)
 		var tone: Color = Sim.faction_colour(faction)
 		made += _detail_batch(SceneryMeshes.lamp_mesh(tone), lamp, "Lamps_%s" % String(t["name"]))
-		# Benches, kiosks and planters stop a round -- something to get behind
-		# in a street fight -- but not a tank, which knocks them over. Lamp
+		# Benches, kiosks and planters stop a round and a man -- something to
+		# get behind in a street fight -- but not a tank, or a car at speed,
+		# which knock them over. Lamp
 		# posts do not: their box is the reach of the arm, and a round would
 		# stop on the air under it.
 		made += _detail_batch(SceneryMeshes.seat_mesh(tone, biome), seat, "Seats_%s" % String(t["name"]), true)
@@ -692,8 +693,10 @@ func _detail_batch(mesh: Mesh, xforms: Array, nm: String, stops_rounds := false)
 	if xforms.is_empty() or mesh == null:
 		return 0
 	if stops_rounds:
-		var ids: PackedInt32Array = Obstacles.add_batch(mesh, xforms, Obstacles.MIN_HEIGHT,
-			0.3, true)
+		# Solid, to a man: he walked through a bench as if it were not there,
+		# and could not get down behind one. Something heavy knocks it flat
+		# first (`knock`), and goes on.
+		var ids: PackedInt32Array = Obstacles.add_batch(mesh, xforms, 0.3, 0.3, false)
 		for ii in ids.size():
 			if ids[ii] >= 0:
 				_furn_obs[_furniture.size() * 65536 + ii] = ids[ii]

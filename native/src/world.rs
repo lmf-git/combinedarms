@@ -69,8 +69,8 @@ pub const RUNWAY_LEN: f32 = 3000.0;
 pub const RUNWAY_HALF_W: f32 = 23.0;
 /// Half the levelled apron, plus the margin the terrain mesh needs to be able
 /// to draw it: a strip narrower than a cell is smaller than one triangle and
-/// the flattening is invisible. `Terrain.BASE_CELL` is 15 m, and the pad is two
-/// and a half cells.
+/// the flattening is invisible. Sized for `Terrain.LEVEL_CELL`, 15 m, and the
+/// pad is two and a half cells -- the same as `Sim.field_factor`.
 const FIELD_HALF_X: f32 = 950.0 + 37.5;
 const FIELD_HALF_Z: f32 = 1950.0 + 37.5;
 const FIELD_FADE: f32 = 2600.0;
@@ -185,6 +185,13 @@ pub struct Abut {
     pub ux: f32,
     pub uz: f32,
     pub y: f32,
+    /// How much the deck rises a metre out from this end, along (ux, uz).
+    /// The seat under the deck end was held level at the end's own height for
+    /// a whole mesh cell -- twenty metres on a bridge laid diagonally across
+    /// the grid -- and a deck falling away from its end at four per cent was
+    /// most of a metre under it by the far side: the bank came up through the
+    /// road where the bridge began.
+    pub grade: f32,
 }
 
 /// How far from a deck end its seat, head and spill are worked out: out as far
@@ -341,6 +348,17 @@ const SEAT_SINK: f32 = 0.2;
 const HEAD_REACH: f32 = 60.0;
 /// Half the deck's width: `Scenery.DECK_HALF`.
 const DECK_HALF: f32 = 8.5;
+/// How far beyond the deck's edge the ground under the first span is held
+/// down to the girder, and then over how much more it is let back up. Wide
+/// enough that the vertex a mesh cell outside the edge is held down too, or a
+/// triangle reaching from it brings the hillside back up through the deck.
+const CEIL_MARGIN: f32 = 2.5;
+const CEIL_FADE: f32 = 12.0;
+/// The cell the seat and the head of the bank are sized for. These were sized
+/// for the finest cell the terrain mesh had, which was 15 m; it has a finer one
+/// near the eye now, but the shapes are world geometry and must not change
+/// with the mesh -- a coarser chunk still has to be able to draw them.
+const SEAT_CELL: f32 = 15.0;
 /// Everything the corridor says about a point.
 #[derive(Clone, Copy, Default)]
 pub struct Made {
@@ -356,6 +374,14 @@ pub struct Made {
     /// Past an abutment, under the first span: how far the bank there may
     /// only fill and never cut -- 1 under the deck, 0 off to the side of it.
     pub spill: f32,
+    /// ...and the most the ground may stand there, and how much of that
+    /// applies: the underside of the girder. The spill only ever filled, so
+    /// wherever the natural ground rose under the first span -- the uphill
+    /// side of a bridge laid across a slope, mostly -- it came up through the
+    /// deck by half a metre to a metre at its edge, out in the country where
+    /// no town platform had levelled it first.
+    pub ceil: f32,
+    pub ceil_w: f32,
 }
 
 pub fn road_surface_in(c: &Corridor, x: f32, z: f32, town: f32) -> (f32, f32, f32) {
@@ -398,7 +424,7 @@ pub fn road_made(c: &Corridor, x: f32, z: f32, town: f32) -> Made {
     // The nearest deck end at this road's height, if one is within reach:
     // along the deck's line from it (positive under the deck), across it, and
     // how far a mesh cell reaches along that line, for the seat.
-    let mut ab: Option<(f32, f32, f32, f32)> = None;
+    let mut ab: Option<(f32, f32, f32, f32, f32)> = None;
     if let Some(cands) = c.abut_grid.get(&k) {
         let mut ab_d = ABUT_REACH;
         for &ai in cands {
@@ -414,19 +440,19 @@ pub fn road_made(c: &Corridor, x: f32, z: f32, town: f32) -> Made {
             ab_d = dist;
             let s = rx * a.ux + rz * a.uz;
             let lat = (rx * a.uz - rz * a.ux).abs();
-            let cell = crate::chunk::BASE_CELL * (a.ux.abs() + a.uz.abs());
-            ab = Some((s, lat, cell, a.y));
+            let cell = SEAT_CELL * (a.ux.abs() + a.uz.abs());
+            ab = Some((s, lat, cell, a.y, a.grade));
         }
     }
     // How near the head of a bank this is: 1 from a cell short of the
     // abutment's line onwards, easing to 0 a cell further back. See `HEAD`.
     let mut head = 0.0f32;
-    let mut head_cell = crate::chunk::BASE_CELL;
+    let mut head_cell = SEAT_CELL;
     // and how far past the deck end, under the deck
     let mut past = 0.0f32;
     let mut past_lat = 0.0f32;
-    let mut cell_along = crate::chunk::BASE_CELL;
-    if let Some((s, lat, cell, ay)) = ab {
+    let mut cell_along = SEAT_CELL;
+    if let Some((s, lat, cell, ay, grade)) = ab {
         if lat < HEAD_REACH {
             head = 1.0 - smoothstep(cell + SEAT_PAD, 2.0 * cell + SEAT_PAD, -s);
             head_cell = cell;
@@ -435,8 +461,9 @@ pub fn road_made(c: &Corridor, x: f32, z: f32, town: f32) -> Made {
             past = s;
             past_lat = lat;
             cell_along = cell;
-            // under the deck the bank is carried from the deck end's own height
-            near_y = ay;
+            // under the deck the bank is carried from the deck's own height,
+            // which leaves the end at its grade
+            near_y = ay + grade * s;
         }
     }
     // The shoulder is as wide as the bank is high, four and a half times: a road
@@ -476,12 +503,25 @@ pub fn road_made(c: &Corridor, x: f32, z: f32, town: f32) -> Made {
             d = (lat * lat + spill_run * spill_run).sqrt();
         }
     }
+    // The girder's underside, under the first span: the seat's top over the
+    // seat, and then the full depth of the girder once past it. Held to only
+    // across the deck and a little either side, whatever the bank is doing.
+    let (mut ceil, mut ceil_w) = (0.0f32, 0.0f32);
+    if past > 0.05 {
+        let beyond = (past - (cell_along + SEAT_PAD)).max(0.0);
+        ceil = near_y - SEAT_SINK * smoothstep(0.0, 3.0, past)
+            - DECK_DEPTH * smoothstep(0.0, 6.0, beyond);
+        ceil_w = 1.0 - smoothstep(DECK_HALF + CEIL_MARGIN,
+            DECK_HALF + CEIL_MARGIN + CEIL_FADE, past_lat);
+    }
     if d > reach {
-        return none;
+        return Made { ceil, ceil_w, ..none };
     }
     let w = 1.0 - smoothstep(inner, reach, d);
     if under > 0.0 {
         return Made {
+            ceil,
+            ceil_w,
             // eased in over the first few metres rather than a step at the end
             // of the seat: this is ground people stand on
             y: near_y - (SEAT_SINK * smoothstep(0.0, 3.0, past)
@@ -512,9 +552,9 @@ pub fn road_made(c: &Corridor, x: f32, z: f32, town: f32) -> Made {
         wsum += wt;
     }
     if wsum <= 0.0 {
-        return Made { y: near_y, w, g: near_g, walled, spill: 0.0 };
+        return Made { y: near_y, w, g: near_g, walled, spill: 0.0, ceil, ceil_w };
     }
-    Made { y: ysum / wsum, w, g: gsum / wsum, walled, spill: 0.0 }
+    Made { y: ysum / wsum, w, g: gsum / wsum, walled, spill: 0.0, ceil, ceil_w }
 }
 
 // ------------------------------------------------------------ street junctions
@@ -1199,6 +1239,14 @@ pub fn carve_built(w: &World, base: f32, x: f32, z: f32, flags: u32) -> (f32, f3
 /// The earthworks: what the corridor does to the ground it passes over, with
 /// the made surface already in hand.
 fn road_over_with(m: &Made, h: f32, pad_w: f32) -> f32 {
+    let g = road_over_bank(m, h, pad_w);
+    if m.ceil_w > 0.0 {
+        return lerp(g, g.min(m.ceil), m.ceil_w);
+    }
+    g
+}
+
+fn road_over_bank(m: &Made, h: f32, pad_w: f32) -> f32 {
     let (ry, rw) = (m.y, m.w);
     if rw <= 0.0 {
         return h;

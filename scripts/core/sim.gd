@@ -1502,7 +1502,29 @@ func surface_grip(x: float, z: float) -> float:
 ## twelve steps catching up on. One crossing a vehicle a step instead.
 func wheel_ground(pts: PackedVector3Array,
 		radii: PackedFloat64Array) -> PackedFloat64Array:
-	return native.wheel_ground(pts, radii)
+	var g: PackedFloat64Array = native.wheel_ground(pts, radii)
+	# The holes blown in the ground, which the extension does not know about
+	# (`Craters`; `height_at` adds them). Without them a car blown up on the
+	# road sat level over the crater its own explosion had dug, and anything
+	# driving into one drove across the top of it. Its depth, and the bowl's
+	# slope for the wheel to lean on. Rows are [height, nx, ny, nz, grip].
+	if Craters.list.is_empty():
+		return g
+	for i in pts.size():
+		var p: Vector3 = pts[i]
+		var d: float = Craters.dip(p.x, p.z)
+		if absf(d) < 0.005:
+			continue
+		g[i * 5] += d
+		var e := 0.6
+		var dx: float = Craters.dip(p.x + e, p.z) - Craters.dip(p.x - e, p.z)
+		var dz: float = Craters.dip(p.x, p.z + e) - Craters.dip(p.x, p.z - e)
+		var n := Vector3(g[i * 5 + 1], g[i * 5 + 2], g[i * 5 + 3])
+		n = (n + Vector3(-dx / (2.0 * e), 0.0, -dz / (2.0 * e))).normalized()
+		g[i * 5 + 1] = n.x
+		g[i * 5 + 2] = n.y
+		g[i * 5 + 3] = n.z
+	return g
 
 
 var decks: Array = []              # landable platforms: {origin, basis, half, y}

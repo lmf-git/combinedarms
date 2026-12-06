@@ -46,6 +46,10 @@ var turret_pitch := 0.0
 var speed := 0.0
 var _turret: Node3D
 var _wrecked := false
+var damage_fx: CarDamage = null
+## The last few knocks on buildings: closing speed, weight of it, wall bays
+## brought in. For the harness.
+var crash_log: Array = []
 ## The burnt-out hull in the obstacle field, -1 while it is running. A wreck
 ## used to be nothing to anything: rounds and the hit list skip what is not
 ## alive, and that was the only way anything ever met a vehicle, so men walked
@@ -344,6 +348,21 @@ func setup(t := 0, k := "m1a2") -> void:
 	add_child(shape)
 	_model.build()
 	_cache_bounds()
+	# a car shows what it has hit: dents, broken glass, smoke (`CarDamage`)
+	if is_civil():
+		damage_fx = CarDamage.new(self)
+		add_child(damage_fx)
+	# its tyres, which can be shot out or run over a stinger (`Tyres`)
+	if is_civil():
+		tyres = Tyres.new(self)
+		add_child(tyres)
+	# and what the people in it can shoot out of it (`CarGuns`)
+	if is_civil():
+		car_guns = CarGuns.new(self)
+		add_child(car_guns)
+	# its engine, heard (`EngineSound`); not on the headless test runs
+	if DisplayServer.get_name() != "headless" or OS.has_environment("ENGINE_SND"):
+		add_child(EngineSound.new(self))
 	add_to_group("hittable")
 	add_to_group("vehicles")
 	# An air defence vehicle carries its own search set — the battery has the
@@ -884,6 +903,13 @@ func _drive_input(delta: float) -> void:
 	in_throttle = Sim.strength(&"pitch_down") - Sim.strength(&"pitch_up")
 	in_steer = Sim.strength(&"roll_right") - Sim.strength(&"roll_left")
 	in_brake = Sim.held(&"brakes")
+	# over into the passenger seat and back (`CarGuns`): from there somebody
+	# else has the wheel, and the hands are free for a rifle
+	if car_guns != null:
+		if Sim.tapped(&"gunner_station"):
+			car_guns.swap_seat()
+		if car_guns.player_seat == 1:
+			car_guns.cruise(delta)
 	turret_yaw = aim_yaw
 	if vclass() == "sam":
 		# The rails do not aim, they lean: the crew picks the quarter and the
@@ -923,7 +949,14 @@ func _drive_input(delta: float) -> void:
 	var held := Sim.held(&"fire") and not chord
 	var tapped := Sim.tapped(&"fire") and not chord
 	var w_now := current_weapon()
-	if w_now == "coax" or w_now == "mg":
+	if car_guns != null:
+		# a car has no gun of its own: the driver's pistol, out of the window,
+		# or from the other seat whatever he carries
+		if car_guns.player_seat == 1:
+			car_guns.passenger_fire(held, tapped, get_physics_process_delta_time())
+		else:
+			car_guns.player_fire(held, tapped, get_physics_process_delta_time())
+	elif w_now == "coax" or w_now == "mg":
 		if held:
 			fire_coax(get_tree().current_scene)
 	elif w_now == "aa" or w_now == "cannon":
@@ -964,9 +997,17 @@ func _drive_input(delta: float) -> void:
 		var look: float = wrapf(-aim_yaw - global_rotation.y, -PI, PI)
 		look = clampf(look, -deg_to_rad(140.0), deg_to_rad(140.0))
 		cam.global_position = global_transform * eye_local
+		if car_guns != null and car_guns.player_seat == 0:
+			# out of his window as he comes up on the sights
+			cam.global_position = global_transform * car_guns.driver_eye()
+		if car_guns != null and car_guns.player_seat == 1:
+			# from the other seat, and out of its window as he leans out
+			look = wrapf(-aim_yaw - global_rotation.y, -PI, PI)
+			cam.global_position = global_transform * car_guns.passenger_eye()
 		cam.global_transform.basis = global_transform.basis.orthonormalized() \
 			* Basis(Vector3.UP, look) * Basis(Vector3.RIGHT, clampf(aim_pitch, -0.5, 0.5))
-		cam.fov = lerpf(cam.fov, 75.0, clampf(delta * 6.0, 0, 1))
+		var want_fov: float = 75.0 if car_guns == null else lerpf(75.0, 52.0, car_guns.ads_k)
+		cam.fov = lerpf(cam.fov, want_fov, clampf(delta * 6.0, 0, 1))
 	elif gunner:
 		var sight: Vector3 = _mantlet.global_transform * Vector3(0.55, 0.55, -0.4)
 		cam.global_position = sight
@@ -1082,6 +1123,11 @@ func _tick_tank_p(delta: float) -> void:
 			_ai_think(delta)
 			_ai_drive(delta)
 	_show_crew()
+	# a wound in his seat, given a while without another, mends a little
+	if occupied and alive and not crew_dead and seat_hp < 100.0:
+		_seat_quiet += delta
+		if _seat_quiet > SEAT_MEND_AFTER:
+			seat_hp = minf(seat_hp + SEAT_MEND * delta, 100.0)
 	if occupied and alive and not scripted and not crew_dead:
 		_drive_input(delta)
 	elif occupied and alive:
@@ -1181,7 +1227,7 @@ func _tick_tank_p(delta: float) -> void:
 		n.position.y = lerpf(n.position.y, _w_lp[i].y + _w_comp[i], lift)
 		n.transform.basis = (turn * spin) if _w_steer[i] != 0 else spin
 	if cockpit != null:
-		cockpit.update(delta, _steer / maxf(_max_steer, 0.01), occupied and gunner and is_civil())
+		cockpit.update(delta, _steer / maxf(_max_steer, 0.01))
 
 ## Hull half-width, for the obstacle test. A launcher on six axles is longer
 ## than a tank but no wider, and this only has to keep it out of a wall.
@@ -1306,6 +1352,12 @@ var _t_max := 200.0              # peak torque, N m
 var _shift_t := 0.0
 var _gear_f := 0.0               # what the gearbox puts down this step, N, whole vehicle
 
+func has_gearbox() -> bool:
+	return _geared
+
+func top_speed() -> float:
+	return _top
+
 func _set_gearbox() -> void:
 	_geared = true
 	# petrol revs; a diesel 4x4 does not
@@ -1379,15 +1431,87 @@ func _parapets(state: PhysicsDirectBodyState3D, xf: Transform3D) -> void:
 	if worst <= 0.0:
 		return
 	state.transform.origin -= out * minf(worst, 0.5)
-	var into: float = state.linear_velocity.dot(out)
+	# Glanced off, by the corner that struck it. Taking the outward speed away
+	# and halving the yaw left a car pointing into the rail with its tyres
+	# scrubbing off everything it had left along it: it ground to a stop
+	# against the parapet. An impulse at the corner turns it back along the
+	# deck, the way the rail would.
+	var into: float = _wall_impulse(state, at, -out, RAIL_E, RAIL_MU)
+	if into > 3.0:
+		Sfx.play_at(get_tree().current_scene, "impact_hard", at, -6.0, 0.6, 120.0)
 	if into > 0.0:
-		state.linear_velocity -= out * into
-		# turned along the wall by the corner that hit it, but not spun
-		state.angular_velocity *= Vector3(1.0, 0.5, 1.0)
-		if into > 3.0:
-			Sfx.play_at(get_tree().current_scene, "impact_hard", at, -6.0, 0.6, 120.0)
-			if into > 8.0 and is_civil():
-				take_hit((into - 8.0) * 3.0, self)
+		_crashed(at, -out, into, false)
+
+## How much of the closing speed comes back off a building, and off a bridge
+## rail, and how hard each scrapes along.
+const WALL_E := 0.2
+const WALL_MU := 0.35
+const RAIL_E := 0.3
+const RAIL_MU := 0.2
+
+## An impulse at `at` (world) pushing along `n` (out of the wall, level),
+## enough to stop the closing speed there and give back `e` of it, with
+## Coulomb friction `mu` along the face. Through the inertia, so a knock on a
+## corner turns the hull. What comes back is the closing speed, 0 if it was
+## already moving away.
+func _wall_impulse(state: PhysicsDirectBodyState3D, at: Vector3, n: Vector3, e: float, mu: float) -> float:
+	var r: Vector3 = at - state.transform.origin
+	r.y = 0.0                         # level: no throwing it on its roof
+	var v: Vector3 = state.linear_velocity + state.angular_velocity.cross(r)
+	var vn: float = v.dot(n)
+	if vn >= 0.0:
+		return 0.0
+	var inv_m: float = 1.0 / maxf(mass, 1.0)
+	var inv_i: Basis = state.inverse_inertia_tensor
+	var rn: Vector3 = r.cross(n)
+	var k_n: float = inv_m + n.dot((inv_i * rn).cross(r))
+	var jn: float = -(1.0 + e) * vn / maxf(k_n, 1e-6)
+	var imp: Vector3 = n * jn
+	# the scrape, no more than would stop it sliding along the face
+	var vt: Vector3 = v - n * vn
+	vt.y = 0.0
+	var vt_len: float = vt.length()
+	if vt_len > 0.05:
+		var t: Vector3 = vt / vt_len
+		var rt: Vector3 = r.cross(t)
+		var k_t: float = inv_m + t.dot((inv_i * rt).cross(r))
+		var jt: float = minf(mu * jn, vt_len / maxf(k_t, 1e-6))
+		imp -= t * jt
+	state.linear_velocity += imp * inv_m
+	var dw: Vector3 = inv_i * r.cross(imp)
+	# turned about the vertical only: the wall is not a ramp
+	state.angular_velocity += Vector3(0.0, dw.y, 0.0)
+	return -vn
+
+## A hard knock on something solid at `at`, closing at `hit` m/s, the wall's
+## face pointing along `n`: the car takes it, and a building gives too.
+func _crashed(at: Vector3, n: Vector3, hit: float, building: bool) -> void:
+	var world := get_tree().current_scene
+	if hit > 4.0 and damage_fx != null:
+		damage_fx.dent(at, n, hit)
+	if hit > 6.0:
+		Sfx.play_at(world, "thump", at, -4.0 + minf(hit, 14.0) * 0.5, randf_range(0.75, 1.0), 220.0)
+		# what a car does to itself, and what a tank's armour shrugs off
+		# a saloon survives a hard knock at seventy, smoking, and not a
+		# second; a head-on into a wall at a hundred is the end of it
+		take_hit((hit - 7.0) * (1.6 if is_civil() else 0.25), self)
+	if not building:
+		return
+	# The building: shop windows first, then at speed a bay of the wall goes
+	# in. A car into a house front at sixty did nothing to it at all.
+	# heavier hits harder, but a tank creeping into a house is not a ram
+	var weight: float = clampf(sqrt(maxf(mass, 1.0) / 1400.0), 0.8, 2.0)
+	var blow: float = hit * weight
+	if blow > 7.0:
+		TownSet.glass_blast(at, clampf(blow * 0.12, 1.2, 4.0))
+		Effects.dust(world, at + Vector3(0, 0.6, 0), clampf(blow * 0.08, 0.8, 3.0))
+	var n_bays := 0
+	if blow > 15.0:
+		n_bays = TownSet.facade_blast(at - n * 0.5, clampf(blow * 0.07, 1.0, 3.5))
+		if n_bays > 0:
+			Sfx.play_at(world, "impact_hard", at, 0.0, 0.7, 300.0)
+	if crash_log.size() < 32:
+		crash_log.append([hit, blow, n_bays])
 
 # ------------------------------------------------------------- the underside
 ## The ground is only looked up under the wheels, so on a car -- small wheels,
@@ -1408,6 +1532,16 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 		for zz in [b.position.z + 0.15, b.position.z * 0.5, 0.0, b.end.z * 0.5, b.end.z - 0.15]:
 			for xx in [b.position.x + 0.2, b.end.x - 0.2]:
 				_floor_pts.append(Vector3(xx, low, zz))
+		# and the roof and the sides, for a car over on its side or its roof:
+		# a wreck with its wheels blown off rolled, and with nothing but the
+		# floor pan to stand on went down through the ground roof first
+		var hi: float = b.end.y - 0.1
+		var mid_y: float = (low + hi) * 0.5
+		for zz in [b.position.z + 0.3, 0.0, b.end.z - 0.3]:
+			for xx in [b.position.x + 0.3, b.end.x - 0.3]:
+				_floor_pts.append(Vector3(xx, hi, zz))
+			for xx in [b.position.x, b.end.x]:
+				_floor_pts.append(Vector3(xx, mid_y, zz))
 		_floor_wp.resize(_floor_pts.size())
 		_floor_r.resize(_floor_pts.size())
 		_floor_r.fill(0.0)
@@ -1418,6 +1552,9 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 	var deepest: float = bottomed
 	var hits := 0
 	var up: Vector3 = xf.basis.y
+	# over on its side or further: out of the ground is up, not the car's up
+	if up.y < 0.4:
+		up = Vector3.UP
 	for i in _floor_pts.size():
 		var p: Vector3 = _floor_wp[i]
 		var g: float = gnd[i * 5]
@@ -1504,8 +1641,15 @@ func _bump_apart(state: PhysicsDirectBodyState3D, push: Vector3, other: RigidBod
 	if hit > 3.0:
 		Sfx.play_at(get_tree().current_scene, "thump", state.transform.origin, -6.0 + minf(hit, 12.0),
 			randf_range(0.8, 1.1), 200.0)
-		if hit > 8.0:
-			take_hit((hit - 8.0) * 3.0 * (1.0 if is_civil() else 0.2), self)
+		# car into car: dented and knocked about at once (`CarDamage`), the
+		# damage itself for the hard ones -- a nudge at a closing speed a car
+		# chase is full of was taking a quarter of a car each time
+		if damage_fx != null:
+			damage_fx.dent(state.transform.origin - nrm * 1.0, -nrm, hit)
+		if hit > 9.0:
+			take_hit((hit - 9.0) * (1.4 if is_civil() else 0.2), self)
+			if damage_fx != null:
+				damage_fx.refresh()
 
 func _bump_tank(state: PhysicsDirectBodyState3D, t: Tank, r_hull: float) -> void:
 	if not t.alive and t._wreck_box >= 0:
@@ -1659,12 +1803,22 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 				broke += Scenery.current.knock(sp, r_hull * 0.8, state.linear_velocity)
 		if broke > 0:
 			state.linear_velocity *= 0.93
+	elif absf(speed) > 3.0 and alive and Scenery.current != null and is_instance_valid(Scenery.current):
+		# a car through a bench or a planter: over it goes, and the car on
+		var hit_k := 0
+		for lz in _hull_z:
+			# reached before the push-out below meets it, or it stops the car
+			hit_k += Scenery.current.knock(xf * Vector3(0.0, 0.0, lz), r_hull + 0.3, state.linear_velocity)
+		if hit_k > 0:
+			state.linear_velocity *= 0.85
 	# Out through the nearest face, all of the way in one step. Taken back a
 	# third of a metre a tick from the building's middle, a tank at road speed
 	# was going in faster than it was being taken out, and a long wall sent it
 	# sideways along itself rather than back off it.
 	var moved := Vector3.ZERO
 	var normal := Vector3.ZERO
+	var contact := Vector3.INF
+	var built := false
 	for _pass in 3:
 		var worst := Vector3.ZERO
 		for lz in _hull_z:
@@ -1674,10 +1828,19 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 			var id: int = Obstacles.hit(sp, r_hull)
 			if id >= 0 and (_flattens(id) or id == _wreck_box):
 				id = -1
+			# a door is no wall to a car: it goes, and the car through it
+			if id >= 0 and Door.by_box.has(id):
+				var dr: Door = Door.by_box[id]
+				if is_instance_valid(dr):
+					dr.smash(linear_velocity * 0.8)
+				id = -1
 			if id >= 0:
 				var push: Vector3 = Obstacles.push_out(id, sp, r_hull)
 				if push.length_squared() > worst.length_squared():
 					worst = push
+					if _pass == 0:
+						contact = sp - push.normalized() * r_hull
+						built = true
 			# hangars, fuel tanks and missile sites, which are kept apart
 			var push_t: Vector3 = GroundTarget.push_out_any(sp, r_hull)
 			if push_t.length_squared() > worst.length_squared():
@@ -1688,12 +1851,15 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 		normal += worst.normalized()
 	if moved != Vector3.ZERO:
 		state.transform.origin += moved
-		normal = normal.normalized()
-		var into: float = state.linear_velocity.dot(normal)
-		if into < 0.0:
-			state.linear_velocity -= normal * into
-		# and it does not spin itself further into the wall
-		state.angular_velocity *= Vector3(1.0, 0.6, 1.0)
+		normal = Vector3(normal.x, 0.0, normal.z).normalized()
+		if contact == Vector3.INF:
+			contact = xf.origin - normal * r_hull
+		# Off it, not stopped dead against it: an impulse at the corner that
+		# struck, with a little bounce and the scrape along the face, so a car
+		# that clips a building glances off and is turned along it.
+		var hit: float = _wall_impulse(state, contact, normal, WALL_E, WALL_MU)
+		if hit > 0.0:
+			_crashed(contact, normal, hit, built)
 	_bump_others(state, r_hull)
 	_parapets(state, xf)
 
@@ -1741,10 +1907,12 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 			var wq: Vector3 = _w_wp[wi]
 			var deck: float = Sim.roads.bridge_floor(wq.x, wq.z, wq.y)
 			if deck > gnd[wi * 5]:
+				# and the deck's own slope, not straight up: see `deck_normal`
+				var dn: Vector3 = Sim.roads.deck_normal(wq.x, wq.z, deck)
 				gnd[wi * 5] = deck
-				gnd[wi * 5 + 1] = 0.0
-				gnd[wi * 5 + 2] = 1.0
-				gnd[wi * 5 + 3] = 0.0
+				gnd[wi * 5 + 1] = dn.x
+				gnd[wi * 5 + 2] = dn.y
+				gnd[wi * 5 + 3] = dn.z
 				gnd[wi * 5 + 4] = 1.0
 	for i in nw:
 		var wp: Vector3 = _w_wp[i]
@@ -1753,6 +1921,14 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 		# 0.72 m wheel as though it were 0.42 m buried a third of every tyre in
 		# the ground and dropped the chassis with it.
 		var wr: float = _w_r[i]
+		var tyre_ok: bool = tyres == null or i >= tyres.count()
+		if not tyre_ok:
+			tyres.touching[i] = 0
+			if tyres.gone(i):
+				# no wheel there: that corner is down on the body
+				_w_comp[i] = 0.0
+				continue
+			wr *= tyres.radius_k(i)
 		var comp: float = (ground + wr) - wp.y
 		_w_comp[i] = clampf(comp, -_travel, _travel * 0.6)
 		# through all of its travel: the bump stop, which is solid
@@ -1761,6 +1937,8 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 		if comp <= 0.0:
 			continue
 		contacts += 1
+		if not tyre_ok:
+			tyres.touching[i] = 1
 		comp = minf(comp, _travel)
 		var n := Vector3(gnd[i * 5 + 1], gnd[i * 5 + 2], gnd[i * 5 + 3])
 		var arm := wp - xf.origin
@@ -1776,6 +1954,8 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 			roll_dir = roll_dir.rotated(n, _steer)
 		var lat_dir := n.cross(roll_dir).normalized()
 		var grip: float = gnd[i * 5 + 4]
+		if not tyre_ok:
+			grip *= tyres.grip_k(i)
 		grip_sum += grip
 		grip_n += 1
 		var mu_lat: float = _mu_lat * grip
@@ -1825,6 +2005,9 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 				drive = (-1.0 if gear < 0 else 1.0) * _gear_f * share \
 					* clampf((cap_v * (0.4 if gear < 0 else 1.0) - absf(v_roll)) / 2.0, 0.0, 1.0)
 		drive -= signf(v_roll) * ROLL_RESIST * fn
+		if not tyre_ok:
+			# a flat, or a rim, dragging: and the car pulled round towards it
+			drive -= signf(v_roll) * tyres.drag_k(i) * fn * minf(absf(v_roll), 1.0)
 		if in_brake:
 			# nobody in it: the handbrake on, all of it
 			var bk: float = _brake_max * per * (0.5 if occupied or ai else 1.0)
@@ -2642,11 +2825,39 @@ func _hold_camera(delta: float) -> void:
 ## `TankModel` for a closed cab; shown while anybody is in it.
 var crew: Array = []
 var crew_dead := false
+## The player's own health in his seat (`hit_crew`): rounds through it wound
+## him, and only so many of them kill him.
+var seat_hp := 100.0
+const SEAT_WOUND := 22.0
+## Mending, after this long without being hit, this much a second.
+const SEAT_MEND_AFTER := 8.0
+const SEAT_MEND := 3.0
+var _seat_quiet := 0.0
+## Who is riding along besides whoever drives: the seats after the driver's
+## are shown only as far as this. A car out of the street was built with two
+## figures in the front and showed both the moment anybody drove it, so a man
+## on his own always had somebody beside him.
+var passengers := 0
+var car_guns: CarGuns = null
+## Driven by a script rather than the garrison's AI or a player -- a rival in
+## a race, a police car after you -- with somebody at the wheel all the same.
+var driven := false
+var tyres: Tyres = null
+
+## A round has gone into the car at `at`: if it was into a tyre, the tyre.
+func round_at(at: Vector3) -> void:
+	if tyres != null:
+		tyres.shot_at(at)
 
 func crew_cross(from: Vector3, to: Vector3) -> Vector2:
-	if crew.is_empty() or not (ai or occupied):
+	if crew.is_empty() or not (ai or occupied or driven):
 		return Vector2(-1.0, -1.0)
-	return FlightDeck.crew_cross(self, crew, from, to)
+	# a car's seats nobody is in
+	var empty: Array = []
+	if is_civil():
+		for i in range(passengers + 1, crew.size()):
+			empty.append(i)
+	return FlightDeck.crew_cross(self, crew, from, to, empty)
 
 ## The driver shot through the glass. The vehicle is out of the fight with
 ## nobody to drive it -- a kill -- but it is not a wreck, and it rolls to a
@@ -2657,6 +2868,31 @@ func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 	if Sim.net != null and Sim.net.active and not Sim.net.is_host \
 			and (has_meta("net_id") or has_meta("zone_asset") or has_meta("net_unit")):
 		take_hit(health + 50.0, by)
+		return
+	# The player's own seat: a round through it is a wound, not the end. It
+	# was the end -- the first round through the driver's door killed "the
+	# driver" and the car rolled on with nobody at the wheel, from the
+	# player's chair, the moment the police opened up on him.
+	var seat: int = car_guns.player_seat if car_guns != null else 0
+	if occupied and idx == seat:
+		Effects.blood(get_tree().current_scene, at)
+		seat_hp -= SEAT_WOUND
+		_seat_quiet = 0.0
+		if by != null and is_instance_valid(by):
+			last_by = by
+		if seat_hp > 0.0:
+			Sim.report("YOU'RE HIT -- %d%% left" % int(ceilf(seat_hp)), Sim.Ev.BAD)
+			return
+		# killed in his seat: the car is driverless whichever seat it was
+		crew[idx]["alive"] = false
+		FlightDeck.slump(crew[idx]["node"] as Node3D)
+		last_cause = KillFeed.weapon_of(by)
+		crew_dead = true
+		in_throttle = 0.0
+		in_steer = 0.0
+		in_brake = false
+		remove_from_group("boardable")
+		died.emit(self)
 		return
 	crew[idx]["alive"] = false
 	FlightDeck.slump(crew[idx]["node"] as Node3D)
@@ -2677,11 +2913,18 @@ func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 
 ## Show the driver while there is one.
 func _show_crew() -> void:
-	var shown: bool = (ai or occupied) and alive
+	var shown: bool = (ai or occupied or driven) and alive
 	for i in crew.size():
 		var n: Node3D = crew[i]["node"] as Node3D
 		# not the driver's own body round the camera, seen from his seat
-		var want: bool = shown and not (i == 0 and occupied and gunner and is_civil())
+		var seat: int = car_guns.player_seat if car_guns != null else 0
+		var want: bool = shown and not (i == seat and occupied and gunner and is_civil())
+		# a car's other seats only when somebody is in them; an armoured
+		# vehicle is crewed, and its crew is always aboard -- and with the
+		# player over in the other seat, somebody is at the wheel, and he is
+		# in the seat beside it
+		if i > 0 and is_civil() and i > passengers and not (occupied and i == seat):
+			want = false
 		if is_instance_valid(n) and n.visible != want:
 			n.visible = want
 
@@ -2728,6 +2971,8 @@ func apply_damage(amount: float) -> void:
 		return
 	unpark()
 	health -= amount
+	if damage_fx != null:
+		damage_fx.refresh()
 	if health <= 0.0:
 		alive = false
 		Effects.explosion(get_tree().current_scene, global_position + Vector3(0, 1.5, 0), 18.0)
@@ -2744,6 +2989,9 @@ func _wreck() -> void:
 		return
 	_wrecked = true
 	_place_wreck_box()
+	# a car's wheels, some of them, off it with the bang
+	if tyres != null:
+		tyres.throw_off(Vector3.ZERO)
 	_burn = 0.0
 	var parent := get_parent()
 	if is_instance_valid(_turret) and parent != null:

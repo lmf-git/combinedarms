@@ -471,7 +471,8 @@ func _build_car(ch: Dictionary) -> void:
 		tank.cockpit = CarCockpit.make(tank, at, drv, shift, sxw, shirt, skin)
 		tank.add_child(tank.cockpit)
 	for side in [drv, -drv]:
-		var fig: Node3D = FlightDeck.crew_figure("airline", 1.0, hash(tank.kind) + int(side))
+		var fig: Node3D = FlightDeck.crew_figure("police" if style == "police" else "airline", 1.0,
+			hash(tank.kind) + int(side), true)
 		fig.position = Vector3(side * float(d["w"]) * 0.22, belt - 0.42, float(d["ws1"]) + 0.55) + shift
 		fig.visible = false
 		tank.add_child(fig)

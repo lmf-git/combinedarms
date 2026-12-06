@@ -404,6 +404,9 @@ func _mark_men(lo: Vector2i, hi: Vector2i) -> void:
 
 ## One structure onto the men's grid, within cells `lo` to `hi`.
 func _stamp(oid: int, lo: Vector2i, hi: Vector2i) -> void:
+	# a shut door is the way in: he opens it when he comes to it
+	if Door.by_box.has(oid):
+		return
 	var half: Vector2 = Obstacles.half_of(oid)
 	var at: Vector3 = Obstacles.centre_of(oid)
 	var top: float = Obstacles.top_of(oid)

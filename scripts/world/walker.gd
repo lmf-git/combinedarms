@@ -14,6 +14,7 @@ var arms := WalkerArms.new(self)
 
 ## See `WalkerClimb`.
 var climb := WalkerClimb.new(self)
+var cover := WalkerCover.new(self)
 
 signal board_requested(jet)
 ## At the helm of the aircraft he is walking about in: into the seat.
@@ -311,6 +312,7 @@ var cam: Camera3D
 ## shooting has to be taken from here and not from the camera.
 var _aim_xf := Transform3D.IDENTITY
 var _free_yaw := 0.0
+var _unturn_t := 0.0
 var _free_pitch := 0.0
 var _freeing := false
 var body: Pilot
@@ -975,6 +977,13 @@ func _tick_walk_p(delta: float) -> void:
 	_slide = maxf(_slide - delta, 0.0)
 	if _slide > 0.0 and not on_floor:
 		_slide = 0.0
+	# into cover and out (`WalkerCover`): in it, along the wall and no further
+	if Sim.tapped(&"cover"):
+		if cover.active:
+			cover.leave()
+		elif not cover.enter():
+			Sim.report("no cover within reach", Sim.Ev.INFO)
+	wish = cover.tick(wish, delta)
 	var want_crouch: bool = stance > 0
 	prone = stance == 2 and on_floor
 	crouching = want_crouch or _slide > 0.0
@@ -1073,6 +1082,11 @@ func _tick_walk_p(delta: float) -> void:
 	# whichever axis of it is clear, so you slide along the face instead of
 	# sticking to it. Anything low enough to get a foot on top of is not a
 	# wall, which is what lets a barricade be jumped.
+	# A shut door is pushed open by walking into it, and flung open by
+	# running into it.
+	var door_id: int = Obstacles.blocks(global_position, BODY_R)
+	if door_id >= 0 and Vector2(vel.x, vel.z).length() > 0.3:
+		Door.ran_into(door_id, self, vel, _sprint or _slide > 0.0)
 	var held_by: int = Obstacles.blocks(was, BODY_R)
 	if held_by >= 0 and Obstacles.blocks(global_position, BODY_R) >= 0:
 		# Already inside something's margin before he moved -- set down a hand's
@@ -1150,7 +1164,17 @@ func _tick_walk_p(delta: float) -> void:
 		on_floor = global_position.y - ground < 0.05
 	if dead:
 		return
-	rotation.y = yaw
+	# in cover his back stays to the wall and only the view (the aim) turns;
+	# out of it he comes round to it again over a moment
+	if cover.active:
+		rotation.y = cover.face(delta)
+		_unturn_t = 0.3
+	elif _unturn_t > 0.0:
+		_unturn_t -= delta
+		rotation.y = yaw if _unturn_t <= 0.0 else lerp_angle(rotation.y, yaw, clampf(delta * 14.0, 0.0, 1.0))
+	else:
+		rotation.y = yaw
+	body.in_aim_yaw = wrapf(yaw - rotation.y, -PI, PI)
 
 	_reach_for(delta)
 	arms._fight(delta)
@@ -1497,6 +1521,10 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		if not jam and not prone:
 			var b0: Vector3 = e0 + Vector3(0.0, -float(g.get("sight", 0.08)), 0.0)
 			jam = Obstacles.segment(b0, b0 + ld * reach) < 1.0
+	# held up over the wall or out round it blind, the weapon is clear of it
+	# even though his eyes are not
+	if cover.active and (cover.blind_s > 0.2 or cover.tick_wants_blind()):
+		jam = false
 	_block = move_toward(_block, 1.0 if jam else 0.0, delta * 6.0)
 	body.in_block = _block
 	if Sim.tapped(&"ads") and Sim.held(&"freelook"):
@@ -1516,7 +1544,10 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	# nothing at all on the ground.
 	var want_lean: float = 0.0 if (_sprint or not on_floor or prone) else \
 		Sim.strength(&"yaw_right") - Sim.strength(&"yaw_left")
+	# and out round the end of the wall he is in cover against, on the sights
+	want_lean += cover.lean()
 	_lean = lerpf(_lean, clampf(want_lean, -1.0, 1.0), clampf(delta * 9.0, 0.0, 1.0))
+	body.in_blind = cover.pose
 	if is_instance_valid(cam):
 		var zoom: float = arms.scope_fov(g)
 		if third:
@@ -1630,6 +1661,11 @@ func _view(delta: float, ref: Basis) -> void:
 		var pivot: Vector3 = global_position + ref * Vector3(0, _eye - 0.05, 0) \
 			+ up * Vector3(_lean * 0.35, 0, 0)
 		var boom := Vector3(0.62, 0.22, lerpf(2.6, 1.55, _ads))
+		# in cover the view goes round him as it does on ALT, and that is
+		# where he aims: further out and centred, so he is in it against the
+		# wall whichever way it looks
+		if cover.active:
+			boom = boom.lerp(Vector3(0.0, 0.30, 2.9), clampf(1.0 - _ads, 0.0, 1.0))
 		_aim_xf = Transform3D(look, _boom_end(pivot, look * boom))
 		if _free_yaw == 0.0 and _free_pitch == 0.0:
 			cam.global_transform = _aim_xf

@@ -434,7 +434,7 @@ func shell_input(e: InputEvent) -> void:
 		elif k == KEY_BRACKETRIGHT and world.running:
 			Sim.panel_right = (Sim.panel_right + 1) % 4
 			Sim.report("right panel: %s" % HUD.PANEL_NAMES[Sim.panel_right], Sim.Ev.INFO)
-		elif k == KEY_H and world.running and is_instance_valid(world.player) and not world.crew.at_conn() \
+		elif k == KEY_H and world.running and not world.on_foot and is_instance_valid(world.player) and not world.crew.at_conn() \
 				and bool(world.player.spec.get("stovl", false)):
 			world.player.hover_cmd = not world.player.hover_cmd
 			Sim.report("STOVL: %s" % ("converting to jetborne" if world.player.hover_cmd

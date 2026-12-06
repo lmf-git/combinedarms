@@ -26,6 +26,7 @@ var targets: Array = []
 ## The built-up places ({c, r}) the boards keep out of: see `site_near`.
 var keep_out: Array = []
 var _rack: Dictionary = {}       # kit id -> the Drop on the rack, or null
+var _boxes: Array = []            # obstacle entries of the range's own, gone with it
 var _rack_at: Dictionary = {}    # kit id -> where it lies
 var _tick := 0.0
 
@@ -278,6 +279,9 @@ func _firing_line(right: Vector3) -> void:
 	add_child(bench)
 	bench.global_transform = xf
 	bench.global_position.y = Sim.height_at(origin.x, origin.z)
+	# and something to bump into, rest on and get behind
+	var bc: Vector3 = bench.global_transform * Vector3(-4.5, 0.0, -0.2)
+	_boxes.append(Obstacles.add_box(bc, 1.2, 0.91, 0.35, bench.global_rotation.y))
 	for m in range(50, int(LANE_LEN), 50):
 		if m > 300 and m % 100 != 0:
 			continue
@@ -325,6 +329,9 @@ func _exit_tree() -> void:
 		if d != null and is_instance_valid(d):
 			(d as Node).queue_free()
 	_rack.clear()
+	for b in _boxes:
+		Obstacles.remove(int(b))
+	_boxes.clear()
 
 # ------------------------------------------------------------ the rounds
 ## Every round fired anywhere comes past here first. His, from a gun, are

@@ -29,6 +29,8 @@ var _whizzed := false
 ## the next. Soft things -- a car door, a kiosk -- cost a third as much as
 ## masonry, and a man costs `MAN_COST`.
 var pen := 0.0
+## What a small-arms round does to a car, against what it does to a man.
+const CAR_ROUND := 0.07
 const MAN_COST := 0.3
 ## An anti-materiel round: marks more than the paint on a vehicle.
 var heavy := false
@@ -332,8 +334,9 @@ func _fly(delta: float) -> void:
 		var whose: PackedInt32Array = Sim.man_team if men else Sim.hit_team
 		var nodes: Array = Sim.man_nodes if men else Sim.hit_nodes
 		var rads: PackedFloat32Array = Sim.hit_rad
+		var aboard: Node = _aboard()
 		for i in pos.size():
-			if whose[i] == team:
+			if whose[i] == team and (men or nodes[i] != aboard):
 				continue
 			var r: float = Effects.REACH_MAN if men else rads[i]
 			# through the windows of anything it passes: the crew sit well out
@@ -348,6 +351,8 @@ func _fly(delta: float) -> void:
 						if cc.x >= 0.0:
 							cn.hit_crew(int(cc.y), from.lerp(end, cc.x),
 								shooter if is_instance_valid(shooter) else null)
+			if aboard != null and nodes[i] == aboard:
+				continue
 			var reach: float = half_step + r
 			if pos[i].distance_squared_to(mid) > reach * reach:
 				continue
@@ -405,6 +410,14 @@ func _fly(delta: float) -> void:
 ## One tick of a rifle round. Walls first, because whatever is behind one
 ## is safe from it; then anyone standing in what is left of the path; and
 ## last, whether it went close enough past the listener to be heard.
+## The aircraft whose hold or cabin the shooter is on foot in, if any: its
+## crew are not out of reach of him for being on his side.
+func _aboard() -> Node:
+	if is_instance_valid(shooter) and shooter is Walker and (shooter as Walker).frame != null:
+		var o: Node = (shooter as Walker).frame_owner
+		return o if is_instance_valid(o) else null
+	return null
+
 func _small_step(from: Vector3, to_in: Vector3) -> bool:
 	var a := from
 	for layer in 6:
@@ -457,10 +470,13 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		var nodes: Array = Sim.man_nodes if men else Sim.hit_nodes
 		var near: float = half_len + (Effects.REACH_MAN if men else Effects.REACH_HIT)
 		near *= near
+		var aboard: Node = _aboard()
 		for i in pos.size():
 			# its own side, and everything the step cannot reach, before
-			# anything is asked of it
-			if whose[i] == team or pos[i].distance_squared_to(step_mid) > near:
+			# anything is asked of it -- but the crew of the aircraft he is
+			# standing in, who are right there in front of him, can be shot
+			if (whose[i] == team and (men or nodes[i] != aboard)) \
+					or pos[i].distance_squared_to(step_mid) > near:
 				continue
 			var n: Variant = nodes[i]
 			if not men and not harmless and is_instance_valid(n) and n != shooter \
@@ -475,6 +491,9 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 					crew_t = cc.x
 					crew_i = int(cc.y)
 					continue
+			# the rest of the one he is in is not his to shoot
+			if aboard != null and n == aboard:
+				continue
 			if not is_instance_valid(n) or n == shooter or _struck.has(n) \
 					or (n is Aircraft and (n as Node).is_in_group("holds")):
 				# an aircraft with a hold is hollow: it is asked below, by
@@ -551,7 +570,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		ended_at = where
 		var was_alive: bool = not best.has_method("is_alive") or best.is_alive()
 		# a rifle round does nothing to armour plate but mark the paint
-		var plate: bool = best is Tank or best is Ship
+		var plate: bool = (best is Tank and not (best as Tank).is_civil()) or best is Ship
 		if best == crew_node and best_t == crew_t and crew_i >= 0:
 			# through the glass: not a hole in it, the man behind it
 			best.hit_crew(crew_i, where, shooter if is_instance_valid(shooter) else null)
@@ -574,6 +593,12 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				(best as Helicopter).rotor_damage(best_rotor, dmg * (1.5 if heavy else 1.0))
 			else:
 				best.take_hit(dmg * best_k * frac, shooter if is_instance_valid(shooter) else null)
+		elif best is Tank:
+			# a car is sheet steel: a round goes in, and enough of them stop
+			# it -- the engine, the radiator, the fuel -- a magazine or two,
+			# not one. The tyre it went into, if it went into one.
+			best.take_hit(dmg * best_k * CAR_ROUND, shooter if is_instance_valid(shooter) else null)
+			(best as Tank).round_at(where)
 		elif best.has_method("take_hit") and not plate:
 			best.take_hit(dmg * best_k, shooter if is_instance_valid(shooter) else null)
 		elif heavy and best is Tank:

@@ -765,6 +765,10 @@ func _open_buildings() -> void:
 		if not await _pause():
 			return
 
+## The doorways of the building being hollowed: [frame, middle, size] each,
+## hung once its walls are up (`Door`).
+var door_frames: Array = []
+
 func _hollow(id: int) -> void:
 	var half: Vector2 = Obstacles.half_of(id)
 	if minf(half.x, half.y) < 6.0:
@@ -913,6 +917,14 @@ func _hollow(id: int) -> void:
 				panes_here.append([float(cut[0]), float(cut[1]), float(cut[2]), a_l, n_l * off])
 			from = lo + float(cut[1]) * 2.0
 		_storey_wall(st, o, bs, a_l, n_l * off, from, run, 0.0, lintel)
+		# and a door in every doorway, standing on the floor inside
+		for cut in cuts:
+			if float(cut[2]) <= 0.0:
+				var dsz: Vector3 = a_l * float(cut[1]) * 2.0 + n_l.abs() * WALL_T \
+					+ Vector3(0, DOOR_H, 0)
+				var dmid: Vector3 = a_l * float(cut[0]) + n_l * off \
+					+ Vector3(0, lintel - DOOR_H * 0.5, 0)
+				door_frames.append([Transform3D(bs, o), dmid, dsz.abs()])
 		# and the wall over all of them, door and window alike
 		_storey_wall(st, o, bs, a_l, n_l * off, -run, run, lintel, top)
 	if parted:
@@ -923,11 +935,17 @@ func _hollow(id: int) -> void:
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, -p_run, gap - DOOR_W * 0.5, 0.0, lintel, PARTITION_T)
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, gap + DOOR_W * 0.5, p_run, 0.0, lintel, PARTITION_T)
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, -p_run, p_run, lintel, top, PARTITION_T)
+		var p_n: Vector3 = Vector3(p_a.z, 0, p_a.x)
+		door_frames.append([Transform3D(bs, o), p_a * gap + Vector3(0, lintel - DOOR_H * 0.5, 0),
+			(p_a * DOOR_W + p_n * PARTITION_T + Vector3(0, DOOR_H, 0)).abs()])
 	var mi := MeshKit.mi(MeshKit.finish(st, wall_mat), "GroundFloor")
 	add_child(mi)
 	mi.global_transform = Transform3D(bs, o)
 	for pn in panes_here:
 		_pane(mi, o, bs, float(pn[0]), float(pn[1]), float(pn[2]), lintel, pn[3], pn[4])
+	for df in door_frames:
+		Door.hang(self, df[0], df[1], df[2])
+	door_frames.clear()
 	var shell := BuildingShell.new()
 	shell.name = "Shell"
 	add_child(shell)

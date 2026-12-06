@@ -823,6 +823,13 @@ var in_ads := 0.0
 var in_block := 0.0
 ## -1 leaning left round a corner, +1 right.
 var in_lean := 0.0
+## Blind fire from cover: x the weapon held out round the side of it (-1
+## left, +1 right), y up over the top of it, with him still behind it.
+var in_blind := Vector2.ZERO
+## The aim's heading against his body's (radians, + left): in cover his back
+## stays to the wall and the weapon goes round to where he is looking -- all
+## the way, held up over his head, blind; only so far otherwise.
+var in_aim_yaw := 0.0
 ## How far through a reload, 0 to 1, or negative when not reloading.
 var in_reload := -1.0
 ## How fast the view is turning (yaw, pitch), for the weapon to lag behind.
@@ -2222,11 +2229,17 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	# Off the sights it follows the view down only so far: a rifle held at the
 	# hip and pointed at his boots has its butt behind his shoulder.
 	var held: float = lerpf(maxf(look, -0.75), look, a)
-	var aim := Basis(Vector3.BACK, -in_lean * 0.10) \
+	var ay: float = in_aim_yaw if in_blind != Vector2.ZERO else clampf(in_aim_yaw, -1.1, 1.1)
+	var aim := Basis(Vector3.UP, ay) * Basis(Vector3.BACK, -in_lean * 0.10) \
 		* Basis(Vector3.RIGHT, held * lerpf(0.25, 1.0, r))
 	var wb: Basis = aim * Basis(Vector3.UP, yaw_r) * Basis(Vector3.RIGHT, pitch_r) \
 		* Basis(Vector3.BACK, roll_r)
 	var at: Vector3 = eye + aim * off
+	# blind: up over the wall at arm's length, or out round the end of it on
+	# its side, canted -- the hands go where the reach below lets them
+	if in_blind != Vector2.ZERO:
+		at += Vector3(in_blind.x * 0.50, in_blind.y * 0.48, -0.10 * (absf(in_blind.x) + in_blind.y))
+		wb = wb * Basis(Vector3.BACK, -in_blind.x * 0.7)
 	# Arms are only so long. If the trigger hand cannot get there the weapon
 	# comes to the hand, not the other way about -- otherwise looking straight
 	# up leaves a rifle floating a hand's breadth beyond the fingers.

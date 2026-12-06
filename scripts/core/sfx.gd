@@ -80,6 +80,55 @@ static func _harmonics(n: int, cycles: Array, amps: Array) -> PackedFloat32Array
 
 static func _bake(id: String) -> AudioStreamWAV:
 	match id:
+		"siren":
+			# the wail: up and down between two notes, four seconds round,
+			# with the phase carried through so the sweep is smooth
+			var n := RATE * 4
+			var b := PackedFloat32Array()
+			b.resize(n)
+			var ph := 0.0
+			for i in n:
+				var u: float = float(i) / float(n)
+				var f: float = lerpf(620.0, 1350.0, 0.5 - 0.5 * cos(TAU * u))
+				ph += TAU * f / float(RATE)
+				b[i] = sin(ph) * 0.6 + sin(ph * 2.0) * 0.22 + sin(ph * 3.0) * 0.1
+			return _wav(_norm(b, 0.7), true)
+		"motor_petrol", "motor_diesel":
+			# A piston engine at a steady speed, a second of it, looped: a
+			# train of firing pulses, each a short burst of exhaust noise and
+			# a thud, at a whole number of pulses to the second so the loop
+			# has no seam. Played faster or slower for the revs (`EngineSound`).
+			# Petrol: 50 a second, a four at 1500 rpm. Diesel: 40, slower
+			# and harder, a six at 800, with the knock in it.
+			var diesel: bool = id == "motor_diesel"
+			var n := RATE
+			var fire: int = 40 if diesel else 50
+			var period: int = int(float(RATE) / float(fire))
+			var b := PackedFloat32Array()
+			b.resize(n)
+			var rng := RandomNumberGenerator.new()
+			rng.seed = 211 if diesel else 207
+			var lp := 0.0
+			var lp2 := 0.0
+			var amp := 1.0
+			for i in n:
+				var ph: int = i % period
+				if ph == 0:
+					# no two strokes alike
+					amp = rng.randf_range(0.8, 1.15)
+				var t: float = float(ph) / float(period)
+				var env: float = exp(-t * (7.0 if diesel else 5.0))
+				lp += (rng.randf_range(-1.0, 1.0) - lp) * (0.22 if diesel else 0.12)
+				lp2 += (lp - lp2) * 0.3
+				var thud: float = sin(TAU * t * (1.5 if diesel else 1.0)) * exp(-t * 3.0)
+				b[i] = (lp2 * 1.6 * env + thud * 0.55) * amp
+				if diesel and t < 0.06:
+					b[i] += rng.randf_range(-1.0, 1.0) * 0.35 * (1.0 - t / 0.06)
+			var hum := _harmonics(n, [float(fire) * 0.5, float(fire), float(fire) * 2.0],
+				[0.35, 0.30, 0.10])
+			for i in n:
+				b[i] += hum[i]
+			return _wav(_norm(b, 0.85), true)
 		"engine":
 			# turbine core: low rumble plus compressor whine
 			var n := RATE * 2

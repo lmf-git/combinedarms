@@ -267,6 +267,8 @@ func _draw(k: int) -> void:
 func blast(at: Vector3, r: float) -> int:
 	if Obstacles.gone(block_id):
 		return 0
+	# the doors near it off their hinges, whatever the walls do
+	Door.blast(at, r)
 	var lp: Vector3 = frame.affine_inverse() * at
 	# not near it at all
 	if absf(lp.x) > half.x + r or absf(lp.z) > half.y + r:
@@ -979,7 +981,7 @@ func _glaze(mi: MeshInstance3D, panes: Array) -> void:
 ## A wall across the building `d` in from the stair wall, from `s0` to `s1`,
 ## with doorways in it ([where, half width] each), a storey high.
 func _wall_with_gaps(parts: Array, d: float, s0: float, s1: float, gaps: Array, fy: float,
-		top: float, yaw: float, far: bool) -> void:
+		top: float, yaw: float, far: bool, doors := false) -> void:
 	gaps.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
 	var from: float = s0
 	for g in gaps:
@@ -988,6 +990,10 @@ func _wall_with_gaps(parts: Array, d: float, s0: float, s1: float, gaps: Array, 
 		if lo > from + 0.05:
 			var b1: Array = _core_box(from, lo, d - CORE_T * 0.5, d + CORE_T * 0.5, fy, top, far)
 			parts.append([b1[0], b1[1], _box(b1[0], b1[1], yaw), true, "inner"])
+		if doors:
+			var db: Array = _core_box(lo, hi, d - CORE_T * 0.5, d + CORE_T * 0.5,
+				fy, fy + TownSet.DOOR_H, far)
+			Door.hang(self, frame, db[1], db[0])
 		# over the doorway
 		if top - (fy + TownSet.DOOR_H) > 0.1:
 			var b2: Array = _core_box(lo, hi, d - CORE_T * 0.5, d + CORE_T * 0.5,
@@ -1001,7 +1007,7 @@ func _wall_with_gaps(parts: Array, d: float, s0: float, s1: float, gaps: Array, 
 ## A wall running in from the stair wall (across the building) at `s`, from
 ## `d0` to `d1` in, with doorways at depths in `gaps`.
 func _cross_wall(parts: Array, sv: float, d0: float, d1: float, gaps: Array, fy: float,
-		top: float, yaw: float) -> void:
+		top: float, yaw: float, doors := false) -> void:
 	gaps.sort_custom(func(a: float, b: float) -> bool: return a < b)
 	var from: float = d0
 	for g in gaps:
@@ -1010,6 +1016,10 @@ func _cross_wall(parts: Array, sv: float, d0: float, d1: float, gaps: Array, fy:
 		if lo > from + 0.05:
 			var b1: Array = _core_box(sv - CORE_T * 0.5, sv + CORE_T * 0.5, from, lo, fy, top)
 			parts.append([b1[0], b1[1], _box(b1[0], b1[1], yaw), true, "inner"])
+		if doors:
+			var db: Array = _core_box(sv - CORE_T * 0.5, sv + CORE_T * 0.5, lo, hi,
+				fy, fy + TownSet.DOOR_H)
+			Door.hang(self, frame, db[1], db[0])
 		if top - (fy + TownSet.DOOR_H) > 0.1:
 			var b2: Array = _core_box(sv - CORE_T * 0.5, sv + CORE_T * 0.5, lo, hi,
 				fy + TownSet.DOOR_H, top)
@@ -1115,10 +1125,10 @@ func _room_plan(j: int) -> Array:
 func _rooms(parts: Array, plan: Array, fy: float, top: float, yaw: float) -> void:
 	for w in plan:
 		if String(w[0]) == "cross":
-			_cross_wall(parts, float(w[1]), float(w[2]), float(w[3]), (w[4] as Array).duplicate(), fy, top, yaw)
+			_cross_wall(parts, float(w[1]), float(w[2]), float(w[3]), (w[4] as Array).duplicate(), fy, top, yaw, true)
 		else:
 			_wall_with_gaps(parts, float(w[1]), float(w[2]), float(w[3]), (w[4] as Array).duplicate(),
-				fy, top, yaw, false)
+				fy, top, yaw, false, true)
 
 ## Where the walls inside a floor (its rooms, and the stairwell's) come up
 ## against its outside walls: [on a face along the stair wall, that face's

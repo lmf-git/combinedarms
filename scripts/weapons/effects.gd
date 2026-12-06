@@ -254,14 +254,17 @@ static func _hold_air(ac: Aircraft, p: Vector3) -> bool:
 		return false
 	var h: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
 	var lp: Vector3 = hold.global_transform.affine_inverse() * p
+	# the flight deck and the stair up to it first: the deck is raised, and a
+	# man's head on it is over the top of the hold's box -- which made the
+	# cockpit solid skin to a round fired in it, and the crew in their seats
+	# out of reach of anyone behind them
+	if _in_walk(hold, lp):
+		return true
 	if absf(lp.x) > h.x or lp.y < 0.0 or lp.y > h.y:
 		return false
 	if lp.z >= -h.z and lp.z <= h.z:
 		return true
-	if lp.z > h.z and bool(ac.get("ramp_open")):
-		return true
-	# and the flight deck and the stair up to it, which are as hollow
-	return _in_walk(hold, lp)
+	return lp.z > h.z and bool(ac.get("ramp_open"))
 
 ## Within head height of any floor a man can walk on in `frame`.
 static func _in_walk(frame: Node3D, lp: Vector3) -> bool:

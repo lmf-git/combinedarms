@@ -54,6 +54,7 @@ func begin(w: World, mine: Tank) -> void:
 		tk.setup(0, kind)
 		tk.name = "Rival%d" % (i + 1)
 		world.add_child(tk)
+		tk.driven = true
 		# the other cars are the race, not targets: no boxes round them
 		tk.add_to_group("no_lock")
 		racers.append({"tank": tk, "cp": 0, "done": INF, "name": "car %d" % (i + 2), "at": 0,

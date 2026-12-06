@@ -599,8 +599,17 @@ func _animate(delta: float) -> void:
 	# nobody in the seats of a parked aeroplane, or while its pilot climbs in
 	var act: Variant = get("active")
 	var manned: bool = not (act is bool and act == false) and get("auto") != "wait"
-	if manned != _crew_shown:
+	# and the right-hand seat: whoever flies it with you stays at the controls
+	# while you are up out of yours -- walking the flight deck, or back in the
+	# hold with the autopilot holding it
+	var aboard: bool = manned or get("unattended") == true
+	if not aboard and crew.size() > 1:
+		var sc: Node = get_tree().current_scene if is_inside_tree() else null
+		var w: Variant = sc.get("walker") if sc != null else null
+		aboard = w != null and is_instance_valid(w) and (w as Node).get("frame_owner") == self
+	if manned != _crew_shown or aboard != _second_shown:
 		_crew_shown = manned
+		_second_shown = aboard
 		_refresh_crew()
 	# The cans follow the vector. A nose up demand deflects the exhaust upward,
 	# which is the opposite way from the force it puts on the airframe, so the
@@ -2770,6 +2779,9 @@ var crew: Array = []
 ## flying it until it hits something.
 var crew_dead := false
 var _crew_shown := true
+## The seats after the first: shown while anyone is aboard, not only while
+## somebody is in the left seat.
+var _second_shown := true
 var _eye_view := false
 var _died_sent := false
 
@@ -2788,14 +2800,15 @@ func _refresh_crew() -> void:
 	for i in crew.size():
 		var n: Node3D = crew[i]["node"] as Node3D
 		if is_instance_valid(n):
-			n.visible = _crew_shown and not (i == 0 and _eye_view)
+			n.visible = (_crew_shown if i == 0 else _second_shown) and not (i == 0 and _eye_view)
 
 ## Where along `from`-`to` it first passes through one of the crew still
 ## alive, as (fraction, index); x is -1 if it misses them all.
 func crew_cross(from: Vector3, to: Vector3) -> Vector2:
-	if crew.is_empty() or not _crew_shown:
+	if crew.is_empty() or not (_crew_shown or _second_shown):
 		return Vector2(-1.0, -1.0)
-	return FlightDeck.crew_cross(self, crew, from, to)
+	# the left seat is empty while its pilot is up and about
+	return FlightDeck.crew_cross(self, crew, from, to, [] if _crew_shown else [0])
 
 ## One of the crew hit. A ghost's crew belong to whoever is flying it: the
 ## round is told to them as a kill on the aeroplane, which is what it is.

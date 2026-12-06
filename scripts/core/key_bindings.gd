@@ -158,6 +158,8 @@ func install() -> void:
 	_add(&"surface",      [_key(KEY_R)])
 	_add(&"pause_menu",   [_key(KEY_ESCAPE), _btn(JOY_BUTTON_START)])
 	_add(&"assist",       [_key(KEY_H)])
+	# on foot: back to the nearest wall or down behind low cover (`WalkerCover`)
+	_add(&"cover",        [_key(KEY_H)])
 	# Countermeasures together under the left hand. Chaff was on B, which is
 	# also the bomb bay -- so every bundle of chaff opened the bay doors.
 	_add(&"flare",        [_key(KEY_C), _btn(JOY_BUTTON_DPAD_UP)])
