@@ -113,6 +113,10 @@ func _begin_traverse(dir_in: Vector3, auto: bool) -> bool:
 	rise = up.y - feet.y
 	if rise < 0.45 or rise > Walker.CLIMB_MAX or Obstacles.blocks(up, Walker.BODY_R * 0.6) >= 0:
 		return false
+	# not up through a ceiling: the floor over a room is a ledge to a man
+	# who jumps at the wall under it, and he came up through it
+	if _ceiling_over(feet, up.y):
+		return false
 	_trav_top = up.y
 	_trav_grip = feet + dir * face + Vector3(0, rise, 0)
 	w._trav = "climb"
@@ -122,6 +126,19 @@ func _begin_traverse(dir_in: Vector3, auto: bool) -> bool:
 	w.vel = Vector3.ZERO
 	Sfx.play_at(world, "cloth", feet, -8.0, 0.7, 40.0)
 	return true
+
+## Something solid over his head between where he is and a top at `top`:
+## the floor of the storey above. A ledge is got onto from beside it, not
+## from under it.
+func _ceiling_over(p: Vector3, top: float) -> bool:
+	# from over his head, or from the top itself if he is already up to it
+	# (on a wall), to a body's clearance over it
+	var y: float = minf(p.y + 1.9, top + 0.05)
+	while y < top + 1.0:
+		if Obstacles.hit(Vector3(p.x, y, p.z), 0.12) >= 0:
+			return true
+		y += 0.2
+	return false
 
 ## Carry him along the move. A vault is one arc over the top; a climb is up
 ## the face and then forward onto the edge.
@@ -245,7 +262,7 @@ func _on_wall(delta: float) -> void:
 		# Unless it is something overhead he can get onto: a crane's jib
 		# across the top of its mast, a deck. Then that is the top.
 		var lip: float = Obstacles.top_of(other)
-		if up_in > 0.1 and lip > p.y and lip - p.y < 4.3:
+		if up_in > 0.1 and lip > p.y and lip - p.y < 4.3 and not _ceiling_over(p, lip):
 			_trav_a = p
 			_trav_b = Vector3(p.x, lip, p.z) - n * 0.25
 			_trav_top = lip
@@ -265,8 +282,8 @@ func _on_wall(delta: float) -> void:
 	w.prone = false
 	w._fight_idle(delta)
 	var world := w.get_tree().current_scene
-	# over the top
-	if q.y + 1.5 >= top and up_in > 0.1:
+	# over the top -- unless the top of this wall is the underside of a floor
+	if q.y + 1.5 >= top and up_in > 0.1 and not _ceiling_over(q, top):
 		var roof: Vector3 = q - n * (Walker.BODY_R + 0.7)
 		roof.y = top
 		_trav_a = q

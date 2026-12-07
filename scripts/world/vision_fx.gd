@@ -99,52 +99,56 @@ shader_type canvas_item;
 render_mode unshaded;
 uniform sampler2D screen : hint_screen_texture, filter_linear_mipmap;
 uniform float t = 0.0;
-// A tube's whole job is that it shows you a moonlit hillside. At 3.4 the
-// amplifier could not lift a night scene off the floor -- the luminance of
-// unlit ground at night is a hundredth of full scale, which came out as a
-// hundredth of the way up the curve, and the answer was black.
-uniform float gain = 14.0;
+// What the picture is graded to: the tube's automatic gain brings the scene's
+// average to about here, whether it is starlight or a lit street.
+uniform float target = 0.36;
 
 float h21(vec2 p) {
 	return fract(sin(dot(p, vec2(41.7, 289.1))) * 43758.5453);
 }
 
+float lum(vec3 c) {
+	return dot(c, vec3(0.30, 0.59, 0.11));
+}
+
 void fragment() {
+	// It was a fixed curve, 1 - exp(-l^0.45 * 14), and it was flat out from a
+	// tenth of full scale up: every surface with any light on it came out the
+	// same solid green and the only thing that showed was where nothing was.
+	// You could not see anything because you could see everything at once.
+	//
+	// A real tube has an automatic gain: it turns itself down until the scene
+	// sits in the middle of the phosphor's range, and the picture keeps its
+	// contrast. The scene's average is the bottom of the screen's mip chain;
+	// a coarse level of it is what each part of the picture is lit like, which
+	// gives back the edges a flat gain would iron out.
 	vec3 c = texture(screen, SCREEN_UV).rgb;
-	// what the tube sees is brightness, not colour
-	float l = dot(c, vec3(0.30, 0.59, 0.11));
-	// amplified, and it saturates: a tube cannot show you a bright sky and a
-	// dark hillside at once
-	// lifted before it is amplified, so the shadows come up rather than being
-	// crushed against nothing
-	// The exponent does far more work here than the gain does.
-	//
-	// Unlit ground at night sits around a hundredth of full scale, and at 0.72
-	// that came out of the curve at a fifth of the way up -- dark grey on a
-	// black field, which is why the country was not really there. The gain
-	// cannot fix it: multiplying a number that has already been crushed toward
-	// zero just moves the same crushed picture up a little. Lifting the curve
-	// instead pulls the bottom decade of the scene up into the middle of the
-	// range, which is exactly what an image intensifier does.
-	// A floor under the darkest part of the scene.
-	//
-	// Water is a smooth specular surface, so after dark it reflects nothing and
-	// is genuinely black -- and no amount of amplification turns black into a
-	// picture. A real tube never shows black either: it shows the noise floor
-	// of the tube itself, which is what tells you there is a surface there at
-	// all. Lifting the bottom of the scale gives the sea back its surface and
-	// leaves anything already lit exactly where it was.
-	float lit = max(l, 0.0016);
-	float amp = 1.0 - exp(-pow(lit, 0.45) * gain);
-	// grain, which is the photons arriving one at a time
-	float g = h21(SCREEN_UV * vec2(1920.0, 1080.0) + vec2(t * 71.0, t * 37.0));
-	amp = clamp(amp + (g - 0.5) * 0.085, 0.0, 1.0);
-	// scan lines and the circular field of the eyepiece
-	float scan = 0.94 + 0.06 * sin(SCREEN_UV.y * 1400.0);
-	float d = distance(SCREEN_UV, vec2(0.5)) * 1.9;
-	float tube = 1.0 - smoothstep(0.72, 1.05, d);
-	vec3 phosphor = vec3(0.22, 1.0, 0.34);
-	COLOR = vec4(phosphor * amp * scan * tube, 1.0);
+	float l = lum(c);
+	float avg = lum(textureLod(screen, vec2(0.5), 9.0).rgb) * 0.6
+		+ lum(textureLod(screen, SCREEN_UV, 7.0).rgb) * 0.4;
+	float gain = clamp(target / max(avg, 0.004), 1.0, 40.0);
+	float near = lum(textureLod(screen, SCREEN_UV, 3.5).rgb);
+	// local contrast: what stands out from what is round it
+	float s = max(l + (l - near) * 0.7, 0.0) * gain;
+	// a soft shoulder instead of a wall, so a lit window is bright and the
+	// room behind it is still a room
+	float amp = 1.0 - exp(-s * 1.7);
+	// the glow a bright source throws across the tube
+	float halo = max(lum(textureLod(screen, SCREEN_UV, 4.5).rgb) * gain - 1.2, 0.0);
+	amp += halo * 0.12;
+	// grain: photons arriving one at a time, which shows most where there are
+	// fewest of them
+	float g = h21(SCREEN_UV * vec2(1920.0, 1080.0) + vec2(t * 71.0, t * 37.0)) - 0.5;
+	amp += g * mix(0.07, 0.025, clamp(amp, 0.0, 1.0)) * clamp(gain / 6.0, 0.4, 1.0);
+	amp = clamp(amp, 0.0, 1.15);
+	// faint scan and the edge of the eyepiece, soft enough to see past
+	float scan = 0.975 + 0.025 * sin(SCREEN_UV.y * 1400.0);
+	vec2 q = (SCREEN_UV - vec2(0.5)) * vec2(1.0, 0.72);
+	float tube = 1.0 - smoothstep(0.42, 0.62, length(q)) * 0.85;
+	// phosphor: dark green floor, green-white at the top
+	vec3 col = mix(vec3(0.012, 0.045, 0.018), vec3(0.66, 1.0, 0.62), pow(clamp(amp, 0.0, 1.0), 0.8));
+	col += vec3(0.20, 0.16, 0.20) * max(amp - 0.92, 0.0) * 2.0;
+	COLOR = vec4(col * scan * tube, 1.0);
 }
 """
 	world._nvg_mat = ShaderMaterial.new()
@@ -218,6 +222,8 @@ func toggle_nvg() -> void:
 	vision = (vision + 1) % (3 if _has_sonar() else 2)
 	world.nvg_on = vision == VIEW_NVG
 	IrLaser.nvg = world.nvg_on
+	if is_instance_valid(world.weather):
+		world.weather.nvg = world.nvg_on
 	if world._nvg:
 		world._nvg.visible = world.nvg_on
 	if world._sonar:

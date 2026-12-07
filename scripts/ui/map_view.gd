@@ -1086,11 +1086,17 @@ func _draw() -> void:
 		draw_texture_rect(_detail_tex,
 			Rect2(_w2s(Vector2(-DETAIL_HALF, -DETAIL_HALF), org, ppm), dspan), false)
 
-	# runway
+	# The home runway, where it is. It was drawn at the chart's middle, which
+	# is the field only until the chart moves: carried out to a ship at sea,
+	# the map showed her lying on a runway in the middle of the water.
 	var rw := Sim.RUNWAY_LEN * 0.5
-	draw_line(_w2s(Vector2(0, -rw), org, ppm), _w2s(Vector2(0, rw), org, ppm),
+	var home: Transform3D = Sim.boot_affine(Vector3.ZERO) if Sim.off_boot_chart() else Transform3D.IDENTITY
+	var r0: Vector3 = home * Vector3(0.0, 0.0, -rw)
+	var r1: Vector3 = home * Vector3(0.0, 0.0, rw)
+	var rl: Vector3 = home * Vector3(0.0, 0.0, rw + 400.0)
+	draw_line(_w2s(Vector2(r0.x, r0.z), org, ppm), _w2s(Vector2(r1.x, r1.z), org, ppm),
 		Color(0.95, 0.95, 0.95), maxf(2.0, Sim.RUNWAY_HALF_W * 2.0 * ppm))
-	_label(_w2s(Vector2(0, rw + 400.0), org, ppm), "RWY 18/36", Color(0.9, 0.95, 1.0))
+	_label(_w2s(Vector2(rl.x, rl.z), org, ppm), "RWY 18/36", Color(0.9, 0.95, 1.0))
 
 	# trunk roads over the top so the network reads at any zoom
 	for r in Sim.roads.ROADS:
@@ -1206,6 +1212,33 @@ func _draw() -> void:
 			else:
 				draw_rect(Rect2(q - Vector2(4, 4), Vector2(8, 8)), col, false, 1.6)
 			_label(q + Vector2(9, -7), String(e["name"]), col, 12)
+
+	# Hulls big enough to be places -- a ship you are boarding: her outline
+	# where she is and on her course at any zoom, never less than a mark you
+	# can see, and her name.
+	for h in get_tree().get_nodes_in_group("map_hulls"):
+		if not is_instance_valid(h) or not h.has_method("map_outline"):
+			continue
+		var outline: PackedVector2Array = h.map_outline()
+		var pts := PackedVector2Array()
+		var mid := Vector2.ZERO
+		for wp in outline:
+			var sp2: Vector2 = _w2s(wp, org, ppm)
+			pts.append(sp2)
+			mid += sp2 / float(outline.size())
+		var span := 0.0
+		for sp3 in pts:
+			span = maxf(span, sp3.distance_to(mid))
+		# drawn at least this big, about her middle, keeping her shape
+		if span < 9.0 and span > 0.0:
+			for i in pts.size():
+				pts[i] = mid + (pts[i] - mid) * (9.0 / span)
+		var hcol := Color(0.85, 0.82, 0.45)
+		draw_colored_polygon(pts, Color(hcol, 0.35))
+		var ring := pts.duplicate()
+		ring.append(pts[0])
+		draw_polyline(ring, hcol, 1.6)
+		_label(mid + Vector2(12.0, 4.0), String(h.name).to_upper(), hcol, 12)
 
 	# contacts: ours always, theirs only while somebody of ours can account for it
 	for c in _contacts:

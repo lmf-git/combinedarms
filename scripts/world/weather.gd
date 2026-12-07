@@ -21,6 +21,23 @@ const PRESETS := {
 		"top": Color(0.36, 0.40, 0.46), "horizon": Color(0.62, 0.65, 0.69),
 		"sun_rot": Vector3(-52, 120, 0), "fog_col": Color(0.63, 0.66, 0.70), "sun_col": Color(0.85, 0.87, 0.92),
 	},
+	# Rain under a low grey deck: and a storm, the deck lower and darker
+	# still, the rain hard and lightning in it. "rain" (0..1) and "lightning"
+	# are what falls under the cloud: see `Precipitation`.
+	"rain": {
+		"cover_frac": 0.90, "density": 1.5, "base_alt": 900.0, "top_alt": 3000.0, "cirrus": 0.08, "steps": 68, "name": "RAIN", "hour": 14.2, "spread": 26000.0,
+		"fog": 7000.0, "fog_end": 45000.0, "sun": 0.40, "amb": 0.85,
+		"top": Color(0.30, 0.33, 0.38), "horizon": Color(0.52, 0.55, 0.59),
+		"sun_rot": Vector3(-52, 120, 0), "fog_col": Color(0.50, 0.53, 0.57), "sun_col": Color(0.80, 0.83, 0.90),
+		"rain": 0.55,
+	},
+	"storm": {
+		"cover_frac": 0.97, "density": 1.8, "base_alt": 650.0, "top_alt": 4200.0, "cirrus": 0.04, "steps": 68, "name": "STORM", "hour": 16.0, "spread": 26000.0,
+		"fog": 3000.0, "fog_end": 22000.0, "sun": 0.25, "amb": 0.70,
+		"top": Color(0.20, 0.22, 0.26), "horizon": Color(0.36, 0.38, 0.42),
+		"sun_rot": Vector3(-52, 120, 0), "fog_col": Color(0.33, 0.36, 0.40), "sun_col": Color(0.70, 0.74, 0.82),
+		"rain": 1.0, "lightning": true,
+	},
 	"dusk": {
 		"cover_frac": 0.44, "density": 0.95, "base_alt": 2300.0, "top_alt": 3800.0, "cirrus": 0.45, "steps": 58, "name": "DUSK", "hour": 19.7, "spread": 20000.0,
 		"fog": 18000.0, "fog_end": 115000.0, "sun": 0.85, "amb": 0.55,
@@ -228,7 +245,7 @@ func twilight() -> float:
 	return clampf(1.0 - absf(_sun_elev) / deg_to_rad(12.0), 0.0, 1.0)
 
 static func ids() -> PackedStringArray:
-	return PackedStringArray(["clear", "scattered", "overcast", "dusk"])
+	return PackedStringArray(["clear", "scattered", "overcast", "rain", "storm", "dusk"])
 
 ## Raymarched cloud, in the sky itself.
 ##
@@ -724,7 +741,7 @@ func apply(id: String, env: Environment, sun: DirectionalLight3D,
 	# from the clock on the very next frame. The clock owns the sun; a weather
 	# preset owns cloud and haze, and says what time it is by setting the hour
 	# below, which is how "dusk" still means dusk.
-	fill.light_energy = 0.3 if current != "overcast" else 0.5
+	fill.light_energy = 0.5 if current in ["overcast", "rain", "storm"] else 0.3
 	if p.has("hour"):
 		time_of_day = float(p["hour"])
 	_env = env
@@ -732,10 +749,23 @@ func apply(id: String, env: Environment, sun: DirectionalLight3D,
 	_fill_node = fill
 	_psm = psm
 	_ensure_fog(env)
+	# what falls from it: one for the world, kept, and set from each preset
+	if not is_instance_valid(precip):
+		precip = Precipitation.new()
+		precip.name = "Precipitation"
+		add_child(precip)
+	precip.set_weather(float(p.get("rain", 0.0)), bool(p.get("lightning", false)),
+		float(p["base_alt"]))
 	_apply_sun(true)
 	set_process(true)
 
 var _env: Environment
+## The rain and the lightning under the cloud (`Precipitation`).
+var precip: Precipitation = null
+## The night vision is on (`VisionFx.toggle_nvg`), and how far the scene has
+## been lifted for it.
+var nvg := false
+var _nv_k := 0.0
 var _sun_node: DirectionalLight3D
 var _fill_node: DirectionalLight3D
 var _psm: ShaderMaterial
@@ -884,7 +914,7 @@ func _apply_sun(force: bool) -> void:
 	_sun_node.shadow_enabled = day > 0.06
 	# Moonlight stands in for the fill once the sun has gone.
 	var night := 1.0 - day
-	_fill_node.light_energy = lerpf(0.3 if current != "overcast" else 0.5, 0.10, night)
+	_fill_node.light_energy = lerpf(0.5 if current in ["overcast", "rain", "storm"] else 0.3, 0.10, night)
 	_fill_node.light_color = Color(0.72, 0.82, 1.0).lerp(Color(0.55, 0.66, 0.95), night)
 	if _psm != null:
 		var top := Color(p["top"])
@@ -946,6 +976,17 @@ func _apply_sun(force: bool) -> void:
 		_fog_mat.set_shader_parameter("emit", lerpf(0.06, 0.01, night))
 	if _env != null:
 		_env.ambient_light_energy = lerpf(float(p["amb"]), 0.16, night)
+		# Under the goggles. A tube amplifies starlight and the near infra-red
+		# the eye cannot use, so what is in shadow to the eye is lit to it.
+		# Done to the scene, not after it: by the time the frame reaches a
+		# screen shader a night street is two or three of 255 levels, and no
+		# curve makes a picture out of that -- it only makes the banding
+		# brighter. Lit here, the picture has its steps back and the tube's
+		# shader only has to grade it. Eased in and out like a tube's gain.
+		var want_nv: float = night if nvg else 0.0
+		_nv_k = move_toward(_nv_k, want_nv, get_process_delta_time() * 1.6)
+		_env.ambient_light_energy += 1.1 * _nv_k
+		_env.tonemap_exposure = 1.0 + 3.5 * _nv_k
 		_env.fog_light_color = Color(p["fog_col"]) \
 			.lerp(Color(0.55, 0.30, 0.22), dusk * 0.7) \
 			.lerp(Color(0.05, 0.06, 0.11), night * 0.9)

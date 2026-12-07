@@ -474,6 +474,18 @@ var _throw_t := -1.0
 # all of its movement is solved in the hold's local frame. Riding the parent
 # transform is what keeps occupants stable no matter what the jet does.
 var frame: Node3D = null
+## Carried: crouched in the door of something flying, at `ride_at` in its
+## frame. He can look about and nothing else -- a scripted ride in (see
+## `InsertionHelo`). Null on his feet.
+var ride: Node3D = null
+var ride_at := Vector3.ZERO
+## On a fast rope: sliding straight down it, from wherever he is to the first
+## floor under the line through `rope`, then on his feet. INF off it.
+var rope := Vector3.INF
+## How fast a man comes down a fast rope, at most, and how he brakes for the
+## last few metres.
+const RAPPEL := 7.0
+signal roped_down()
 var frame_half := Vector3.ZERO
 var frame_owner: Node = null
 
@@ -501,6 +513,8 @@ func _ready() -> void:
 	scope_view = ScopeView.new(self)
 	add_child(scope_view)
 	add_to_group("hittable")
+	# what a ship under way carries with her when he is aboard (`CargoShip`)
+	add_to_group("walkers")
 	# The weapon is placed relative to the eye every tick. With the body
 	# interpolated and the camera not, the two were a tick apart and the rifle
 	# shivered in the hands whenever the view moved.
@@ -679,6 +693,21 @@ func _unhandled_input(e: InputEvent) -> void:
 		var k: float = 0.0032 * lerpf(1.0, look_fov / BASE_FOV, maxf(_ads, _bino))
 		yaw -= mm.x * k
 		pitch = clampf(pitch - mm.y * k, -1.4, 1.35)
+
+## Carried along by something he is standing on that moves -- a ship under
+## way and turning (`CargoShip`): `xf` takes where he was to where he is now.
+## He goes with it, turned with it, and so does his way on and every place he
+## is holding on to in the world -- the rope he is on, the edge he is climbing.
+func frame_shift(xf: Transform3D) -> void:
+	global_position = xf * global_position
+	var turn: float = atan2(-xf.basis.x.z, xf.basis.x.x)
+	yaw += turn
+	vel = xf.basis * vel
+	if rope != Vector3.INF:
+		rope = xf * rope
+	climb._trav_a = xf * climb._trav_a
+	climb._trav_b = xf * climb._trav_b
+	climb._trav_grip = xf * climb._trav_grip
 
 ## Step into an aircraft hold: reparent, keep the world pose, zero the velocity.
 func enter_frame(hold: Node3D, jet: Node) -> void:
@@ -927,6 +956,12 @@ func _tick_walk_p(delta: float) -> void:
 			swimming = false
 			_step_in_frame(delta)
 			return
+	if is_instance_valid(ride):
+		_tick_ride(delta)
+		return
+	if rope != Vector3.INF:
+		_tick_rope(delta)
+		return
 	# Falling out of a transport: a few seconds of freefall, then the canopy.
 	if _chute_at >= 0.0:
 		var agl2: float = global_position.y - maxf(
@@ -1195,6 +1230,63 @@ func _tick_walk_p(delta: float) -> void:
 	# on foot, or not at all (`_ramp_floor`).
 	if target_jet and Sim.tapped(&"interact"):
 		board_requested.emit(target_jet)
+
+## Carried in the door of an aircraft: where it puts him, nothing else. The
+## weapon stays down -- nobody shoots out of a cabin full of his own squad.
+var _ride_of: Node3D = null
+var _ride_face := 0.0
+
+func _tick_ride(delta: float) -> void:
+	global_position = ride.global_transform * ride_at
+	# Sat facing the way he was put in, out of the door, whatever it does;
+	# he looks about from there, the body only turning with it so far.
+	var ride_x: Vector3 = ride.global_transform.basis.x
+	var ride_yaw: float = atan2(-ride_x.z, ride_x.x)
+	if _ride_of != ride:
+		_ride_of = ride
+		_ride_face = wrapf(yaw - ride_yaw, -PI, PI)
+	vel = Vector3.ZERO
+	on_floor = true
+	stance = 1
+	crouching = false
+	_sprint = false
+	_fall_peak = 0.0
+	rotation.y = ride_yaw + _ride_face + clampf(wrapf(yaw - ride_yaw - _ride_face, -PI, PI), -0.5, 0.5)
+	body.in_aim_yaw = wrapf(yaw - rotation.y, -PI, PI)
+	body.floor_fn = Callable()
+	_animate(delta, Vector3.ZERO, false)
+	_view(delta, Basis.IDENTITY)
+
+## Down the rope: hand over hand at first, then braking, onto the first floor
+## under it -- a deck, a roof, the ground. He can look about as he goes.
+func _tick_rope(delta: float) -> void:
+	var p: Vector3 = global_position
+	p.x = move_toward(p.x, rope.x, delta * 1.5)
+	p.z = move_toward(p.z, rope.z, delta * 1.5)
+	var ground: float = Terrain.foot_ground(p.x, p.z, p.y,
+		cam.global_position if is_instance_valid(cam) else p)
+	ground = maxf(ground, Sim.sea_surface(p.x, p.z) - SWIM_FEET)
+	var left: float = p.y - ground
+	var spd: float = clampf(left * 1.4, 2.2, RAPPEL)
+	vel = Vector3(0.0, -spd, 0.0)
+	p.y -= spd * delta
+	on_floor = false
+	stance = 0
+	crouching = false
+	_fall_peak = 0.0
+	if p.y <= ground:
+		p.y = ground
+		rope = Vector3.INF
+		on_floor = true
+		vel = Vector3.ZERO
+		Sfx.play_at(get_tree().current_scene, "land", p, -8.0, 0.9, 40.0)
+		roped_down.emit()
+	global_position = p
+	rotation.y = yaw
+	body.in_aim_yaw = 0.0
+	body.floor_fn = Callable()
+	_animate(delta, Vector3.ZERO, false)
+	_view(delta, Basis.IDENTITY)
 
 ## Standing just inside a cabin's side door.
 func _near_door() -> bool:
@@ -1603,6 +1695,14 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 			body.in_action_t = 1.0 - _slide / 0.85
 		elif chute:
 			body.in_action = "chute"
+		elif is_instance_valid(ride):
+			# sat in the door of whatever is carrying him
+			body.in_action = "seat"
+		elif rope != Vector3.INF:
+			# both hands on the rope
+			body.in_action = "rope"
+			body.in_point = rope
+			body.in_action_t = clampf((-vel.y - 2.2) / maxf(RAPPEL - 2.2, 0.1), 0.0, 1.0)
 		elif _throw_t >= 0.0:
 			body.in_action = "throw"
 			body.in_action_t = _throw_t
@@ -1619,8 +1719,12 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.animate(delta)
 	_rig_lines()
 	# the view goes down with the body: see `Pilot._prone_s`
-	_eye = lerpf(_eye, lerpf(EYE_CROUCH + 0.25 + _rest_h if crouching else EYE, 0.55,
-		body.prone_amount()), clampf(delta * 9.0, 0, 1))
+	var eye_want: float = lerpf(EYE_CROUCH + 0.25 + _rest_h if crouching else EYE, 0.55,
+		body.prone_amount())
+	if is_instance_valid(ride):
+		# sat on the floor of the cabin
+		eye_want = Pilot.SEAT_EYE
+	_eye = lerpf(_eye, eye_want, clampf(delta * 9.0, 0, 1))
 	# your own boots on the road
 	if body.steps != _steps_seen:
 		_steps_seen = body.steps
@@ -1734,7 +1838,19 @@ func _aim_laser() -> void:
 		return
 	var from: Vector3 = body.muzzle_pos()
 	var zero: Vector3 = _aim_xf.origin - _aim_xf.basis.z * 100.0
-	laser.aim(from, zero - from)
+	var to_zero: Vector3 = (zero - from).normalized()
+	# The laser is bolted to the barrel and goes where the barrel goes. Aimed
+	# at the sight's zero whatever the gun was doing, a rifle swinging low
+	# across the chest at a run threw its beam up to the middle of the screen
+	# -- a line out of the camera, not out of the weapon. Only with the gun
+	# actually up on the line (within a few degrees of it) does the beam take
+	# the zero, so the dot still sits on the sights at any fighting range.
+	var dir: Vector3 = to_zero
+	if is_instance_valid(body.muzzle):
+		var bore: Vector3 = -body.muzzle.global_transform.basis.z.normalized()
+		var off: float = bore.angle_to(to_zero)
+		dir = to_zero.slerp(bore, smoothstep(deg_to_rad(2.0), deg_to_rad(6.0), off))
+	laser.aim(from, dir)
 
 ## Where a camera on the end of `arm` from `pivot` can actually go: walls stop
 ## it, and so does the ground.
@@ -1851,7 +1967,8 @@ var _last_low := false
 var last_cause := ""
 
 func take_hit(amount: float, from: Node = null) -> void:
-	if dead or sheltered:
+	# nor in the cabin of a scripted ride, where he cannot shoot back
+	if dead or sheltered or is_instance_valid(ride):
 		return
 	last_cause = KillFeed.weapon_of(from)
 	_last_shot = _shot_now

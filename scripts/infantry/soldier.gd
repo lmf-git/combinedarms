@@ -339,8 +339,12 @@ func _process(delta: float) -> void:
 			laser.visible = false
 		return
 	if laser != null:
-		laser.aim(body.muzzle_pos() if body.has_gun() else eye(),
-			Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Vector3.FORWARD)
+		# down the barrel, wherever the barrel is pointing: a man running with
+		# his rifle across his chest does not have his laser on his target
+		var ldir: Vector3 = Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Vector3.FORWARD
+		if body.has_gun() and is_instance_valid(body.muzzle):
+			ldir = -body.muzzle.global_transform.basis.z
+		laser.aim(body.muzzle_pos() if body.has_gun() else eye(), ldir)
 	delta = minf(delta, 0.1)
 	_seen_t += delta
 	_alert = maxf(_alert - delta, 0.0)
@@ -735,10 +739,45 @@ var _goal_up := false
 ## How fast he is falling: off a landing, or a floor that has gone.
 var _vy := 0.0
 
+## Carried by what he is standing on -- a ship under way (`CargoShip`): he
+## goes with it by `d`, and so does everywhere he has in mind on it -- his
+## route, his goal, where he last saw them, where he is posted.
+func frame_shift(xf: Transform3D) -> void:
+	var was_y: float = global_position.y
+	global_position = xf * global_position
+	var turn: float = atan2(-xf.basis.x.z, xf.basis.x.x)
+	yaw += turn
+	rotation.y += turn
+	vel = xf.basis * vel
+	# each at the height it is at -- the height of the floor it is on where
+	# he has one, his own where not: under a deck that rolls, a point is
+	# swung across by how high it is
+	var here_y: float = was_y
+	for i in _path.size():
+		var py: float = _path_y[i] if i < _path_y.size() and _path_y[i] != NO_Y else here_y
+		var q: Vector3 = xf * Vector3(_path[i].x, py, _path[i].y)
+		_path[i] = Vector2(q.x, q.z)
+		if i < _path_y.size() and _path_y[i] != NO_Y:
+			_path_y[i] = q.y
+	if _goal != Vector3.INF:
+		_goal = xf * _goal
+	if _far_goal != Vector3.INF:
+		_far_goal = xf * _far_goal
+	if _cover_from != Vector3.INF:
+		_cover_from = xf * _cover_from
+	_seen_at = xf * _seen_at
+	_pin_from = xf * _pin_from
+	_was = xf * _was
+	var post: Vector3 = get_meta("post", Vector3.INF)
+	if post != Vector3.INF:
+		set_meta("post", xf * post)
+
 ## A goal on an upper floor, or a man on one: the way there is by the stairs
 ## (`BuildingShell.route`), the street legs of it on the fight's own grid.
 ## False when neither end is upstairs, or there is no way.
 func _floors_route(at: Vector3) -> bool:
+	if arena != null and arena.get("decks") != null:
+		return _deck_route(at)
 	if arena == null or TownSet.live.is_empty():
 		return false
 	var here: BuildingShell = TownSet.shell_at(global_position)
@@ -784,6 +823,18 @@ func _floors_route(at: Vector3) -> bool:
 		_path.append(Vector2(q.x, q.z))
 		_path_y.append(q.y)
 	_goal_up = k1 > 0
+	return true
+
+## On a ship's decks every route is one of these: through its doors and up
+## and down its stairs (`DeckPlan.route`), every point with its height.
+func _deck_route(at: Vector3) -> bool:
+	var pts: PackedVector3Array = (arena.get("decks") as DeckPlan).route(global_position, at)
+	_path = PackedVector2Array()
+	_path_y = PackedFloat32Array()
+	for q in pts:
+		_path.append(Vector2(q.x, q.z))
+		_path_y.append(q.y)
+	_goal_up = true
 	return true
 
 ## A map-wide route, asked for when the goal was off the fight's grid.
@@ -916,7 +967,12 @@ func _move(delta: float) -> void:
 		# and he stood pressed against it.
 		var along: Vector3 = p + Obstacles.push_out(hit_id, p, BODY_R + 0.01)
 		along.y = p.y
-		if along.distance_to(was) <= flat.length() * delta + 0.05 \
+		# Already inside its margin where he stood -- come round a door's
+		# frame on the diagonal, say: every step from there is "into the
+		# wall", the one he is standing in too, and he stood in the frame.
+		# Out to its face, however far that is.
+		var held: bool = Obstacles.blocks(was, BODY_R) == hit_id
+		if (held or along.distance_to(was) <= flat.length() * delta + 0.05) \
 				and Obstacles.blocks(along, BODY_R) < 0:
 			p = along
 		elif Obstacles.blocks(try_x, BODY_R) < 0:

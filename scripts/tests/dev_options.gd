@@ -36,6 +36,8 @@ func parse_arg(a: String) -> bool:
 		world.shot_at = int(a.substr(9))
 	elif a == "--holdgun":
 		_hold_gun = true
+	elif a == "--sprintshot":
+		_sprint_shot = true
 	elif a == "--zoom":
 		_shot_zoom = true
 	elif a == "--podmark":
@@ -294,6 +296,18 @@ var _hold_gun := false
 func tick_hold_gun() -> void:
 	if _hold_gun and world.running and is_instance_valid(world.player) and not world.on_foot:
 		world.player.fire_gun(world)
+#endregion
+
+
+#region --sprintshot
+## On foot, flat out forward from the moment he is down: for pictures of what
+## the weapon (and the laser on it) does at a run.
+var _sprint_shot := false
+
+func tick_sprint_shot() -> void:
+	if _sprint_shot and world.running and world.on_foot:
+		Input.action_press(&"pitch_down")
+		Input.action_press(&"throttle_up")
 #endregion
 
 

@@ -513,6 +513,109 @@ func setup_cqb(kind := "cqb", scripted := false) -> void:
 	cqb_deploy(true)
 
 
+## The scripted fight laid over somewhere that is not a town -- a ship's
+## decks, or a mission's own site -- `bounds` metres round `c3`.
+func _setup_scripted(site_name: String, c3: Vector3, bounds: float, decks: DeckPlan) -> void:
+	CqbMatch.scripted = true
+	# The aeroplane picked in the hangar has no part in this. The chart has
+	# just been carried out to sea under the ship, and the field it was
+	# parked on with it, a couple of hundred kilometres off the edge of the
+	# ground that is built: left to itself it fell through that and was
+	# "shot down" a few seconds in. Made a stand-in that nothing simulates,
+	# out of sight, until the next launch builds a new one.
+	world.player.make_ghost()
+	world.player.visible = false
+	world.player.global_position = c3 + Vector3(0.0, -600.0, 3000.0)
+	world.player.gear_down = true
+	world.player.gear_anim = 1.0
+	world.player.throttle = 0.0
+	world.player.active = false
+	world.player.set_canopy(false, true)
+	world.parked = [world.player]
+	world.mode = GameMode.new()
+	world.mode.name = "GameMode"
+	world.add_child(world.mode)
+	world.mode.start("campaign")
+	world.mode.finished.connect(world._on_mode_finished)
+	world.hud.mode = world.mode
+	world.cqb = CqbMatch.new()
+	world.cqb.name = "Cqb"
+	# (the script's own vehicles drive where they are sent: `_drive_armour`)
+	world.cqb.armour = true
+	world.cqb.range_mode = false
+	world.cqb.air = false
+	world.cqb.site = {"name": site_name}
+	world.cqb.decks = decks
+	world.add_child(world.cqb)
+	world.cqb.setup(Vector2(c3.x, c3.z), world.mode, world, null)
+	if is_instance_valid(world.map):
+		world.map.globe = false
+		world.map.zoom = 2400.0
+		world.map.follow = true
+	# the edge is well out to sea: the ride in starts the best part of a
+	# kilometre off, and a man in the water is not out of bounds, he is in it
+	world._bounds_c = c3
+	_bounds_ground = bounds
+	_bounds_air = 0.0
+	_oob_t = 0.0
+	_hide_far_scenery(c3, _bounds_ground + KEEP_FOOT)
+	_air_earned = {0: 0, 1: 0}
+	_gun_inbound = false
+
+## A scripted fight on a mission's own site (`MissionSite`): the street
+## fight's grid over it, routed round whatever the mission built, and the
+## player on his feet where the site says he starts.
+func setup_site(site: MissionSite, bounds := 900.0) -> void:
+	_setup_scripted(String(site.name), site.global_position, bounds, null)
+	var at: Vector3 = site.spot("start") if site.spots.has("start") else site.at(0.0, site.radius * 0.8)
+	world.crew.spawn_walker(at)
+	world.walker.yaw = site.rotation.y
+	world.cqb.set_player(world.walker)
+
+## A scripted fight in an airliner's cabin (`Airliner`): its floor plan for
+## the men to route by, and the player at the rear door.
+func setup_plane(plane: Airliner) -> void:
+	_setup_scripted(String(plane.name), plane.global_position, 200.0, plane.plan)
+	# the air moves it about, and wherever a side is sent in it with it
+	plane.moved.connect(func(xf: Transform3D) -> void:
+		if not is_instance_valid(world.cqb):
+			return
+		for t in world.cqb.push:
+			var at: Vector3 = world.cqb.push[t]
+			if at.is_finite():
+				world.cqb.push[t] = xf * at)
+	world.crew.spawn_walker(plane.spot("rear"))
+	world.walker.yaw = plane.rotation.y
+	world.cqb.set_player(world.walker)
+
+## A scripted fight aboard a ship (`CargoShip`) instead of in a town: the same
+## match underneath, with the ship's own plan of its decks for the men to find
+## their way by (`CqbMatch.decks`). The player is put on his feet on its stern;
+## the mission decides from there how he really arrives.
+func setup_ship(ship: CargoShip) -> void:
+	var c3: Vector3 = ship.global_position
+	_setup_scripted(ship.name, c3, 2500.0, ship.plan)
+	# She is under way: whatever the fight keeps of a place on her -- where a
+	# side is sent, the middle of the arena, the edge of the world it is
+	# fought in -- goes with her. (The men and their routes she carries
+	# herself: see `CargoShip._carry`.)
+	ship.moved.connect(func(xf: Transform3D) -> void:
+		world._bounds_c = xf * world._bounds_c
+		if not is_instance_valid(world.cqb):
+			return
+		var c0: Vector2 = world.cqb.centre
+		# (at her height: under a rolling deck a point swings by how high it is)
+		var c1: Vector3 = xf * Vector3(c0.x, ship.frame.origin.y, c0.y)
+		var d2 := Vector2(c1.x, c1.z) - c0
+		world.cqb.centre += d2
+		world.cqb._corner += d2
+		for t in world.cqb.push:
+			world.cqb.push[t] = ship.carried(world.cqb.push[t], xf))
+	world.crew.spawn_walker(ship.spot("stern"))
+	world.walker.yaw = 0.0
+	world.cqb.set_player(world.walker)
+
+
 ## The range goes out from the edge of the town, along whichever bearing has
 ## three hundred metres of open ground in front of it, and the man starts on
 ## the line facing down it.

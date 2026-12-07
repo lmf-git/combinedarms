@@ -115,6 +115,10 @@ static func clear() -> void:
 	_ramp_cells = {}
 	_bcells = {}
 	_bspan = PackedInt32Array()
+	_frames.clear()
+	_frame_ids.clear()
+	_fr_of.clear()
+	_fr_ramp.clear()
 	stats = {"count": 0, "cells": 0}
 
 ## How far the chart's own axes turn between the chart the world was built on
@@ -248,6 +252,9 @@ static func recharted() -> void:
 		return
 	var patches := {}
 	for id in n:
+		# a ship's, kept in her own interior space: nothing to do with the chart
+		if _fr_of.has(id):
+			continue
 		var b: int = id * STRIDE
 		var bx: float = _laid[b]
 		var bz: float = _laid[b + 2]
@@ -277,7 +284,7 @@ static func recharted() -> void:
 	# and the stair flights, the same way
 	if _ramp_laid.size() == _ramp.size():
 		for r in range(0, _ramp.size(), RSTRIDE):
-			if _ramp[r + 9] == 0.0:
+			if _ramp[r + 9] == 0.0 or _fr_ramp.has(int(r / float(RSTRIDE))):
 				continue
 			var a2: Transform3D = Sim.boot_affine(Vector3(_ramp_laid[r], 0.0, _ramp_laid[r + 1]))
 			var w2: Vector3 = a2 * Vector3(_ramp_laid[r], _ramp_laid[r + 6], _ramp_laid[r + 1])
@@ -380,7 +387,7 @@ static func add_batch(mesh: Mesh, xforms: Array, min_h := MIN_HEIGHT, soft_from 
 ## Only the cells the query's own square overlaps. Every box is filed under
 ## each cell its bounding circle touches, so a box that could contain a point
 ## padded by `r` is filed in at least one cell within `r` of it.
-static func hit(p: Vector3, r := 0.0) -> int:
+static func _hit0(p: Vector3, r := 0.0) -> int:
 	if _dead.is_empty():
 		return -1
 	for cj in range(int(floor((p.z - r) / CELL)), int(floor((p.z + r) / CELL)) + 1):
@@ -433,7 +440,7 @@ static func remove(id: int) -> void:
 ## which is right for a wingtip and wrong for a man: it makes a waist-high wall
 ## as tall as he can jump plus his own shoulder width, so nothing could ever be
 ## vaulted. Here `r` is his width and his feet are a point.
-static func blocks(p: Vector3, r: float) -> int:
+static func _blocks0(p: Vector3, r: float) -> int:
 	if _dead.is_empty():
 		return -1
 	# what can stop him starts below his head and ends above his feet: the
@@ -511,7 +518,7 @@ static var seg_id := -1
 static var seg_exit := 1.0
 static var seg_soft := false
 
-static func segment(from: Vector3, to_in: Vector3) -> float:
+static func _segment0(from: Vector3, to_in: Vector3) -> float:
 	seg_id = -1
 	if _dead.is_empty():
 		return 1.0
@@ -673,7 +680,7 @@ static func segment(from: Vector3, to_in: Vector3) -> float:
 
 ## How high the structures at a point stand, or the ground if there are none.
 ## What a helicopter has to clear to hover over a town.
-static func top_at(x: float, z: float) -> float:
+static func _top_at0(x: float, z: float) -> float:
 	var best := -1e9
 	# a point is inside a box only in the one cell it is in
 	var cell: Variant = _cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
@@ -697,12 +704,12 @@ static func top_at(x: float, z: float) -> float:
 ## that is not above him. `top_at` answers "how tall is what is here", which is
 ## the right question for a helicopter and the wrong one for somebody walking
 ## underneath a scaffold -- it puts him on top of it.
-static func floor_under(x: float, z: float, y: float) -> float:
+static func _floor_under0(x: float, z: float, y: float) -> float:
 	# a bridge deck is a floor too, for whoever is up at its level
 	var best: float = Sim.roads.bridge_floor(x, z, y)
 	# and a flight of stairs, where it is within a step of his feet
 	if not _ramp_cells.is_empty():
-		best = maxf(best, ramp_floor(x, z, y))
+		best = maxf(best, _ramp_floor0(x, z, y))
 	# down through the bands from his feet: a box is filed under the band
 	# its top is in, so once something is found as high as a band's bottom
 	# nothing in the bands below can be higher
@@ -747,7 +754,7 @@ const FLOOR_BANDS := 30
 ## top is low enough and does not ask where it starts, so the wall *over* a
 ## window -- which starts above a man's head and ends a metre above that --
 ## counted as something to vault, and no window could be got through.
-static func clear_over(x: float, z: float, below: float) -> float:
+static func _clear_over0(x: float, z: float, below: float) -> float:
 	var best := -1e9
 	var cell: Variant = _cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
 	if cell == null:
@@ -772,7 +779,7 @@ static func clear_over(x: float, z: float, below: float) -> float:
 ## Which face of a structure a point is against, and where on it: the outward
 ## normal, how far along the face the point is, and how long the face is either
 ## side of its middle. What somebody climbing it needs to know.
-static func face_of(id: int, p: Vector3) -> Dictionary:
+static func _face_of0(id: int, p: Vector3) -> Dictionary:
 	var b := id * STRIDE
 	var c: float = _ent[b + 6]
 	var s: float = _ent[b + 7]
@@ -813,6 +820,24 @@ static func footprints(lo: Vector2, hi: Vector2, limit := 1500) -> Array:
 			atan2(-_ent[b + 7], _ent[b + 6]), _ent[b + 4]])
 		if out.size() >= limit:
 			return out
+	# and what is in a frame (a ship), where her frame has it now: on the map
+	# she is drawn where she is, on her course
+	for fid in _frames.size():
+		var f: Array = _frames[fid]
+		var o: Vector3 = (f[0] as Transform3D).origin
+		var reach: float = float(f[3])
+		if not bool(f[5]) or o.x + reach < lo.x or o.x - reach > hi.x \
+				or o.z + reach < lo.y or o.z - reach > hi.y:
+			continue
+		for id in (_frame_ids[fid] as PackedInt32Array):
+			if _dead[id] == GONE:
+				continue
+			var b: int = id * STRIDE
+			var w: Vector3 = from_frame(fid, Vector3(_ent[b], _ent[b + 1], _ent[b + 2]))
+			out.append([Vector2(w.x, w.z), Vector2(_ent[b + 3], _ent[b + 5]),
+				atan2(-_ent[b + 7], _ent[b + 6]) + float(f[4]), _ent[b + 4]])
+			if out.size() >= limit:
+				return out
 	return out
 
 ## Every standing structure filed in a rectangle of ground, once each. A
@@ -862,7 +887,7 @@ static func half_of(id: int) -> Vector2:
 	var b := id * STRIDE
 	return Vector2(_ent[b + 3], _ent[b + 5])
 
-static func yaw_of(id: int) -> float:
+static func _yaw_of0(id: int) -> float:
 	var b := id * STRIDE
 	return atan2(-_ent[b + 7], _ent[b + 6])
 
@@ -881,7 +906,7 @@ static func lift(id: int, dy: float) -> void:
 
 ## The face of structure `id` nearest the point `p` on it, as an outward
 ## normal: its top, or whichever side `p` is furthest out toward.
-static func normal_at(id: int, p: Vector3) -> Vector3:
+static func _normal_at0(id: int, p: Vector3) -> Vector3:
 	if id < 0 or id >= _dead.size():
 		return Vector3.ZERO
 	var b := id * STRIDE
@@ -986,7 +1011,7 @@ static func set_ramp_y(id: int, y0: float, y1: float) -> void:
 		_ramp_laid[r + 7] = _ramp_laid[r + 6] + (y1 - y0)
 
 ## The highest flight under (x, z) within a step of feet at `y`, or -INF.
-static func ramp_floor(x: float, z: float, y: float) -> float:
+static func _ramp_floor0(x: float, z: float, y: float) -> float:
 	var cell: Variant = _ramp_cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
 	if cell == null:
 		return -INF
@@ -1029,7 +1054,7 @@ static func height_of(id: int) -> float:
 	return _ent[id * STRIDE + 4]
 
 ## The height of one structure's roof, in the world.
-static func top_of(id: int) -> float:
+static func _top_of0(id: int) -> float:
 	var b := id * STRIDE
 	return _ent[b + 1] + _ent[b + 4]
 
@@ -1038,7 +1063,7 @@ static func top_of(id: int) -> float:
 ## nearest, not away from its middle. Away from the middle is the wrong way for
 ## anything long -- along the wall of a terrace rather than out of it. Zero if
 ## the circle is already clear.
-static func push_out(id: int, p: Vector3, r: float) -> Vector3:
+static func _push_out0(id: int, p: Vector3, r: float) -> Vector3:
 	var b := id * STRIDE
 	var c: float = _ent[b + 6]
 	var s: float = _ent[b + 7]
@@ -1058,7 +1083,7 @@ static func push_out(id: int, p: Vector3, r: float) -> Vector3:
 		mz = (signf(lz) if lz != 0.0 else 1.0) * pz
 	return Vector3(mx * c - mz * s, 0.0, mx * s + mz * c)
 
-static func centre_of(id: int) -> Vector3:
+static func _centre_of0(id: int) -> Vector3:
 	var b := id * STRIDE
 	return Vector3(_ent[b], _ent[b + 1], _ent[b + 2])
 
@@ -1463,3 +1488,257 @@ func live_spans() -> int:
 		if (sb as StaticBody3D).process_mode != Node.PROCESS_MODE_DISABLED:
 			n += 1
 	return n
+
+
+# ------------------------------------------------------------------ frames
+## Things built that move as one and tilt: a ship rolling in a sea. A box
+## here turns only about the vertical, so a deck that rolls cannot be laid in
+## the field as boxes -- it is laid down once, level, in an interior space of
+## its own far under the world (`FRAME_AT`), where it never moves again, and
+## its frame says where that interior is in the world now: where she is, her
+## course, her roll and pitch and heave. Every question asked of the field
+## near one is asked again inside it, carried in through her frame and the
+## answer carried back out -- a man's feet on her deck as it rolls under him,
+## a wall of her superstructure leaning across a round's path, a container
+## top tilting under a man climbing onto it. The way an aircraft's hold is
+## the hold whatever the aircraft is doing.
+##
+## Each: [world from interior (Transform3D), its inverse, the interior's
+## anchor, reach (m) from its origin, yaw of its frame, live].
+## (six kilometres down: in the bands the field files heights by, which end
+## at eight, and under anything anybody builds)
+const FRAME_AT := Vector3(120000.0, -6000.0, 0.0)
+const FRAME_GAP := 4000.0
+static var _frames: Array = []
+static var _fr_of := {}
+static var _fr_ramp := {}
+## Each frame's entries.
+static var _frame_ids: Array = []
+
+## Take entries `ids` and flights `ramps`, laid down in the world, into a frame
+## of their own that is at `xf` now; `reach` from its origin takes in all of
+## it. Returns the frame, for `set_frame`.
+static func make_frame(ids: PackedInt32Array, ramps: PackedInt32Array, xf: Transform3D,
+		reach: float) -> int:
+	var fid: int = _frames.size()
+	var anchor: Vector3 = FRAME_AT + Vector3(FRAME_GAP * float(fid), 0.0, 0.0)
+	var inv: Transform3D = xf.affine_inverse()
+	var turn: float = atan2(-xf.basis.x.z, xf.basis.x.x)
+	_frames.append([xf, inv, anchor, reach, turn, true])
+	_frame_ids.append(ids.duplicate())
+	for id in ids:
+		if id < 0 or id >= _dead.size():
+			continue
+		var b: int = id * STRIDE
+		var q: Vector3 = anchor + inv * Vector3(_ent[b], _ent[b + 1], _ent[b + 2])
+		var yaw: float = atan2(-_ent[b + 7], _ent[b + 6]) - turn
+		_ent[b] = q.x
+		_ent[b + 1] = q.y
+		_ent[b + 2] = q.z
+		_ent[b + 6] = cos(yaw)
+		_ent[b + 7] = -sin(yaw)
+		if _laid.size() == _ent.size():
+			for k in STRIDE:
+				_laid[b + k] = _ent[b + k]
+		_fr_of[id] = fid
+		# filed again where it is now; where it was filed before it is passed
+		# over, being nowhere near
+		_file(id)
+		_file_band(id)
+	for rid in ramps:
+		var r: int = rid * RSTRIDE
+		if rid < 0 or r >= _ramp.size():
+			continue
+		var rq: Vector3 = anchor + inv * Vector3(_ramp[r], _ramp[r + 6], _ramp[r + 1])
+		var dy: float = rq.y - _ramp[r + 6]
+		var ryaw: float = atan2(-_ramp[r + 3], _ramp[r + 2]) - turn
+		_ramp[r] = rq.x
+		_ramp[r + 1] = rq.z
+		_ramp[r + 2] = cos(ryaw)
+		_ramp[r + 3] = -sin(ryaw)
+		_ramp[r + 6] += dy
+		_ramp[r + 7] += dy
+		if _ramp_laid.size() == _ramp.size():
+			for k in RSTRIDE:
+				_ramp_laid[r + k] = _ramp[r + k]
+		_fr_ramp[rid] = fid
+		_file_ramp(rid)
+	return fid
+
+## Where frame `fid` is in the world now.
+static func set_frame(fid: int, xf: Transform3D) -> void:
+	if fid < 0 or fid >= _frames.size():
+		return
+	var f: Array = _frames[fid]
+	f[0] = xf
+	f[1] = xf.affine_inverse()
+	f[4] = atan2(-xf.basis.x.z, xf.basis.x.x)
+
+## Frame `fid` is gone (its entries are removed by whoever owned them).
+static func drop_frame(fid: int) -> void:
+	if fid >= 0 and fid < _frames.size():
+		(_frames[fid] as Array)[5] = false
+
+static func frame_of(id: int) -> int:
+	return int(_fr_of.get(id, -1))
+
+## A place in the world, in frame `fid`'s interior; and back out.
+static func to_frame(fid: int, p: Vector3) -> Vector3:
+	var f: Array = _frames[fid]
+	return (f[2] as Vector3) + (f[1] as Transform3D) * p
+
+static func from_frame(fid: int, q: Vector3) -> Vector3:
+	var f: Array = _frames[fid]
+	return (f[0] as Transform3D) * (q - (f[2] as Vector3))
+
+## The frames whose reach `p` is within (`pad` more).
+static func _frames_near(p: Vector3, pad := 0.0) -> Array:
+	var out: Array = []
+	for fid in _frames.size():
+		var f: Array = _frames[fid]
+		if bool(f[5]) and p.distance_to((f[0] as Transform3D).origin) < float(f[3]) + pad:
+			out.append(fid)
+	return out
+
+# ---- every question, asked in the world and in each frame near it
+
+static func hit(p: Vector3, r := 0.0) -> int:
+	var id: int = _hit0(p, r)
+	if id >= 0 or _frames.is_empty():
+		return id
+	for fid in _frames_near(p, r):
+		id = _hit0(to_frame(fid, p), r)
+		if id >= 0:
+			return id
+	return -1
+
+static func blocks(p: Vector3, r: float) -> int:
+	var id: int = _blocks0(p, r)
+	if id >= 0 or _frames.is_empty():
+		return id
+	for fid in _frames_near(p, r + 2.0):
+		id = _blocks0(to_frame(fid, p), r)
+		if id >= 0:
+			return id
+	return -1
+
+static func segment(from: Vector3, to_in: Vector3) -> float:
+	var t: float = _segment0(from, to_in)
+	if _frames.is_empty():
+		return t
+	var sid: int = seg_id
+	var sex: float = seg_exit
+	var ssoft: bool = seg_soft
+	var mid: Vector3 = (from + to_in) * 0.5
+	var half: float = from.distance_to(to_in) * 0.5
+	if not is_finite(half):
+		return t
+	for fid in _frames_near(mid, half):
+		# a transform keeps where along the line a thing is
+		var t2: float = _segment0(to_frame(fid, from), to_frame(fid, to_in))
+		if t2 < t:
+			t = t2
+			sid = seg_id
+			sex = seg_exit
+			ssoft = seg_soft
+	seg_id = sid
+	seg_exit = sex
+	seg_soft = ssoft
+	return t
+
+static func top_at(x: float, z: float) -> float:
+	var best: float = _top_at0(x, z)
+	for fid in _frames_round(x, z):
+		var f: Array = _frames[fid]
+		var q: Vector3 = to_frame(fid, Vector3(x, (f[0] as Transform3D).origin.y, z))
+		var t: float = _top_at0(q.x, q.z)
+		if t > -1e8:
+			best = maxf(best, from_frame(fid, Vector3(q.x, t, q.z)).y)
+	return best
+
+static func floor_under(x: float, z: float, y: float) -> float:
+	var best: float = _floor_under0(x, z, y)
+	for fid in _frames_round(x, z):
+		var q: Vector3 = to_frame(fid, Vector3(x, y, z))
+		var t: float = _floor_under0(q.x, q.z, q.y)
+		if t > -1e8:
+			best = maxf(best, from_frame(fid, Vector3(q.x, t, q.z)).y)
+	return best
+
+static func ramp_floor(x: float, z: float, y: float) -> float:
+	var best: float = _ramp_floor0(x, z, y)
+	for fid in _frames_round(x, z):
+		var q: Vector3 = to_frame(fid, Vector3(x, y, z))
+		var t: float = _ramp_floor0(q.x, q.z, q.y)
+		if t > -1e8:
+			best = maxf(best, from_frame(fid, Vector3(q.x, t, q.z)).y)
+	return best
+
+static func clear_over(x: float, z: float, below: float) -> float:
+	var best: float = _clear_over0(x, z, below)
+	for fid in _frames_round(x, z):
+		var q: Vector3 = to_frame(fid, Vector3(x, below, z))
+		var t: float = _clear_over0(q.x, q.z, q.y)
+		if t > -1e8:
+			best = maxf(best, from_frame(fid, Vector3(q.x, t, q.z)).y)
+	return best
+
+## Frames over the column at (x, z), whatever the height.
+static func _frames_round(x: float, z: float) -> Array:
+	var out: Array = []
+	if _frames.is_empty():
+		return out
+	for fid in _frames.size():
+		var f: Array = _frames[fid]
+		var o: Vector3 = (f[0] as Transform3D).origin
+		if bool(f[5]) and Vector2(x - o.x, z - o.z).length() < float(f[3]):
+			out.append(fid)
+	return out
+
+# ---- one entry, in the world wherever its frame has it
+
+static func centre_of(id: int) -> Vector3:
+	var c: Vector3 = _centre_of0(id)
+	var fid: int = frame_of(id)
+	return c if fid < 0 else from_frame(fid, c)
+
+static func top_of(id: int) -> float:
+	var fid: int = frame_of(id)
+	if fid < 0:
+		return _top_of0(id)
+	var c: Vector3 = _centre_of0(id)
+	return from_frame(fid, Vector3(c.x, _top_of0(id), c.z)).y
+
+static func yaw_of(id: int) -> float:
+	var fid: int = frame_of(id)
+	return _yaw_of0(id) + (0.0 if fid < 0 else float((_frames[fid] as Array)[4]))
+
+static func face_of(id: int, p: Vector3) -> Dictionary:
+	var fid: int = frame_of(id)
+	if fid < 0:
+		return _face_of0(id, p)
+	var d: Dictionary = _face_of0(id, to_frame(fid, p))
+	var xf: Transform3D = (_frames[fid] as Array)[0]
+	var foot: Vector3 = d["foot"]
+	var n: Vector3 = xf.basis * (d["n"] as Vector3)
+	n.y = 0.0
+	d["n"] = n.normalized()
+	var base_w: Vector3 = from_frame(fid, Vector3(foot.x, float(d["base"]), foot.z))
+	d["foot"] = Vector3(base_w.x, 0.0, base_w.z)
+	d["base"] = base_w.y
+	d["top"] = from_frame(fid, Vector3(foot.x, float(d["top"]), foot.z)).y
+	return d
+
+static func normal_at(id: int, p: Vector3) -> Vector3:
+	var fid: int = frame_of(id)
+	if fid < 0:
+		return _normal_at0(id, p)
+	return (_frames[fid][0] as Transform3D).basis * _normal_at0(id, to_frame(fid, p))
+
+static func push_out(id: int, p: Vector3, r: float) -> Vector3:
+	var fid: int = frame_of(id)
+	if fid < 0:
+		return _push_out0(id, p, r)
+	var v: Vector3 = (_frames[fid][0] as Transform3D).basis * _push_out0(id, to_frame(fid, p), r)
+	v.y = 0.0
+	return v

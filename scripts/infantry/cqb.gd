@@ -76,6 +76,12 @@ static func kit_classes() -> Array:
 			classes.append((c as Dictionary).duplicate())
 	return classes
 
+## A fight with no town under it -- on a ship's decks. Where a man can stand,
+## the way from one place to another and where there is cover are asked of
+## this instead of the street grid, which is laid over the ground and the
+## ground there is the seabed. See `DeckPlan`.
+var decks: DeckPlan = null
+
 ## Aircraft over the town as well.
 var air := false
 ## The firing range: the town, the deploy screen and the rules of a street
@@ -504,6 +510,8 @@ func map_uv(p: Vector3) -> Vector2:
 ## Whether `p` is on the street fight's own route grid, `margin` metres in
 ## from its edge. Past it a man's route comes from `Nav`, map-wide.
 func covers(p: Vector3, margin := 6.0) -> bool:
+	if decks != null:
+		return decks.covers(p)
 	if _n <= 0:
 		return false
 	var span: float = _n * CELL
@@ -534,6 +542,8 @@ func _free_cell(id: Vector2i) -> Vector2i:
 	return Vector2i(-1, -1)
 
 func _free_near(p: Vector3) -> Vector3:
+	if decks != null:
+		return decks.free_near(p)
 	var id := _free_cell(_cell(p))
 	return Vector3.INF if id.x < 0 else _cell_pos(id)
 
@@ -608,6 +618,11 @@ static func _in_piece(comp: PackedInt32Array, n: int, id: Vector2i, want: int,
 
 ## A way from one place to another round everything solid, as points to walk.
 func path(from: Vector3, to: Vector3) -> PackedVector2Array:
+	if decks != null:
+		var flat := PackedVector2Array()
+		for q in decks.route(from, to):
+			flat.append(Vector2(q.x, q.z))
+		return flat
 	var a := _free_cell(_cell(from))
 	var b := _free_cell(_cell(to))
 	if a.x < 0 or b.x < 0:
@@ -676,6 +691,8 @@ static func _walk_clear(a: Vector3, b: Vector3) -> bool:
 ## Measured, nine places in ten that men went to ground were in plain view of
 ## an enemy as they got there.
 func find_cover(from: Vector3, threat: Vector3, others: Array = []) -> Vector3:
+	if decks != null:
+		return decks.find_cover(from, threat, others)
 	var home := _cell(from)
 	for r in range(1, 8):
 		var ring: Array = []
@@ -1017,6 +1034,12 @@ func _drive_armour(delta: float) -> void:
 		var goal: Vector3 = t.get_meta("cqb_goal", Vector3.INF)
 		var here: Vector3 = t.global_position
 		if goal == Vector3.INF or Vector2(here.x - goal.x, here.z - goal.z).length() < 14.0:
+			# A story's vehicles go where the script sends them, and stop
+			# there: a tank escorted up a street does not wander off down
+			# another one the moment it arrives.
+			if scripted:
+				t.ai_goal = here
+				continue
 			# arrived, or never sent: another street corner, anywhere in town
 			var pick: Vector3 = _spots[_rng.randi() % _spots.size()]
 			if _rng.randf() < 0.5:

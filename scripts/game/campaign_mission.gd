@@ -36,6 +36,11 @@ const ME := Color(0.7, 1.0, 0.7)
 func run() -> void:
 	pass
 
+## For a "site" mission: build on it, before the fight is laid over it. Name
+## the places the script will want (`site.spots`), "start" among them.
+func build(_where: MissionSite) -> void:
+	pass
+
 # ----------------------------------------------------------------- waiting
 func wait(secs: float) -> void:
 	var left := secs if not auto else minf(secs, 1.0)

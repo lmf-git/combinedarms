@@ -841,7 +841,11 @@ var in_foot_ik := true
 
 ## Something the whole body is doing, start to finish: "vault" over a low
 ## wall, "climb" onto a high one, "grab" a weapon off the ground, "slide" out
-## of a sprint. `in_action_t` runs 0 to 1 through it and `in_point` is the
+## of a sprint. And two that last as long as they last: "seat", sat on the
+## floor in an open door with his legs out over the edge (the body's origin
+## is the floor at his seat), and "rope", coming down a fast rope with both
+## hands on it -- `in_point` is a point on the rope, which hangs straight down
+## through it, and `in_action_t` how fast he is going down it, 0 to 1. `in_action_t` runs 0 to 1 through it and `in_point` is the
 ## place in the world the hands are going to -- the top of the wall, the rifle.
 var in_action := ""
 var in_action_t := 0.0
@@ -861,6 +865,16 @@ var _g_l := 0.0
 var _g_r := 0.0
 var _sway := Vector2.ZERO
 var _breath := 0.0
+## Sat on the floor: how high the hips are over it, and the eye.
+const SEAT_HIP := 0.13
+const SEAT_EYE := 0.95
+## On the rope: the body hangs this far behind it, so the hands are on it in
+## front of the chest and not through it.
+const ROPE_BACK := 0.36
+## ...and this far to his left of it: the rope runs down past his right
+## shoulder, not in front of his nose.
+const ROPE_SIDE := -0.15
+var _rope_ph := 0.0
 var _blend: Dictionary = {}
 var _step_sign := 1.0
 var _eye_s := Vector3(0.0, 1.73, EYE_FWD)
@@ -1243,6 +1257,10 @@ func _eye_target() -> Vector3:
 	if in_action in ["vault", "climb", "wall", "ladder", "grab"]:
 		return global_transform.affine_inverse() * (head.global_transform * EYE_AT)
 	var e := Vector3(0.0, 1.73, EYE_FWD)
+	if in_action == "seat":
+		return Vector3(0.0, SEAT_EYE, EYE_FWD)
+	if in_action == "rope":
+		return Vector3(ROPE_SIDE, 1.73, EYE_FWD + ROPE_BACK)
 	if in_action == "slide":
 		e = Vector3(0.0, 0.80, -0.05)
 	elif in_crouch:
@@ -1588,7 +1606,35 @@ func animate(delta: float) -> void:
 		delta / (PRONE_DOWN if in_prone else PRONE_UP))
 	var ps: float = prone_amount()
 	var shifting: bool = _prone_s > 0.0 and _prone_s < 1.0
-	if in_action == "chute":
+	if in_action == "seat":
+		# Sat in the door: thighs out level over the sill, shins hanging,
+		# swinging a little in the downwash; leaning out a touch to see
+		_breath += delta
+		var swing: float = sin(_breath * 1.7) * 0.06
+		_rot(hips, 0.0, 0, 0)
+		_rot(torso, -0.16, 0, 0)
+		_rot(head, 0.10, 0, 0)
+		_rot(leg_l, 1.42, 0, 0.14)
+		_rot(leg_r, 1.36, 0, -0.10)
+		_rot(shin_l, -1.38 + swing, 0, 0)
+		_rot(shin_r, -1.30 - swing, 0, 0)
+		_rot(arm_l, 0.45, 0, 0.18)
+		_rot(arm_r, 0.45, 0, -0.18)
+		_rot(fore_l, 0.70, 0, 0)
+		_rot(fore_r, 0.70, 0, 0)
+		_gait_ph = 0.0
+	elif in_action == "rope":
+		# Down the rope: the rope between the boots, one knee up round it,
+		# head down to watch the deck come up
+		_rot(hips, 0.08, 0, 0)
+		_rot(torso, 0.04, 0, 0)
+		_rot(head, 0.45, 0, 0)
+		_rot(leg_l, 0.42, 0, 0.04)
+		_rot(shin_l, -0.70, 0, 0)
+		_rot(leg_r, 0.16, 0, -0.04)
+		_rot(shin_r, -0.28, 0, 0)
+		_gait_ph = 0.0
+	elif in_action == "chute":
 		# Hanging in the harness: legs together and a little forward, knees
 		# soft for the landing, head up to the canopy. It was the jump pose --
 		# arms out, one knee up -- held for the whole descent, with a rifle at
@@ -1765,6 +1811,10 @@ func animate(delta: float) -> void:
 			_clear_locks()
 		_plant_feet(delta)
 		_stoop(delta)
+	if in_action == "seat":
+		hips.position = Vector3(0.0, SEAT_HIP, 0.0)
+	elif in_action == "rope":
+		hips.position = Vector3(ROPE_SIDE, HIP_Y, ROPE_BACK)
 	# knocked by a round or a blast, and springing back (`flinch`)
 	if _flinch_step(delta) and ps_l < 1.0:
 		torso.transform.basis = Basis.from_euler(_fl * (1.0 - ps_l)) * torso.transform.basis
@@ -1783,9 +1833,14 @@ func animate(delta: float) -> void:
 		want_eye.x += sin(_gait_ph) * bob * 0.5
 	_eye_s = _eye_s.lerp(want_eye, _k(delta, 13.0))
 
-	if not armed or in_action in ["chute", "wall", "ladder", "climb"]:
+	if not armed or in_action in ["chute", "wall", "ladder", "climb", "rope"]:
 		_protract = 0.0
 		arm_l.position = SHOULDER_L
+	if in_action == "rope":
+		if armed:
+			_sling_weapon()
+		_rope_hands(delta)
+		return
 	if not armed:
 		return
 	if in_action == "chute":
@@ -1878,6 +1933,37 @@ func animate(delta: float) -> void:
 		var side: Vector3 = global_transform.basis.x * (-0.22 if in_action == "vault" else 0.0)
 		_two_bone(arm_l, fore_l, on_gun.lerp(to_torso * (in_point + side), w), ARM_1, ARM_2,
 			Vector3(-0.45, -1.0, 0.15))
+
+## Both hands on the rope in front of him, one over the other. Slow, he goes
+## hand over hand, each letting go above the other in turn; fast, both stay
+## clamped on it and it runs through them.
+func _rope_hands(delta: float) -> void:
+	var up: Vector3 = global_transform.basis.y.normalized()
+	var rt: Vector3 = global_transform.basis.x.normalized()
+	var fwd: Vector3 = -global_transform.basis.z.normalized()
+	var to_t := torso.global_transform.affine_inverse()
+	var base: Vector3 = global_position
+	# the rope where it hangs past him: straight down through `in_point`
+	var line := Vector3(in_point.x, base.y, in_point.z)
+	var fast: float = clampf(in_action_t, 0.0, 1.0)
+	_rope_ph += delta * lerpf(3.2, 0.0, fast)
+	var near: bool = _hands_near() and visible
+	for sgn in [-1.0, 1.0]:
+		# right over left; slow, each takes its turn going up the rope
+		var over: float = 1.0 if sgn > 0.0 else 0.0
+		var climb: float = sin(_rope_ph + (PI if sgn > 0.0 else 0.0)) * 0.12 * (1.0 - fast)
+		# at the chest, below the eye: looking down he sees his hands and
+		# the deck past them, not his own forearms
+		var h: float = lerpf(1.08, 1.40, over) + climb
+		var grip: Vector3 = line + up * h
+		_two_bone(arm_r if sgn > 0.0 else arm_l, fore_r if sgn > 0.0 else fore_l,
+			to_t * grip, ARM_1, ARM_2, Vector3(sgn * 0.9, -0.5, 0.3))
+		var hd: Dictionary = _hand_r if sgn > 0.0 else _hand_l
+		if not hd.is_empty():
+			_show_fingers(hd, near)
+			if near:
+				# shut round the rope, palm in to it from his side
+				_grip_fingers(hd, grip, up, 0.016, -rt * sgn + fwd * 0.4, false)
 
 ## How far apart a ladder's rungs are.
 const RUNG := 0.30
@@ -1978,7 +2064,12 @@ func _hands_to_ledge(act: float) -> void:
 ## air as if the ground were a table; this finds the ground under each foot,
 ## drops the pelvis until the lower one reaches, and bends the other knee.
 func _plant_feet(delta: float) -> void:
-	if in_action in ["wall", "ladder", "chute"]:
+	if in_action == "seat":
+		hips.position.y = SEAT_HIP
+		for f in [foot_l, foot_r]:
+			(f as Node3D).transform.basis = Basis(Vector3.RIGHT, 0.35)
+		return
+	if in_action in ["wall", "ladder", "chute", "rope"]:
 		hips.position.y = HIP_Y
 		for f in [foot_l, foot_r]:
 			(f as Node3D).transform.basis = Basis(Vector3.RIGHT, -0.3) if in_action == "chute" \

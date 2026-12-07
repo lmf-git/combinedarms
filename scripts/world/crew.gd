@@ -237,6 +237,9 @@ func spawn_walker(at: Vector3, thrown := Vector3.ZERO) -> void:
 		# "on the ground" at sea was on the seabed
 		var y: float = maxf(Sim.height_at(at.x, at.z),
 			Sim.sea_surface(at.x, at.z) - Walker.SWIM_FEET)
+		# and on whatever floor is under the spot: a checkpoint on a ship's
+		# deck or up a building is not on the seabed or the street under it
+		y = maxf(y, Obstacles.floor_under(at.x, at.z, at.y + 0.3))
 		world.walker.global_position = Vector3(at.x, y, at.z)
 	else:
 		world.walker.global_position = at

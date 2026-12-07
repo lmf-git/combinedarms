@@ -443,6 +443,7 @@ func tick_end(delta: float) -> void:
 	dev_options.tick_shot_podmark(delta)
 	dev_options.tick_shot_podsky(delta)
 	dev_options.tick_hold_gun()
+	dev_options.tick_sprint_shot()
 	dev_options.tick_look_from()
 	dev_options.tick_sat_view()
 	dev_options.tick_side_view()

@@ -390,6 +390,15 @@ func _ready() -> void:
 	_build_boxes(xf, vel)
 	_unstick_all()
 
+## Carried by a ship under way, lying on her deck: every limb with her, and
+## the floor under him.
+func frame_shift(xf: Transform3D) -> void:
+	for b in bodies.values():
+		if is_instance_valid(b):
+			(b as Node3D).global_transform = xf * (b as Node3D).global_transform
+	if is_instance_valid(_patch):
+		_patch.global_transform = xf * _patch.global_transform
+
 ## Laid out as boxes in his colours, standing as he stood: crew thrown from a
 ## wreck, who have no figure to take the pose of.
 func _build_boxes(xf: Transform3D, vel: Vector3) -> void:
