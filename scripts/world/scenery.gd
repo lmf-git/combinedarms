@@ -556,10 +556,12 @@ func _furn_key(x: float, z: float) -> int:
 ## over the way it was pushed, a bench or a kiosk is driven into the ground.
 ## Returns how many went.
 func knock(at_in: Vector3, r: float, push: Vector3) -> int:
-	if _furniture.is_empty():
-		return 0
 	# Where the furniture stands is recorded where it was built: see `_laid`.
 	var at: Vector3 = Sim.world_to_boot(at_in)
+	# the perimeter fence too: through it goes a panel at a time
+	var fence_n: int = _knock_fence(at, r, push)
+	if _furniture.is_empty():
+		return fence_n
 	_furn_index()
 	var n := 0
 	for dz in [-1, 0, 1]:
@@ -587,7 +589,7 @@ func knock(at_in: Vector3, r: float, push: Vector3) -> int:
 					xf.origin + Vector3(0, 0.12, 0))
 				(_furniture[bi2][0] as MultiMesh).set_instance_transform(ii2, fallen)
 				n += 1
-	return n
+	return n + fence_n
 
 ## Where each piece of street furniture is, by cell, built the first time it
 ## is asked for.
@@ -639,6 +641,7 @@ func mend() -> int:
 				mm.set_instance_transform(ii, xf)
 			n += 1
 	_furn_down.clear()
+	n += _mend_fence()
 	for mmi3 in _buried:
 		if not is_instance_valid(mmi3) or not _nature_xf.has(mmi3):
 			continue
@@ -2479,12 +2482,18 @@ func _comms_masts() -> void:
 		add_child(beacon)
 	_scatter(mast, xf, "CommsMasts")
 
+## The airfield's perimeter fence, a panel at a time, so one can be driven
+## over: [a, b (where it was built, post to post), obstacle entry, down].
+var _fence: Array = []
+var _fence_mmi: MultiMeshInstance3D = null
+
 func _fences() -> void:
 	var post := MeshKit.begin()
 	MeshKit.box(post, Vector3(0.14, 2.4, 0.14), Vector3(0, 1.2, 0))
 	var post_mesh := MeshKit.finish(post, MeshKit.mat(Color(0.40, 0.40, 0.38), 0.9, 0.2))
-	var mesh_st := MeshKit.begin()
 	var xf := []
+	var panels := []
+	_fence.clear()
 	var ring := [Vector2(-300, -1780), Vector2(300, -1780), Vector2(300, 1780), Vector2(-300, 1780)]
 	for i in ring.size():
 		var a: Vector2 = ring[i]
@@ -2497,18 +2506,74 @@ func _fences() -> void:
 				Vector3(q.x, y, q.y)))
 			var q2: Vector2 = a.lerp(b, float(k + 1) / float(n))
 			var y2 := Sim.height_at(q2.x, q2.y)
-			SceneryMeshes.fence_panel(mesh_st, Vector3(q.x, y, q.y), Vector3(q2.x, y2, q2.y))
+			var pa := Vector3(q.x, y, q.y)
+			var pb := Vector3(q2.x, y2, q2.y)
+			panels.append(_panel_xf(pa, pb))
+			# The wire between the posts, solid to anything driven or walked
+			# into it: the posts alone are nine metres apart, and a car went
+			# between them through the fence as if it were not there. Open to
+			# a round and to the eye, as chain link is (`Obstacles.set_open`).
+			var lo: float = minf(y, y2)
+			var pid: int = Obstacles.add_box(Vector3((q.x + q2.x) * 0.5, lo, (q.y + q2.y) * 0.5),
+				0.06, 2.4 + absf(y2 - y), q.distance_to(q2) * 0.5, atan2(b.x - a.x, b.y - a.y))
+			Obstacles.set_open(pid)
+			_fence.append([pa, pb, pid, false])
 	_scatter(post_mesh, xf, "FencePosts")
 	# and into the obstacle field on its own terms. The general rule throws out
 	# anything under two and a half metres, and a fence post is 2.4 -- so the
 	# perimeter was drawn but nothing could touch it, and aircraft flew through
 	# the wire as though it were not there.
 	Obstacles.add_batch(post_mesh, xf, 1.6)
-	# one face a panel, so seen from both: from inside the wire it was not there
-	var wire: StandardMaterial3D = MeshKit.mat(Color(0.36, 0.37, 0.36), 0.95, 0.1)
-	wire.cull_mode = BaseMaterial3D.CULL_DISABLED
-	add_child(MeshKit.mi(MeshKit.finish(mesh_st, wire), "FenceMesh"))
+	_fence_mmi = MeshKit.multimesh(SceneryMeshes.fence_panel_mesh(), panels, "FencePanels")
+	_fence_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_fence_mmi)
 	_stats["fence_posts"] = xf.size()
+
+## A panel from post `a` to post `b`: the unit panel (`fence_panel_mesh`, x
+## across it, y up, z from 0 to 1 along it) sheared to follow the ground.
+static func _panel_xf(a: Vector3, b: Vector3) -> Transform3D:
+	var along: Vector3 = b - a
+	var flat := Vector3(along.x, 0.0, along.z).normalized()
+	return Transform3D(Basis(Vector3.UP.cross(flat), Vector3.UP, along), a)
+
+## Panels of the perimeter fence driven into within `r` of `at` (where it was
+## built): flat on the ground, the way it was pushed, out of the field.
+func _knock_fence(at: Vector3, r: float, push: Vector3) -> int:
+	if _fence.is_empty() or absf(absf(at.x) - 300.0) > r + 3.0 and absf(absf(at.z) - 1780.0) > r + 3.0:
+		return 0
+	var n := 0
+	for i in _fence.size():
+		var f: Array = _fence[i]
+		if bool(f[3]):
+			continue
+		var pa: Vector3 = f[0]
+		var pb: Vector3 = f[1]
+		var c: Vector3 = Geometry3D.get_closest_point_to_segment(at, pa, pb)
+		if Vector2(c.x - at.x, c.z - at.z).length() > r + 0.3 or absf(c.y - at.y) > 4.0:
+			continue
+		f[3] = true
+		Obstacles.break_box(int(f[2]))
+		var d: Vector3 = (pb - pa).normalized()
+		var over: Vector3 = d.cross(Vector3.UP)
+		var ang: float = deg_to_rad(84.0) * (1.0 if over.dot(push) >= 0.0 else -1.0)
+		var base: Transform3D = _panel_xf(pa, pb)
+		# turned about its foot, and laid on the ground: a little up off it
+		var fallen := Transform3D(Basis(d, ang) * base.basis, pa + Vector3(0, 0.08, 0))
+		_redraw(_fence_mmi, i, fallen)
+		Sfx.play_at(get_tree().current_scene, "clink", Sim.boot_to_world(c), 4.0, 0.6, 120.0)
+		n += 1
+	return n
+
+func _mend_fence() -> int:
+	var n := 0
+	for i in _fence.size():
+		var f: Array = _fence[i]
+		if bool(f[3]):
+			f[3] = false
+			if is_instance_valid(_fence_mmi):
+				_redraw(_fence_mmi, i, _panel_xf(f[0], f[1]))
+			n += 1
+	return n
 
 func _windfarm() -> void:
 	var ridge := Vector2(-6200, -2200)

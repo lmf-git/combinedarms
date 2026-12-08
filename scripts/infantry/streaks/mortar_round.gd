@@ -124,7 +124,8 @@ func _physics_process(delta: float) -> void:
 			KillFeed.cause = was_k
 			Effects.dust(get_parent(), to, 3.0)
 		elif is_instance_valid(arena):
-			arena.streaks.bomb(to, 0.8, false, "mortar")
+			# the streak's barrage: "mortar" alone is the man-carried 60 mm
+			arena.streaks.bomb(to, 0.8, false, "barrage")
 			Effects.dust(get_parent(), to, 4.0)
 		queue_free()
 		return

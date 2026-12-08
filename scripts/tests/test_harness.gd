@@ -274,6 +274,7 @@ func tick_main(delta: float) -> bool:
 	if flight_tests.tick_land(delta):
 		return true
 	flight_tests.tick_spawn(delta)
+	flight_tests.tick_scatter()
 	if naval_tests.tick_fleetfire(delta):
 		return true
 	if weapon_tests.tick_tacnuke(delta):
@@ -399,6 +400,12 @@ func tick_after_street(delta: float) -> void:
 	streak_tests.tick_drop()
 	infantry_tests.tick_zero()
 	infantry_tests.tick_holdfire()
+	infantry_tests.tick_holdnade()
+	infantry_tests.tick_holdcar()
+	infantry_tests.tick_holdscan()
+	infantry_tests.tick_seatwalk()
+	infantry_tests.tick_fence_shot()
+	infantry_tests.tick_feed_test()
 	streak_tests.tick_sentry()
 	infantry_tests.tick_steady()
 	infantry_tests.tick_ball()

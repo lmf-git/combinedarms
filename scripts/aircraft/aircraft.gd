@@ -606,11 +606,11 @@ func _animate(delta: float) -> void:
 	# and the right-hand seat: whoever flies it with you stays at the controls
 	# while you are up out of yours -- walking the flight deck, or back in the
 	# hold with the autopilot holding it
-	var aboard: bool = manned or get("unattended") == true
-	if not aboard and crew.size() > 1:
-		var sc: Node = get_tree().current_scene if is_inside_tree() else null
-		var w: Variant = sc.get("walker") if sc != null else null
-		aboard = w != null and is_instance_valid(w) and (w as Node).get("frame_owner") == self
+	#
+	# Not while he is up and walking about in it, though: the man left in the
+	# other seat read as a copy of himself still at the controls. The
+	# autopilot flies it; the seats are empty until he sits back down.
+	var aboard: bool = manned
 	if manned != _crew_shown or aboard != _second_shown:
 		_crew_shown = manned
 		_second_shown = aboard

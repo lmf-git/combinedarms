@@ -499,6 +499,7 @@ func spawn_streak_heli(team: int, back: Vector3) -> AIHeli:
 	h.setup("ah64" if nato_h else "mi28")
 	h.team = team
 	h.name = "Gunship"
+	h.set_meta("streak", "heli")
 	h.arena = fight
 	h.patrol_t = HELI_TIME
 	var c3 := Vector3(fight.centre.x, fight._ground(fight.centre.x, fight.centre.y), fight.centre.y)

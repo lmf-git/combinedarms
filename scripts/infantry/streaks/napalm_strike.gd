@@ -10,6 +10,9 @@ var to := Vector3.ZERO
 var picture := false
 ## Who called it, for the kill feed and the credit.
 var owner_node: Node = null
+## What the kill feed puts a death in it down to ("wp" for the strike), or ""
+## for whatever the man who lit it is holding.
+var why := ""
 ## Seconds from the call to the canisters coming down.
 var delay := 5.0
 
@@ -165,6 +168,13 @@ func _burn(dt: float) -> void:
 	if picture:
 		return
 	var by: Node = owner_node if is_instance_valid(owner_node) else null
+	var was: String = KillFeed.cause
+	if why != "":
+		KillFeed.cause = why
+	_burn_all(dt, by)
+	KillFeed.cause = was
+
+func _burn_all(dt: float, by: Node) -> void:
 	var hurt: Dictionary = {}
 	for grp in ["infantry", "hittable"]:
 		for n in get_tree().get_nodes_in_group(grp):

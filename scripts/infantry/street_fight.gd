@@ -63,6 +63,8 @@ func cqb_gunship(centre: Vector3, kind := "ac130") -> bool:
 		(j as PlayerJet).setup("ac130")
 		j.name = "Spooky"
 	j.team = 0
+	# what fires from it is put down to the streak in the kill feed
+	j.set_meta("streak", "chopper" if kind == "chopper" else "gunship")
 	world.add_child(j)
 	# On every other screen it is this player's aircraft from now on, drawn as
 	# what it is, and what it fires goes with it.

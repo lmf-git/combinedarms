@@ -135,6 +135,7 @@ func _physics_process(delta: float) -> void:
 			ns.to = hit
 			ns.delay = 0.0
 			ns.picture = picture
+			ns.why = "wp"
 			ns.owner_node = arena.player if is_instance_valid(arena) else null
 			world0.add_child(ns)
 		queue_free()

@@ -1326,41 +1326,7 @@ const FRAME_R := 0.22
 ## high to take, or inside something standing there. Each floor (`walk`) is
 ## a box in x and z with its height running from y0 at z0 to y1 at z1.
 func _frame_floor(p: Vector3, y: float) -> float:
-	var best := -INF
-	for zd in frame.get_meta("walk"):
-		var z: Dictionary = zd
-		if p.x < float(z["x0"]) or p.x > float(z["x1"]) or p.z < float(z["z0"]) or p.z > float(z["z1"]):
-			continue
-		var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
-		var f: float = lerpf(float(z["y0"]), float(z["y1"]), (p.z - float(z["z0"])) / span)
-		if f > y + FRAME_STEP:
-			# the side of a stair, at his height: a wall, not a way under it
-			if f < y + 1.9:
-				return -INF
-			continue
-		best = maxf(best, f)
-	if best == -INF:
-		return -INF
-	# no way in under a ceiling lower than he can bend to -- except through
-	# a doorway cut in the side, which is as high as a door
-	var in_door := false
-	if frame.has_meta("exit"):
-		var ex: Dictionary = frame.get_meta("exit")
-		var half: Vector3 = frame.get_meta("half", Vector3.ONE)
-		in_door = p.z > float(ex["z0"]) and p.z < float(ex["z1"]) and p.x < -half.x + 0.7
-	if not in_door and FlightDeck.roof_at(frame, p) - best < 1.40:
-		return -INF
-	# and the doorway is a wall with the door shut in it
-	if in_door and p.x < -frame.get_meta("half", Vector3.ONE).x - 0.02 and is_instance_valid(frame_owner) \
-			and not bool(frame_owner.get("cabin_door_open")):
-		return -INF
-	for sd in frame.get_meta("solid", []):
-		var c: Vector3 = sd[0]
-		var sz: Vector3 = sd[1]
-		if absf(p.x - c.x) < sz.x * 0.5 + FRAME_R and absf(p.z - c.z) < sz.z * 0.5 + FRAME_R \
-				and c.y + sz.y * 0.5 > best + 0.35 and c.y - sz.y * 0.5 < best + 1.7:
-			return -INF
-	return best
+	return HoldSpace.floor_at(frame, frame_owner, p, y, FRAME_R, FRAME_STEP)
 
 ## The step just taken, from `was`, held to the floors: slid along whatever
 ## stopped it, or not taken. Returns the floor under him.
@@ -1391,9 +1357,11 @@ func _step_in_frame(delta: float) -> void:
 	if Sim.tapped(&"bay"):
 		binos = not binos
 	crouching = Sim.held(&"crouch")
-	_sprint = false
 	var wish := _wish()
-	var speed: float = CROUCH if crouching else (RUN * 0.6 if Sim.held(&"throttle_up") else WALK * 0.8)
+	# He runs in a hold as anywhere else: it was held to a brisk walk, and a
+	# C-17's is forty metres long.
+	_sprint = Sim.held(&"throttle_up") and not crouching and on_floor
+	var speed: float = CROUCH if crouching else (RUN if _sprint else WALK)
 	var flat := Vector3(vel.x, 0, vel.z).lerp(wish * speed, clampf(delta * 14.0, 0.0, 1.0))
 	vel.x = flat.x
 	vel.z = flat.z
@@ -1454,6 +1422,15 @@ func _step_in_frame(delta: float) -> void:
 			seat_requested.emit(frame_owner)
 		else:
 			frame_owner.toggle_cabin_door()
+		return
+	# Into something carried in the hold -- a vehicle driven up the ramp, or
+	# got out of in here. The scan for what is in reach was never made in a
+	# hold, so once out of it there was no way back in.
+	_scan()
+	if is_instance_valid(target_jet) and (target_jet == frame_owner or target_jet.get("hold") != frame):
+		target_jet = null
+	if target_jet and Sim.tapped(&"interact"):
+		board_requested.emit(target_jet)
 		return
 	# aft end: step off the open ramp
 	var ramp_open: bool = is_instance_valid(frame_owner) and frame_owner.get("ramp_open")
@@ -2042,6 +2019,10 @@ func _scan() -> void:
 		# into up the ramp, not boarded with a key
 		if n.is_in_group("remote"):
 			continue
+		# the aircraft he is standing in is nearer than anything in it: its
+		# seat is got into at the helm, not by being inside it
+		if frame != null and n == frame_owner:
+			continue
 		var d: float = n.hull_distance(global_position) if n.has_method("hull_distance") \
 			else global_position.distance_to(n.global_position) - 6.0
 		if d < best:
@@ -2072,6 +2053,16 @@ func prompt() -> String:
 		return "U   take the controls"
 	if frame != null and _near_door() and is_instance_valid(frame_owner):
 		return "U   %s the door" % ("shut" if bool(frame_owner.get("cabin_door_open")) else "open")
+	if frame != null and is_instance_valid(target_jet):
+		return "U   climb into %s" % (target_jet.display_name() if target_jet.has_method("display_name")
+			else "it")
+	# up on a flight deck, the way down to the hold: only by the stairs,
+	# through a doorway in the bulkhead to one side, which is easy to miss
+	if frame != null and frame.has_meta("treads") and not frame.has_meta("exit") \
+			and position.y > 1.5:
+		var tr0: Array = (frame.get_meta("treads") as Array)[0]
+		var lr: String = "left" if (tr0[0] as Vector3).x < 0.0 else "right"
+		return "the stairs down to the hold: aft, through the door on the %s" % lr
 	if frame != null and frame.has_meta("exit"):
 		var stairs_up: bool = is_instance_valid(frame_owner) and frame_owner.has_method("stairs_info") \
 			and not frame_owner.stairs_info().is_empty() and bool(frame_owner.get("cabin_door_open"))

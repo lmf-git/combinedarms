@@ -314,6 +314,10 @@ func _ready() -> void:
 	var undergrowth := Undergrowth.new()
 	undergrowth.name = "Undergrowth"
 	add_child(undergrowth)
+	# and the trees and rocks near him solid: see `NearScatter`
+	var near_scatter := NearScatter.new()
+	near_scatter.name = "NearScatter"
+	add_child(near_scatter)
 	# routes across the whole map, for everything the AI moves: see `Nav`
 	var nav := Nav.new()
 	nav.name = "Nav"

@@ -401,6 +401,65 @@ static func catenary(st: SurfaceTool, a: Vector3, b: Vector3) -> void:
 			prev_a = l
 			prev_b = r
 
+## One panel of chain link, post to post: x across it, y up, z from 0 to 1
+## along it (stretched to the gap by its instance). The wire is a texture,
+## seen through, both faces; a rail along the top and a tension wire along
+## the bottom are solid.
+static func fence_panel_mesh() -> ArrayMesh:
+	var out := ArrayMesh.new()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var lo := 0.08
+	var hi := 2.3
+	var quad := [[0.0, lo], [1.0, lo], [1.0, hi], [0.0, lo], [1.0, hi], [0.0, hi]]
+	for v in quad:
+		st.set_normal(Vector3.RIGHT)
+		st.set_uv(Vector2(float(v[0]), float(v[1])))
+		st.add_vertex(Vector3(0.0, float(v[1]), float(v[0])))
+	st.commit(out)
+	out.surface_set_material(0, chain_link_mat())
+	var rail := MeshKit.begin()
+	MeshKit.box(rail, Vector3(0.05, 0.05, 1.0), Vector3(0, hi, 0.5))
+	MeshKit.box(rail, Vector3(0.02, 0.02, 1.0), Vector3(0, lo, 0.5))
+	rail.commit(out)
+	out.surface_set_material(1, MeshKit.mat(Color(0.42, 0.43, 0.42), 0.6, 0.5))
+	return out
+
+static var _chain: StandardMaterial3D = null
+
+## Galvanised chain link: a diamond mesh of wire with nothing between, read
+## through, the diamonds laid on the world so a panel stretched to its gap is
+## not stretched with it. Far off the mipmaps thin it to a grey haze, as a
+## fence across an airfield is.
+static func chain_link_mat() -> StandardMaterial3D:
+	if _chain != null:
+		return _chain
+	const N := 32
+	var img := Image.create(N, N, true, Image.FORMAT_RGBA8)
+	for y in N:
+		for x in N:
+			var d1: int = posmod(x + y, N)
+			var d2: int = posmod(x - y, N)
+			var on: float = 0.0
+			for d in [d1, d2]:
+				var e: float = minf(float(d), float(N - d))
+				on = maxf(on, clampf(1.6 - e, 0.0, 1.0))
+			img.set_pixel(x, y, Color(0.62, 0.64, 0.63, on))
+	img.generate_mipmaps()
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.metallic = 0.6
+	m.roughness = 0.45
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	# a diamond about six centimetres across
+	m.uv1_scale = Vector3(16.0, 16.0, 16.0)
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_chain = m
+	return m
+
 static func fence_panel(st: SurfaceTool, a: Vector3, b: Vector3) -> void:
 	var lo := 0.25
 	var hi := 2.25

@@ -347,7 +347,13 @@ func _place(key: String, job: Array) -> void:
 		add_child(mmi)
 		nodes.append(mmi)
 		n += count
-	_tiles[key] = {"nodes": nodes, "n": n, "pts": job[4]}
+	# and what is in it, by kind, for the colliders near the man (`NearScatter`)
+	var kinds: Array = []
+	for k3 in KINDS.size():
+		if (bufs[k3] as PackedFloat32Array).size() > 0:
+			kinds.append([KINDS[k3], bufs[k3]])
+	_tiles[key] = {"nodes": nodes, "n": n, "pts": job[4], "kinds": kinds,
+		"lo": (job[1] as Dictionary)["lo"], "hi": (job[1] as Dictionary)["hi"]}
 	standing += n
 	lay_ms.append(float((job[1] as Dictionary)["ms"]))
 	if lay_ms.size() > 400:
@@ -461,7 +467,10 @@ func _off_limits(x: float, z: float, y: float, ki: int, sc: float, sy: float,
 		if Sim.roads.bridge_headroom(x, z, float(Scenery.SCAT_CROWN.get(kind, 2.0)) * sc, y) \
 				< float(Scenery.SCAT_TALL.get(kind, 3.0)) * sy + 1.0:
 			return true
-	if Obstacles.blocks(Vector3(x, y + 0.5, z), 0.4 + sc * 0.6) >= 0:
+	var bid: int = Obstacles.blocks(Vector3(x, y + 0.5, z), 0.4 + sc * 0.6)
+	# (not the trunk of a tree standing near the man: that is this tree, or
+	# the one beside it, laid out again)
+	if bid >= 0 and not NearScatter.owns(bid):
 		return true
 	return false
 

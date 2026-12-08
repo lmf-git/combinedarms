@@ -29,6 +29,14 @@ func parse_arg(a: String) -> bool:
 		_nade_test = true
 	elif a == "--holdfire":
 		_holdfire = true
+	elif a == "--holdnade":
+		_holdnade = true
+	elif a == "--holdcar":
+		_holdcar = true
+	elif a == "--holdscan":
+		_holdscan = true
+	elif a == "--seatwalk":
+		_seatwalk = true
 	elif a == "--zerotest":
 		_zero_test = true
 	elif a == "--ladderfall":
@@ -150,6 +158,20 @@ func parse_arg(a: String) -> bool:
 		_prop_all = true
 		_fl_shot = a.substr(11)
 		world.street_fight.skip_deploy = true
+	elif a.begins_with("--wreckshot="):
+		# the same pictures of the street's cars, each wrecked a different way
+		_car_test = true
+		_wreck_shot = true
+		_fl_shot = a.substr(12)
+		world.street_fight.skip_deploy = true
+	elif a == "--feedtest":
+		_feed_test = true
+	elif a.begins_with("--feedshot="):
+		_feed_test = true
+		_feed_shot = a.substr(11)
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--fenceshot="):
+		_fence_shot = a.substr(12)
 	elif a.begins_with("--carshot="):
 		_car_test = true
 		_fl_shot = a.substr(10)
@@ -1139,6 +1161,282 @@ func _run_steady_test() -> void:
 #endregion
 
 
+#region --seatwalk
+## Up out of the seat of a transport in flight, as a player does it: he can
+## walk off the flight deck and down into the hold, get into the vehicle
+## carried there, and what he fires in there stops at what is there.
+## --preset=free:c17 --seatwalk
+var _seatwalk := false
+
+func tick_seatwalk() -> void:
+	if _seatwalk and world.running and is_instance_valid(world.player) and not world.boarding:
+		_seatwalk = false
+		_run_seatwalk()
+
+func _run_seatwalk() -> void:
+	for i in 120:
+		await world.get_tree().physics_frame
+	var p: Aircraft = world.player
+	var hold: Node3D = p.hold_node()
+	var bad: Array = []
+	var t: Tank = world._spawn_tank(hold.global_transform * Vector3(0, 0, 4.0), 0.0, 0, "humvee")
+	for i in 5:
+		await world.get_tree().physics_frame
+	t._enter_hold(hold, p, Vector3(0, 0, 4.0), Vector3.ZERO)
+	world.crew.try_dismount()
+	for i in 20:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	if not is_instance_valid(w) or w.frame == null:
+		print("[seat] RESULT: FAILED -- not up and in the aircraft")
+		world.get_tree().quit()
+		return
+	print("[seat] up at %s in %s; floor there %.2f" % [str(w.position.snapped(Vector3.ONE * 0.01)),
+		w.frame.name, w._frame_floor(w.position, w.position.y)])
+	await _seat_rounds(p, hold, w, "flight deck")
+	print("[seat] up on the deck the hint reads: %s" % w.prompt())
+	var shown: Array = []
+	for c in p.crew:
+		shown.append((c["node"] as Node3D).visible)
+	print("[seat] crew figures shown: %s" % str(shown))
+	# walk aft, down the stairs, to the vehicle
+	var start: Vector3 = w.position
+	# by the stairs, as the walk zones have them: their foot and top
+	var stairs: Dictionary = {}
+	for zd in hold.get_meta("walk"):
+		if float(zd["y0"]) != float(zd["y1"]):
+			stairs = zd
+	var sx: float = (float(stairs["x0"]) + float(stairs["x1"])) * 0.5 if not stairs.is_empty() else 0.0
+	var pts: Array = [Vector3(sx, 0, float(stairs.get("z0", -13.7)) + 0.3),
+		Vector3(sx, 0, float(stairs.get("z1", -9.4)) + 0.3), Vector3(0.0, 0.0, 2.0)]
+	for target in pts:
+		for i in 900:
+			var d := Vector2(target.x - w.position.x, target.z - w.position.z)
+			if d.length() < 0.4:
+				break
+			w.yaw = atan2(-d.x, -d.y)
+			Input.action_press(&"pitch_down")
+			await world.get_tree().physics_frame
+		Input.action_release(&"pitch_down")
+		print("[seat]   at %s heading for %s" % [str(w.position.snapped(Vector3.ONE * 0.01)), str(target)])
+	print("[seat] walked from %s to %s" % [str(start.snapped(Vector3.ONE * 0.01)),
+		str(w.position.snapped(Vector3.ONE * 0.01))])
+	if w.position.distance_to(start) < 2.0:
+		bad.append("could not walk from the seat")
+	for i in 10:
+		await world.get_tree().physics_frame
+	print("[seat] offered: %s; car boardable %s, hull distance %.2f, car hold %s, target %s" % [w.prompt(),
+		t.is_in_group("boardable"), t.hull_distance(w.global_position) if t.has_method("hull_distance") else -1.0,
+		str(t.hold), str(w.target_jet)])
+	if w.target_jet != t:
+		bad.append("not offered the vehicle in the hold")
+	await _seat_rounds(p, hold, w, "hold floor")
+	world.crew.board(t)
+	for i in 20:
+		await world.get_tree().physics_frame
+	if world.tank != t:
+		bad.append("could not get into the vehicle")
+	print("[seat] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+
+## Four rounds from where he stands in `hold`, and where each was last seen.
+func _seat_rounds(p: Aircraft, hold: Node3D, w: Walker, where: String) -> void:
+	var g: Dictionary = Firearm.spec("carbine")
+	for k in 4:
+		var d3 := Vector3(sin(TAU * k / 4.0 + 0.3), -0.03, cos(TAU * k / 4.0 + 0.3)).normalized()
+		var muzzle: Vector3 = hold.global_transform * (w.position + Vector3(0, 1.45, 0) + d3 * 0.5)
+		var before: Array = _tracers()
+		Firearm.fire(world, w, w.side, g, muzzle, hold.global_transform.basis * d3, 0.0, 1.0, false,
+			p.linear_velocity)
+		var mine: Tracer = null
+		for trc in _tracers():
+			if not before.has(trc):
+				mine = trc
+		var end_l := Vector3.INF
+		for i in 30:
+			if not is_instance_valid(mine):
+				break
+			var at_l: Vector3 = hold.global_transform.affine_inverse() * mine.global_position
+			await world.get_tree().physics_frame
+			if not is_instance_valid(mine):
+				end_l = at_l
+				break
+			if mine.ended_at != Vector3.ZERO and mine.ended_at != Vector3.INF:
+				end_l = hold.global_transform.affine_inverse() * mine.ended_at
+		var from_l: Vector3 = w.position + Vector3(0, 1.45, 0)
+		print("[seat] " + where + " round %d dir %s: from %s, last seen alive at %s (%.1f m)" % [k,
+			str(d3.snapped(Vector3.ONE * 0.01)), str(from_l.snapped(Vector3.ONE * 0.01)),
+			str(end_l.snapped(Vector3.ONE * 0.01)), end_l.distance_to(from_l) if end_l != Vector3.INF else -1.0])
+
+
+#region --holdscan
+## Where rounds fired at chest height across a hold stop, from points over
+## its floor, against what is there. --preset=free:c17 --holdscan
+var _holdscan := false
+
+func tick_holdscan() -> void:
+	if _holdscan and world.running and is_instance_valid(world.player):
+		_holdscan = false
+		_run_holdscan()
+
+func _run_holdscan() -> void:
+	for i in 30:
+		await world.get_tree().physics_frame
+	var p: Aircraft = world.player
+	var hold: Node3D = p.hold_node()
+	var half: Vector3 = hold.get_meta("half")
+	print("[scan] half %s, walk %s" % [str(half), str(hold.get_meta("walk"))])
+	print("[scan] solids %s" % str(hold.get_meta("solid", [])))
+	for pz in [-half.z * 0.7, 0.0, half.z * 0.7]:
+		for px in [-half.x * 0.5, 0.0, half.x * 0.5]:
+			var a := Vector3(px, 1.4, pz)
+			var line := "[scan] from %s (%s, roof %.2f):" % [str(a), ["CLOSED", "OPEN", "OUT"][HoldSpace.at(hold, p, a)],
+				FlightDeck.roof_at(hold, a)]
+			for k in 8:
+				var d := Vector3(sin(TAU * k / 8.0), 0.0, cos(TAU * k / 8.0))
+				var r: Dictionary = HoldSpace.segment(hold, p, a, a + d * 60.0)
+				line += " %.1f%s" % [float(r["t"]) * 60.0, "o" if bool(r["out"]) else ""]
+			print(line)
+	# and real rounds, from a man standing in it
+	world.crew.spawn_walker(hold.global_position)
+	var w: Walker = world.walker
+	w.enter_frame(hold, p)
+	w.activate()
+	w.position = Vector3(0.0, 0.0, 2.0)
+	for i in 20:
+		await world.get_tree().physics_frame
+	var g: Dictionary = Firearm.spec("carbine")
+	for k in 8:
+		var d := Vector3(sin(TAU * k / 8.0), -0.02, cos(TAU * k / 8.0)).normalized()
+		var muzzle: Vector3 = hold.global_transform * Vector3(0.0, 1.45, 2.0) + hold.global_transform.basis * d * 0.6
+		var before: Array = _tracers()
+		Firearm.fire(world, w, w.side, g, muzzle, hold.global_transform.basis * d, 0.0, 1.0, false,
+			p.linear_velocity)
+		var mine: Tracer = null
+		for t in _tracers():
+			if not before.has(t):
+				mine = t
+		var last := Vector3.ZERO
+		for i in 30:
+			await world.get_tree().physics_frame
+			if is_instance_valid(mine):
+				last = mine.global_position
+		var lp: Vector3 = hold.global_transform.affine_inverse() * last
+		print("[scan] round %d local dir %s: last seen %s local %s" % [k, str(d.snapped(Vector3.ONE * 0.01)),
+			"alive" if is_instance_valid(mine) else "ended", str(lp.snapped(Vector3.ONE * 0.01))])
+	world.get_tree().quit()
+#endregion
+
+
+#region --holdcar
+## A vehicle in a transport's hold, got out of there: the man beside it in
+## the hold has to be able to get back in. The scan for what is in reach was
+## never made in a hold.
+## --preset=free:c130 --holdcar
+var _holdcar := false
+
+func tick_holdcar() -> void:
+	if _holdcar and world.running and is_instance_valid(world.player):
+		_holdcar = false
+		_run_holdcar()
+
+func _run_holdcar() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var p: Aircraft = world.player
+	var hold: Node3D = p.hold_node()
+	var t: Tank = world._spawn_tank(hold.global_transform * Vector3(0, 0, 2.0), 0.0, 0, "humvee")
+	for i in 10:
+		await world.get_tree().physics_frame
+	t._enter_hold(hold, p, Vector3(0, 0, 2.0), Vector3.ZERO)
+	world.crew.board(t)
+	for i in 30:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	if world.tank != t:
+		bad.append("did not get into it in the hold")
+	world.crew.leave_tank()
+	for i in 30:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	if not is_instance_valid(w) or w.frame != hold:
+		bad.append("not left standing in the hold")
+	elif w.target_jet != t:
+		bad.append("not offered the vehicle (offered %s)" % str(w.target_jet))
+	else:
+		print("[holdcar] offered: %s" % w.prompt())
+		world.crew.board(t)
+		for i in 30:
+			await world.get_tree().physics_frame
+		if world.tank != t or world.on_foot:
+			bad.append("did not get back in")
+	print("[holdcar] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+
+#region --holdnade
+## A grenade thrown aft from the flight deck of a transport in flight, down
+## the stairs into the hold: it has to get there, and lie on the hold floor.
+## It used to stick in the doorway at the top of the stairs.
+## --preset=free:c130 --holdnade
+var _holdnade := false
+
+func tick_holdnade() -> void:
+	if _holdnade and world.running and is_instance_valid(world.player):
+		_holdnade = false
+		_run_holdnade()
+
+func _run_holdnade() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var p: Aircraft = world.player
+	p.global_transform = Transform3D(Basis.IDENTITY,
+		Vector3(0.0, Sim.height_at(0.0, -6000.0) + 1500.0, -6000.0))
+	p.linear_velocity = Vector3(0, 0, -105.0)
+	p.gear_down = false
+	p.throttle = 0.7
+	p.power = 0.7
+	p.active = true
+	p.set_autopilot("hold")
+	for i in 60:
+		await world.get_tree().physics_frame
+	var hold: Node3D = p.hold_node()
+	if not hold.has_meta("helm"):
+		print("[holdnade] RESULT: FAILED -- no flight deck in this hold")
+		world.get_tree().quit()
+		return
+	var helm: Vector3 = hold.get_meta("helm")
+	var half: Vector3 = hold.get_meta("half")
+	var bad: Array = []
+	for k in 3:
+		var f := Firearm.Frag.new()
+		f.fuse = 8.0
+		f.harmless = true
+		f.hold = hold
+		f.hold_owner = p
+		f.vel = [Vector3(0.0, 2.0, 9.0), Vector3(0.3, 1.0, 7.0), Vector3(-0.4, 3.0, 11.0)][k]
+		hold.add_child(f)
+		f.position = helm + Vector3(0.0, 1.4, 1.0)
+		var start: Vector3 = f.position
+		for i in 420:
+			await world.get_tree().physics_frame
+		if not is_instance_valid(f) or f.hold == null:
+			bad.append("throw %d left the hold" % k)
+			continue
+		var lp: Vector3 = f.position
+		print("[holdnade] throw %d: from z %.1f y %.1f to z %.1f y %.2f (hold z %.1f..%.1f), still: %s" % [
+			k, start.z, start.y, lp.z, lp.y, -half.z, half.z, f.vel.length() < 0.5])
+		if lp.z < -half.z + 1.0 or absf(lp.y) > 0.3:
+			bad.append("throw %d stopped at z %.1f y %.2f, not on the hold floor" % [k, lp.z, lp.y])
+		f.queue_free()
+	print("[holdnade] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+
 #region --holdfire
 ## Shooting in and out of an aircraft's hold, in flight. From inside: at the
 ## side wall and the shut ramp the round hits the aircraft; out over the open
@@ -1163,12 +1461,13 @@ func _tracers() -> Array:
 ## One round from `from` along `dir` (world space), with the aircraft's speed;
 ## what it hit after a second: [aircraft health lost, man health lost, metres
 ## the round got from where it started before it ended].
-func _hf_round(p: Aircraft, w: Walker, from: Vector3, dir: Vector3, carried: bool) -> Array:
+func _hf_round(p: Aircraft, w: Walker, from: Vector3, dir: Vector3, carried: bool,
+		gun := "carbine") -> Array:
 	# fired by him from inside, so it does not start in his own head; from
 	# outside, by nobody in particular on the other side
 	var hp_a: float = p.health
 	var hp_m: float = w.health
-	var g: Dictionary = Firearm.spec("carbine")
+	var g: Dictionary = Firearm.spec(gun)
 	var before: Array = _tracers()
 	# from inside the hold itself, not merely from the open air behind it
 	var lf: Vector3 = p.hold_node().global_transform.affine_inverse() * from
@@ -1224,20 +1523,21 @@ func _run_holdfire() -> void:
 	p.ramp_open = false
 	hb = hold.global_transform.basis.orthonormalized()
 	eye = hold.global_transform * Vector3(0.0, 1.5, 0.0)
-	var r1: Array = await _hf_round(p, w, eye, hb * Vector3(1, 0, 0), true)
+	var r1: Array = await _hf_round(p, w, eye, hb * Vector3(1, 0, 0), true, "pistol")
 	print("[holdfire] inside, at the side wall: aircraft -%.0f, the round got %.0f m from it" % [r1[0], r1[2]])
 	if float(r1[0]) <= 0.0 or float(r1[2]) > 30.0:
-		bad.append("the side wall did not stop it and take the hit")
+		bad.append("the side wall did not stop a pistol round and take the hit")
 	# from inside, aft at the shut ramp
 	eye = hold.global_transform * Vector3(0.0, 1.5, 0.0)
 	hb = hold.global_transform.basis.orthonormalized()
-	var r2: Array = await _hf_round(p, w, eye, hb * Vector3(0, -0.05, 1).normalized(), true)
+	var r2: Array = await _hf_round(p, w, eye, hb * Vector3(0, -0.05, 1).normalized(), true, "pistol")
 	print("[holdfire] inside, aft at the shut ramp: aircraft -%.0f, %.0f m" % [r2[0], r2[2]])
 	if float(r2[0]) <= 0.0 or float(r2[2]) > 30.0:
-		bad.append("the shut ramp did not stop it and take the hit")
+		bad.append("the shut ramp did not stop a pistol round and take the hit")
 	# out over the open ramp
 	p.ramp_open = true
-	for i in 30:
+	# all the way down: it takes three seconds, and half open it is in the way
+	for i in 200:
 		await world.get_tree().physics_frame
 	eye = hold.global_transform * Vector3(0.0, 1.5, 0.0)
 	hb = hold.global_transform.basis.orthonormalized()
@@ -1256,12 +1556,46 @@ func _run_holdfire() -> void:
 		bad.append("a round into its own tail did not hit it")
 	# from outside, at the side of the fuselage, the man behind it
 	# (where he is now: the aeroplane has flown on a hundred metres since)
-	var side_out: Vector3 = hold.global_transform * Vector3(half.x + 25.0, 1.2, 0.0)
-	var man: Vector3 = w.global_position + Vector3(0, 1.1, 0)
-	var r5: Array = await _hf_round(p, w, side_out, (man - side_out).normalized(), false)
-	print("[holdfire] outside, through the side at the man: aircraft -%.0f, man -%.0f" % [r5[0], r5[1]])
-	if float(r5[0]) <= 0.0 or float(r5[1]) > 0.0:
-		bad.append("a round from outside went through the hull into him")
+	# (held still for these: what is being asked is the skin and the
+	# calibre, not the lead on a target doing a hundred metres a second)
+	var vel_was: Vector3 = p.linear_velocity
+	p.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	p.freeze = true
+	p.linear_velocity = Vector3.ZERO
+	var at0: Vector3 = p.global_position
+	for i in 4:
+		await world.get_tree().physics_frame
+	print("[holdfire]   held still: moved %.2f m in 4 ticks; man at %s in the hold" % [
+		p.global_position.distance_to(at0), str(w.position.snapped(Vector3.ONE * 0.01))])
+	var side_out: Vector3 = hold.global_transform * Vector3(half.x + 1.5, 1.2, 0.0)
+	# where he stands in the hold, through it: his own global position read
+	# a third of a metre off along it, and the round went where it was aimed
+	var man: Vector3 = hold.global_transform * (w.position + Vector3(0, 1.1, 0))
+	# (from someone keeping station alongside, as up the ramp below)
+	var r5: Array = await _hf_round(p, w, side_out, (man - side_out).normalized(), true)
+	print("[holdfire] outside, a rifle round through the side at the man: aircraft -%.1f, man -%.0f" % [
+		r5[0], r5[1]])
+	if float(r5[0]) <= 0.0 or float(r5[1]) <= 0.0:
+		bad.append("a rifle round from outside did not go through the skin into him")
+	w.health = 100.0
+	# a pistol round has not the calibre for it: it stops in the skin
+	side_out = hold.global_transform * Vector3(half.x + 1.5, 1.2, 0.0)
+	man = hold.global_transform * (w.position + Vector3(0, 1.1, 0))
+	var r5p: Array = await _hf_round(p, w, side_out, (man - side_out).normalized(), true, "pistol")
+	print("[holdfire] outside, a pistol round at him: aircraft -%.1f, man -%.0f" % [r5p[0], r5p[1]])
+	if float(r5p[0]) <= 0.0 or float(r5p[1]) > 0.0:
+		bad.append("a pistol round went through the skin into him")
+	# a sniper's round across the empty hold, ahead of him: in one side and
+	# out of the other
+	side_out = hold.global_transform * Vector3(half.x + 25.0, 1.2, -half.z * 0.6)
+	var across: Vector3 = hold.global_transform * Vector3(-half.x - 25.0, 1.2, -half.z * 0.6)
+	var r5s: Array = await _hf_round(p, w, side_out, (across - side_out).normalized(), true, "sniper")
+	print("[holdfire] outside, a sniper round across the hold: aircraft -%.1f, %.0f m from it at the end" % [
+		r5s[0], r5s[2]])
+	if float(r5s[2]) < 60.0:
+		bad.append("a sniper round did not come out of the far side")
+	p.freeze = false
+	p.linear_velocity = vel_was
 	# from behind, up the open ramp at him
 	var behind: Vector3 = hold.global_transform * Vector3(0.0, 1.1, half.z + 25.0)
 	man = w.global_position + Vector3(0, 1.1, 0)
@@ -6100,6 +6434,144 @@ func _run_drive_out(tk: Tank, bad: Array) -> void:
 	world.get_tree().quit()
 #endregion
 
+#region fenceshot
+## --fenceshot=DIR (windowed, --jet=foot --preset=ramp): the airfield fence
+## close to, the wire seen through, and a panel driven over beside it.
+var _fence_shot := ""
+
+func tick_fence_shot() -> void:
+	if _fence_shot == "" or not world.running or not world.on_foot:
+		return
+	_fl_shot = _fence_shot
+	_fence_shot = ""
+	_run_fence_shot()
+
+func _run_fence_shot() -> void:
+	for k in 120:
+		await world.get_tree().physics_frame
+	var y: float = Sim.height_at(300.0, 0.0)
+	var n: int = Scenery.current.knock(Vector3(300.0, y + 0.6, 9.0), 1.5, Vector3(8, 0, 0))
+	print("[fence] knocked %d panel(s)" % n)
+	var hit: int = Obstacles.blocks(Vector3(300.0, y + 1.0, 9.0), 0.3)
+	print("[fence] where it was knocked: %s" % ("still solid (id %d)" % hit if hit >= 0 else "open"))
+	await _fl_photo("fence_near", Vector3(292.0, y + 1.7, -6.0), Vector3(300.0, y + 1.0, 6.0))
+	await _fl_photo("fence_along", Vector3(296.0, y + 1.8, -30.0), Vector3(300.0, y + 0.8, 20.0))
+	print("[fence] RESULT: %s" % ("ok" if n > 0 and hit < 0 else "FAILED"))
+	world.get_tree().quit()
+#endregion
+
+#region kill feed
+## --feedtest (--preset=cqb): a kill through a wall goes in the feed as one
+## (the weapon with "|wall" on it), one in the open does not, and a sentry's
+## round and an attack helicopter's are put down to the streak. With
+## --feedshot=DIR (windowed) a picture of the feed with every streak's mark.
+var _feed_test := false
+var _feed_shot := ""
+var _feed_seen: Array = []
+
+func tick_feed_test() -> void:
+	if not _feed_test or not world.running or not is_instance_valid(world.cqb) \
+			or not is_instance_valid(world.walker):
+		return
+	_feed_test = false
+	_run_feed_test()
+
+func _feed_kill(fr: Soldier, foe: Soldier, at: Vector3, cause: String) -> String:
+	foe.global_position = at
+	foe.health = 5.0
+	var who: String = foe.callsign
+	_feed_seen.clear()
+	var muzzle: Vector3 = fr.global_position + Vector3(0, 1.35, 0)
+	var chest: Vector3 = at + Vector3(0, 1.15, 0)
+	var was: String = KillFeed.cause
+	KillFeed.cause = cause
+	Firearm.fire(world, fr, 0, Firearm.spec("carbine"), muzzle, (chest - muzzle).normalized(), 0.0)
+	KillFeed.cause = was
+	for i in 60:
+		await world.get_tree().physics_frame
+		if not _feed_seen.is_empty():
+			break
+	for e in _feed_seen:
+		if String(e["v"]) == who:
+			return String(e["w"])
+	return "(no kill)"
+
+func _run_feed_test() -> void:
+	for k in 120:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	Sim.kill_event.connect(func(e: Dictionary) -> void: _feed_seen.append(e))
+	var fr: Soldier = null
+	var foes: Array = []
+	for n in world.cqb.soldiers:
+		var so := n as Soldier
+		if so == null or not so.alive:
+			continue
+		if so.team == 0 and fr == null:
+			fr = so
+		elif so.team == 1 and foes.size() < 3:
+			foes.append(so)
+	if fr == null or foes.size() < 3:
+		print("[feed] RESULT: inconclusive -- not enough men (%s, %d)" % [str(fr), foes.size()])
+		world.get_tree().quit()
+		return
+	# up in the air over the street, out of everything's way, and held there
+	var base: Vector3 = world.walker.global_position + Vector3(0, 60, 0)
+	for so in [fr] + foes:
+		(so as Soldier).set_physics_process(false)
+		(so as Soldier).set_process(false)
+	fr.global_position = base
+	var wall: int = Obstacles.add_box(base + Vector3(0, 0, 4.0), 2.0, 3.0, 0.05)
+	await world.get_tree().physics_frame
+	var w1: String = await _feed_kill(fr, foes[0], base + Vector3(0, 0, 8.0), "")
+	print("[feed] through a 10 cm wall: %s" % w1)
+	if not w1.ends_with("|wall"):
+		bad.append("a kill through a wall was not a wallbang")
+	Obstacles.remove(wall)
+	var w2: String = await _feed_kill(fr, foes[1], base + Vector3(0, 0, 8.0), "")
+	print("[feed] in the open: %s" % w2)
+	if w2.ends_with("|wall") or w2.begins_with("(no kill"):
+		bad.append("a kill in the open was not a plain one")
+	var w3: String = await _feed_kill(fr, foes[2], base + Vector3(3, 0, 8.0), "sentry")
+	print("[feed] a sentry's round: %s" % w3)
+	if w3 != "sentry":
+		bad.append("a sentry's kill was not put down to it")
+	var heli := Node3D.new()
+	heli.set_meta("streak", "heli")
+	KillFeed.cause = "missile"
+	var w4: String = KillFeed.weapon_of(heli)
+	KillFeed.cause = ""
+	heli.free()
+	print("[feed] a missile from the attack helicopter: %s" % w4)
+	if w4 != "heli":
+		bad.append("the attack helicopter's kill was not put down to it")
+	for id in ["switchblade", "nuke", "wp", "dogs", "strike", "carpet", "strafe", "gunship",
+			"chopper", "cruise", "barrage", "missile"]:
+		if KillFeed.streak_of(id) == "":
+			bad.append("%s has no mark of its own" % id)
+	if _feed_shot != "":
+		var ids: Array = ["carbine|wall", "sniper|wall", "dogs", "sentry", "swarm", "heli",
+			"chopper", "gunship", "strafe", "strike", "carpet", "wp", "cruise", "missile",
+			"barrage", "mortar", "nuke", "knife"]
+		DirAccess.make_dir_recursive_absolute(_feed_shot)
+		var k := 0
+		while k < ids.size():
+			for j in 5:
+				if k >= ids.size():
+					break
+				Sim.kill("Viper %d" % (k + 1), 0, "Hostile %d" % (k + 1), 1, String(ids[k]), k == 1)
+				k += 1
+			for i in 20:
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			var img: Image = world.get_viewport().get_texture().get_image()
+			var wd: int = img.get_width()
+			img.get_region(Rect2i(wd - 420, 0, 420, mini(img.get_height(), 320))).save_png(
+				"%s/feed_%d.png" % [_feed_shot, k])
+	print("[feed] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
 #region cars
 ## --carstest (--carshot=DIR, windowed, for pictures): the vehicles standing in
 ## a town's streets are cars of the place, lorries and the army's own, each
@@ -6107,6 +6579,8 @@ func _run_drive_out(tk: Tank, bad: Array) -> void:
 var _car_test := false
 ## --propshot: one picture of each kind of prop, not only the vehicles
 var _prop_all := false
+## --wreckshot: wreck each car before its picture (`CarWreck`)
+var _wreck_shot := false
 
 func tick_cars_test() -> void:
 	if not _car_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
@@ -6151,7 +6625,8 @@ func _run_cars_test() -> void:
 						order.append(pr)
 					continue
 				if String(pr[0]) == "army":
-					order.push_front(pr)
+					if not _wreck_shot:
+						order.push_front(pr)
 				elif String(pr[0]) in ["car", "truck"]:
 					order.append(pr)
 		for pr in order:
@@ -6161,7 +6636,23 @@ func _run_cars_test() -> void:
 			var yaw: float = float(pr[2]) + 0.8
 			var eye: Vector3 = at + Basis(Vector3.UP, yaw) * Vector3(0, 0, 6.5 if pr[0] == "car" else 10.0) \
 				+ Vector3(0, 1.9, 0)
-			await _fl_photo("car%02d_%s" % [n, pr[0]], eye, at + Vector3(0, 0.8, 0))
+			var how := ""
+			if _wreck_shot:
+				how = ["crushed", "burnt", "pressed", "burnt"][n % 4]
+				var best: MeshInstance3D = null
+				var bd := 3.0
+				for t2 in TownSet.live:
+					for ch in (t2 as Node).get_children():
+						if ch is MeshInstance3D and (ch as Node3D).global_position.distance_to(at) < bd:
+							bd = (ch as Node3D).global_position.distance_to(at)
+							best = ch
+				if best != null:
+					TownSet.shatter_on(best, false)
+					CarWreck.make(best, how, Basis(Vector3.UP, float(pr[2])) * Vector3(4, 0, 0))
+				for k in 30:
+					await world.get_tree().physics_frame
+			await _fl_photo("car%02d_%s%s" % [n, pr[0], "_" + how if how != "" else ""], eye,
+				at + Vector3(0, 0.8, 0))
 			n += 1
 	print("[cars] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad.slice(0, 6))))
 	world.get_tree().quit()

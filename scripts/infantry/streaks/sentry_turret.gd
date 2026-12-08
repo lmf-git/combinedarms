@@ -132,8 +132,12 @@ func _physics_process(delta: float) -> void:
 	if off > 0.06 or _cd > 0.0:
 		return
 	var world := get_tree().current_scene
+	# his kill, but the feed puts it down to the turret (the rounds carry it)
+	var was: String = KillFeed.cause
+	KillFeed.cause = "sentry"
 	Firearm.fire(world, owner_node if is_instance_valid(owner_node) else self, team,
 		Firearm.spec(GUN), _muzzle.global_position, dir, SPREAD)
+	KillFeed.cause = was
 	rounds -= 1
 	_burst += 1
 	_cd = CYCLE

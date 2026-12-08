@@ -230,7 +230,10 @@ func _physics_process(delta: float) -> void:
 		if here.distance_to(at) < BITE_REACH:
 			if _bite_cd <= 0.0:
 				_bite_cd = BITE_CD
+				var was: String = KillFeed.cause
+				KillFeed.cause = "dogs"
 				_target.take_hit(BITE, owner_node if is_instance_valid(owner_node) else self)
+				KillFeed.cause = was
 				if _target.has_method("suppress"):
 					_target.suppress(0.8, here)
 				Sfx.play_at(get_tree().current_scene, "hit_body", here, -6.0, 1.4, 60.0)

@@ -614,66 +614,59 @@ class Frag extends Node3D:
 	var hold_owner: Node = null
 
 	func _in_hold(delta: float) -> void:
-		var half: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
 		vel.y -= 9.81 * delta
 		var h0: Vector3 = position
 		var h1: Vector3 = h0 + vel * delta
-		# the floor where it is: the zones walked on, or the deck at 0
-		var h_floor := 0.0
-		if hold.has_meta("walk"):
-			var best := -INF
-			for zd in hold.get_meta("walk"):
-				var z: Dictionary = zd
-				if h1.x < float(z["x0"]) or h1.x > float(z["x1"]) or h1.z < float(z["z0"]) or h1.z > float(z["z1"]):
-					continue
-				var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
-				var f: float = lerpf(float(z["y0"]), float(z["y1"]), (h1.z - float(z["z0"])) / span)
-				if f <= h0.y + 0.3:
-					best = maxf(best, f)
-			if best > -INF:
-				h_floor = best
-			elif _past_ramp(h1, half):
-				h_floor = -INF
+		# Off whatever is in the way, as everything else in the aircraft
+		# sees it (`HoldSpace`): it had a copy of the floors of its own that
+		# had no way past the top of the flight deck's stairs, and a grenade
+		# thrown from the cockpit into the hold stopped dead in the doorway.
+		var hit: Dictionary = HoldSpace.segment(hold, hold_owner, h0, h1)
+		if bool(hit["out"]):
+			position = h1
+			_out_of_hold()
+			return
+		if float(hit["t"]) < 1.0:
+			var nv: Vector3 = hit["n"]
+			var stop: Vector3 = h0.lerp(h1, float(hit["t"]))
+			var into: float = vel.dot(nv)
+			if into < 0.0:
+				if nv.y > 0.5:
+					# onto a floor: it settles
+					if vel.y < -1.5:
+						_clink()
+					vel.y = -vel.y * 0.32
+					vel.x *= 0.62
+					vel.z *= 0.62
+					if absf(vel.y) < 0.6:
+						vel.y = 0.0
+				else:
+					vel -= nv * into * 1.4
+					vel *= 0.7
+					_clink()
+			h1 = stop + nv * 0.01
+			if HoldSpace.at(hold, hold_owner, h1) != HoldSpace.OPEN:
+				h1 = h0
+		elif HoldSpace.at(hold, hold_owner, h0) != HoldSpace.OPEN:
+			# somewhere it cannot be -- the hold changed under it (the ramp
+			# shut on it): onto the floor where it is
+			var f: float = HoldSpace.floor_at(hold, hold_owner, h1, h1.y + 2.0, 0.0, 3.0)
+			if f > -INF:
+				h1.y = f + 0.05
+			vel = Vector3.ZERO
+		# lying still on a floor stays lying there
+		if vel.y == 0.0:
+			var fl: float = HoldSpace.floor_at(hold, hold_owner, h1, h1.y + 0.1, 0.0, 0.2)
+			if fl > -INF and h1.y - fl < 0.12:
+				h1.y = fl + 0.05
+				# rolling along the floor, and stopping
+				var keep: float = maxf(1.0 - 4.0 * delta, 0.0)
+				vel.x *= keep
+				vel.z *= keep
 			else:
-				# into the side of something it cannot be over: back off it
-				vel.x *= -0.4
-				vel.z *= -0.4
-				h1 = Vector3(h0.x, h1.y, h0.z)
-				h_floor = h0.y if h0.y < 0.5 else 0.0
-				_clink()
-		# the sides and the front, and out over an open ramp at the back
-		var lim: float = half.x - 0.08
-		if absf(h1.x) > lim:
-			h1.x = clampf(h1.x, -lim, lim)
-			vel.x = -vel.x * 0.4
-			_clink()
-		if h1.z < -half.z + 0.08:
-			h1.z = -half.z + 0.08
-			vel.z = -vel.z * 0.4
-			_clink()
-		if h1.z > half.z - 0.08 and not _ramp_open():
-			h1.z = half.z - 0.08
-			vel.z = -vel.z * 0.4
-			_clink()
-		var roof: float = FlightDeck.roof_at(hold, h1)
-		if roof < INF and h1.y > roof - 0.08 and vel.y > 0.0:
-			h1.y = roof - 0.08
-			vel.y = -vel.y * 0.3
-			_clink()
-		if h_floor > -INF and h1.y <= h_floor + 0.05:
-			h1.y = h_floor + 0.05
-			if vel.y < -1.5:
-				_clink()
-			vel.y = -vel.y * 0.32
-			vel.x *= 0.62
-			vel.z *= 0.62
-			if absf(vel.y) < 0.6:
-				vel.y = 0.0
+				vel.y = -0.01
 		position = h1
 		rotation += Vector3(7.0, 3.0, 5.0) * delta * clampf(vel.length() * 0.2, 0.0, 1.0)
-		# off the end of the ramp, or down past it: out into the world
-		if h1.z > half.z + 0.5 and (h_floor == -INF or h1.y < -1.0):
-			_out_of_hold()
 
 	func _ramp_open() -> bool:
 		return is_instance_valid(hold_owner) and bool(hold_owner.get("ramp_open"))

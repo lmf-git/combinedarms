@@ -38,6 +38,8 @@ func parse_arg(a: String) -> bool:
 		_ad_test = true
 	elif a == "--aptest":
 		_ap_test = true
+	elif a == "--scattertest":
+		_scatter_test = true
 	elif a == "--spawntest":
 		_spawn_test = true
 	elif a.begins_with("--landshot="):
@@ -990,6 +992,65 @@ func tick_ap(delta: float) -> bool:
 					world.get_tree().quit()
 		return true
 	return false
+#endregion
+
+
+#region --scattertest
+## Trees and rocks near a man on foot are solid (`NearScatter`), the entries
+## for them are reused as he moves rather than made afresh, and the airfield
+## fence stops a man or a car between its posts but not a round.
+## --scattertest --jet=foot --preset=ramp
+var _scatter_test := false
+
+func tick_scatter() -> void:
+	if _scatter_test and world.running and world.on_foot and is_instance_valid(world.walker):
+		_scatter_test = false
+		_run_scatter()
+
+func _run_scatter() -> void:
+	var bad: Array = []
+	# the fence, between two posts on the east side
+	var mid := Vector3(300.0, 0.0, 0.0)
+	mid.y = Sim.height_at(mid.x, mid.z) + 1.0
+	var fb: int = Obstacles.blocks(mid, 0.3)
+	var ft: float = Obstacles.segment(mid + Vector3(-5, 0, 0), mid + Vector3(5, 0, 0))
+	print("[scatter] fence between posts: blocks %d, a round through it gets %.2f of the way" % [fb, ft])
+	if fb < 0:
+		bad.append("the fence does not stop anything between its posts")
+	if ft < 1.0:
+		bad.append("the fence stops a round")
+	var ns: NearScatter = world.get_node("NearScatter")
+	var w: Walker = world.walker
+	var spots := [Vector3(2500, 0, 600), Vector3(2600, 0, 900), Vector3(2700, 0, 1200),
+		Vector3(-2500, 0, -800), Vector3(4000, 0, 3000)]
+	var best_count := 0
+	for sp in spots:
+		var at: Vector3 = sp
+		at.y = Sim.height_at(at.x, at.z) + 0.2
+		w.global_position = at
+		w.vel = Vector3.ZERO
+		for i in 600:
+			await world.get_tree().physics_frame
+		var n: int = ns.standing()
+		best_count = maxi(best_count, n)
+		# one of them: solid where its trunk is
+		var hit := "none near"
+		for key in ns._live:
+			var id: int = ns._live[key]
+			var o := Vector3(float(key.x) * 0.1, 0.0, float(key.y) * 0.1)
+			o.y = Sim.height_at(o.x, o.z) + 1.0
+			hit = "solid" if Obstacles.blocks(o, 0.2) >= 0 else "NOT SOLID (id %d)" % id
+			if hit != "solid":
+				bad.append("a tree at %s is not solid" % str(o))
+			break
+		print("[scatter] at %s: %d standing near, %d entries made, %s" % [
+			str(Vector2(at.x, at.z)), n, ns.made, hit])
+	if best_count == 0:
+		bad.append("nothing was ever made solid")
+	if ns.made > best_count * 3 + 50:
+		bad.append("entries are not being reused (%d made)" % ns.made)
+	print("[scatter] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
 #endregion
 
 

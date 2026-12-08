@@ -432,6 +432,40 @@ static func add_box(origin: Vector3, half_x: float, height: float, half_z: float
 	stats["cells"] = _cells.size()
 	return id
 
+## Put entry `id` -- one `add_box` made, still in the field or taken out of it
+## with `remove` -- somewhere else, as that box, and back in the field. For
+## something that keeps a few boxes and moves them about rather than adding
+## new ones for ever (`NearScatter`). Where it was filed before it is passed
+## over, being nowhere near.
+static func move_box(id: int, origin: Vector3, half_x: float, height: float, half_z: float,
+		yaw := 0.0) -> void:
+	if id < 0 or id >= _dead.size():
+		return
+	var b: int = id * STRIDE
+	var row := PackedFloat32Array([origin.x, origin.y, origin.z, half_x, height, half_z])
+	row.append_array(_turn(yaw))
+	for k in STRIDE:
+		_ent[b + k] = row[k]
+	if _laid.size() == _ent.size():
+		if Sim.off_boot_chart():
+			var lp: Vector3 = Sim.world_to_boot(origin)
+			var ly: float = yaw - _turn_at(lp)
+			var lrow := PackedFloat32Array([lp.x, lp.y, lp.z, half_x, height, half_z])
+			lrow.append_array(_turn(ly))
+			for k in STRIDE:
+				_laid[b + k] = lrow[k]
+		else:
+			for k in STRIDE:
+				_laid[b + k] = row[k]
+	_dead[id] = 0
+	_file(id)
+	# its bands as if new: they are filed where it is now, not taken as
+	# already filed because it stood through the same heights somewhere else
+	if _bspan.size() >= (id + 1) * 2 and _bspan[id * 2] != BAND_TALL:
+		_bspan[id * 2] = 1
+		_bspan[id * 2 + 1] = 0
+	_edited(id)
+
 static func remove(id: int) -> void:
 	if id >= 0 and id < _dead.size():
 		_dead[id] = GONE

@@ -17,6 +17,10 @@ class_name KillFeed
 
 ## What is doing the damage right now, or "" for a bullet.
 static var cause := ""
+## The round doing the damage right now went through a wall, or the skin of
+## something, on its way: the kill is a wallbang. It goes in the feed as the
+## weapon with "|wall" on the end, so it travels wherever the weapon does.
+static var wall := false
 
 ## Unit-height outlines of each gun, ready to scale: id -> [aspect, polys].
 static var _norm := {}
@@ -25,7 +29,17 @@ const TEAM_COL := {0: Color(0.42, 0.76, 1.0), 1: Color(1.0, 0.42, 0.34), -1: Col
 
 ## What hurt him: what the damage says it was, or what the man who did it
 ## was holding.
+##
+## Something called in as a killstreak -- the attack helicopter, the gunship
+## he is flying -- says so with a "streak" meta, and that is what it is put
+## down to, whatever it fired.
 static func weapon_of(from: Node) -> String:
+	var w: String = _weapon_of(from)
+	return w + "|wall" if wall else w
+
+static func _weapon_of(from: Node) -> String:
+	if from != null and is_instance_valid(from) and from.has_meta("streak"):
+		return String(from.get_meta("streak"))
 	if cause != "":
 		return cause
 	if from == null or not is_instance_valid(from):
@@ -39,6 +53,12 @@ static func weapon_of(from: Node) -> String:
 	if from is Aircraft:
 		return "air"
 	return "explosion"
+
+## A weapon as the feed carries it: [what did it, through a wall].
+static func split(weapon: String) -> Array:
+	if weapon.ends_with("|wall"):
+		return [weapon.substr(0, weapon.length() - 5), true]
+	return [weapon, false]
 
 ## A name to put in the feed for whoever this is.
 static func name_of(n: Node, player: Node = null) -> String:
@@ -101,7 +121,7 @@ static func _gun_of(id: String) -> Array:
 static func icon_width(id: String, h: float) -> float:
 	var gun: Array = _gun_of(id)
 	if gun.is_empty():
-		return h * 1.6
+		return h * (2.0 if streak_of(id) != "" else 1.6)
 	return clampf(float(gun[0]) * h * 0.72, h * 1.4, h * 5.0)
 
 ## Draw the icon for `id` with its left edge at `at.x`, centred on `at.y`,
@@ -125,6 +145,13 @@ static func draw_icon(ci: CanvasItem, id: String, at: Vector2, h: float, col: Co
 		return w
 	var w2: float = icon_width(id, h)
 	var c0 := at + Vector2(w2 * 0.5, 0)
+	var st: String = streak_of(id)
+	if st != "":
+		for pass_i in 2:
+			var cs: Color = shade if pass_i == 0 else col
+			var os := c0 + (Vector2(1.2, 1.2) if pass_i == 0 else Vector2.ZERO)
+			draw_streak(ci, st, os, h * 0.72, cs, shade)
+		return w2
 	for pass_i in 2:
 		var c: Color = shade if pass_i == 0 else col
 		var o := c0 + (Vector2(1.2, 1.2) if pass_i == 0 else Vector2.ZERO)
@@ -160,30 +187,15 @@ static func _shape(ci: CanvasItem, id: String, o: Vector2, h: float, c: Color) -
 			_poly(ci, o, s, [0.35, 0.10, -0.40, 0.95, -0.70, 0.95, -0.35, 0.10], c)
 			_poly(ci, o, s, [-1.05, -0.10, -1.45, -0.50, -1.60, -0.50, -1.40, -0.05], c)
 			_poly(ci, o, s, [-1.05, 0.10, -1.45, 0.50, -1.60, 0.50, -1.40, 0.05], c)
-		"strike", "carpet":
-			_poly(ci, o, s, [1.1, 0.0, 0.75, -0.30, -0.6, -0.30, -0.85, -0.12, -0.85, 0.12,
-				-0.6, 0.30, 0.75, 0.30], c)
-			_poly(ci, o, s, [-0.70, -0.20, -1.25, -0.55, -1.25, 0.55, -0.70, 0.20], c)
-		"mortar":
-			_poly(ci, o, s, [1.0, 0.0, 0.6, -0.34, -0.2, -0.34, -0.55, -0.12, -0.55, 0.12,
-				-0.2, 0.34, 0.6, 0.34], c)
-			_poly(ci, o, s, [-0.55, -0.10, -1.1, -0.30, -1.1, 0.30, -0.55, 0.10], c)
-		"cruise", "missile":
-			_poly(ci, o, s, [1.6, 0.0, 1.25, -0.16, -1.3, -0.16, -1.3, 0.16, 1.25, 0.16], c)
-			_poly(ci, o, s, [0.1, -0.14, -0.3, -0.62, -0.55, -0.62, -0.35, -0.14], c)
-			_poly(ci, o, s, [-1.0, -0.14, -1.35, -0.48, -1.5, -0.48, -1.3, -0.14], c)
-			_poly(ci, o, s, [-1.0, 0.14, -1.35, 0.48, -1.5, 0.48, -1.3, 0.14], c)
-		"nuke":
-			ci.draw_circle(o, 0.18 * s, c)
-			for i in 3:
-				var a0: float = -PI * 0.5 + TAU * float(i) / 3.0 - PI / 6.0
-				var q := PackedVector2Array()
-				q.append(o + Vector2(cos(a0), sin(a0)) * 0.30 * s)
-				for j in 7:
-					var a: float = a0 + (PI / 3.0) * float(j) / 6.0
-					q.append(o + Vector2(cos(a), sin(a)) * 0.95 * s)
-				q.append(o + Vector2(cos(a0 + PI / 3.0), sin(a0 + PI / 3.0)) * 0.30 * s)
-				ci.draw_colored_polygon(q, c)
+		"wall":
+			# a brick wall, and the round going in one side and out the other
+			for br in [[-0.85, -0.05, -0.95], [0.05, 0.85, -0.95], [-0.85, -0.45, -0.3],
+					[-0.35, 0.35, -0.3], [0.45, 0.85, -0.3], [-0.85, -0.05, 0.35], [0.05, 0.85, 0.35]]:
+				_poly(ci, o, s, [br[0], br[2], br[1], br[2], br[1], br[2] + 0.55, br[0], br[2] + 0.55], c)
+			var lw: float = maxf(1.5, s * 0.2)
+			ci.draw_line(o + Vector2(-1.6, 0.5) * s, o + Vector2(-0.95, 0.25) * s, c, lw)
+			ci.draw_line(o + Vector2(0.95, -0.25) * s, o + Vector2(1.3, -0.38) * s, c, lw)
+			_poly(ci, o, s, [1.62, -0.5, 1.2, -0.62, 1.32, -0.18], c)
 		"head":
 			ci.draw_arc(o, 0.62 * s, 0.0, TAU, 20, c, maxf(1.2, s * 0.16))
 			ci.draw_line(o + Vector2(-0.95, 0) * s, o + Vector2(-0.35, 0) * s, c, maxf(1.2, s * 0.14))
@@ -199,3 +211,124 @@ static func _shape(ci: CanvasItem, id: String, o: Vector2, h: float, c: Color) -
 				var r: float = (0.95 if i % 2 == 0 else 0.42) * s
 				q2.append(o + Vector2(cos(a2), sin(a2)) * r)
 			ci.draw_colored_polygon(q2, c)
+
+# -------------------------------------------------------------- killstreaks
+## The killstreaks that have a mark of their own: the same one the deploy
+## menu shows, so a kill by one is put down to the thing you called in.
+const STREAKS := ["uav", "cuav", "smoke", "supply", "vest", "mortar", "missile", "sentry",
+	"strike", "carpet", "wp", "strafe", "dogs", "swarm", "heli", "chopper", "gunship", "cruise",
+	"armour", "jugg", "emp", "tacnuke", "stratnuke"]
+## Other names the damage goes by for one of them.
+const STREAK_ALIAS := {"switchblade": "swarm", "nuke": "tacnuke", "napalm": "wp",
+	"barrage": "mortar"}
+
+static func streak_of(id: String) -> String:
+	var s: String = STREAK_ALIAS.get(id, id)
+	return s if STREAKS.has(s) else ""
+
+## A killstreak's mark centred on `c`, `u` a third of its size. `bg` is what
+## it is drawn on, for the holes in it.
+static func draw_streak(ci: CanvasItem, id: String, c: Vector2, u: float, col: Color,
+		bg := Color(0, 0, 0, 0)) -> void:
+	match id:
+		"uav":
+			_streak_plane(ci, c, u, col, 0.0, true)
+			ci.draw_arc(c + Vector2(0, u * 0.9), u * 0.5, PI * 1.15, PI * 1.85, 10, col, 1.5)
+		"cuav":
+			_streak_plane(ci, c, u * 0.8, col, 0.0, true)
+			ci.draw_line(c + Vector2(-u, -u), c + Vector2(u, u), Color(1.0, 0.4, 0.3), 2.5)
+		"smoke":
+			for k in 4:
+				ci.draw_circle(c + Vector2((float(k) - 1.5) * u * 0.55, u * 0.15 - sin(float(k)) * u * 0.25),
+					u * 0.42, col)
+		"supply", "vest":
+			ci.draw_rect(Rect2(c - Vector2(u * 0.75, u * 0.25), Vector2(u * 1.5, u)), col, false, 2.0)
+			ci.draw_line(c + Vector2(-u * 0.75, u * 0.25), c + Vector2(u * 0.75, u * 0.25), col, 2.0)
+			ci.draw_arc(c - Vector2(0, u * 0.55), u * 0.6, PI, TAU, 14, col, 1.5)
+			if id == "vest":
+				ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-u * 0.3, u * 0.35), c + Vector2(u * 0.3, u * 0.35),
+					c + Vector2(u * 0.22, u * 0.7), c + Vector2(-u * 0.22, u * 0.7)]), col)
+		"mortar", "missile":
+			for k in 3:
+				var p: Vector2 = c + Vector2((float(k) - 1.0) * u * 0.6, -u * 0.2)
+				ci.draw_line(p + Vector2(0, -u * 0.5), p + Vector2(0, u * 0.6), col, 2.5)
+				ci.draw_colored_polygon(PackedVector2Array([p + Vector2(-u * 0.12, -u * 0.5),
+					p + Vector2(u * 0.12, -u * 0.5), p + Vector2(0, -u * 0.8)]), col)
+		"sentry":
+			ci.draw_line(c + Vector2(0, -u * 0.2), c + Vector2(-u * 0.6, u * 0.8), col, 2.0)
+			ci.draw_line(c + Vector2(0, -u * 0.2), c + Vector2(u * 0.6, u * 0.8), col, 2.0)
+			ci.draw_line(c + Vector2(0, -u * 0.2), c + Vector2(0, u * 0.8), col, 2.0)
+			ci.draw_rect(Rect2(c + Vector2(-u * 0.4, -u * 0.55), Vector2(u * 0.6, u * 0.4)), col)
+			ci.draw_line(c + Vector2(u * 0.2, -u * 0.38), c + Vector2(u * 1.0, -u * 0.38), col, 3.0)
+		"strike", "carpet", "wp":
+			_streak_plane(ci, c - Vector2(0, u * 0.3), u * 0.9, col, 0.0, false)
+			for k in 3:
+				ci.draw_circle(c + Vector2((float(k) - 1.0) * u * 0.45, u * 0.55 + float(k) * u * 0.1), u * 0.12,
+					Color(1.0, 0.55, 0.2) if id == "wp" else col)
+		"strafe":
+			_streak_plane(ci, c - Vector2(u * 0.2, u * 0.3), u * 0.9, col, 0.0, false)
+			for k in 4:
+				var q: Vector2 = c + Vector2(-u * 0.6 + float(k) * u * 0.4, u * 0.7)
+				ci.draw_line(q, q + Vector2(u * 0.1, -u * 0.2), col, 2.0)
+		"dogs":
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-u, 0), c + Vector2(u * 0.4, -u * 0.1),
+				c + Vector2(u * 0.6, -u * 0.6), c + Vector2(u, -u * 0.4), c + Vector2(u * 0.7, u * 0.1),
+				c + Vector2(u * 0.5, u * 0.7), c + Vector2(u * 0.3, u * 0.7), c + Vector2(u * 0.2, u * 0.2),
+				c + Vector2(-u * 0.5, u * 0.2), c + Vector2(-u * 0.6, u * 0.7), c + Vector2(-u * 0.8, u * 0.7),
+				c + Vector2(-u * 0.8, u * 0.1)]), col)
+		"swarm":
+			for k in 4:
+				var a: float = TAU * float(k) / 4.0 + 0.4
+				_streak_plane(ci, c + Vector2(cos(a), sin(a)) * u * 0.55, u * 0.35, col, a, true)
+		"heli", "chopper":
+			ci.draw_line(c + Vector2(-u * 1.1, -u * 0.55), c + Vector2(u * 1.1, -u * 0.55), col, 2.0)
+			ci.draw_line(c + Vector2(0, -u * 0.55), c + Vector2(0, -u * 0.25), col, 2.0)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-u * 0.6, -u * 0.25), c + Vector2(u * 0.3, -u * 0.25),
+				c + Vector2(u * 0.55, u * 0.15), c + Vector2(u * 0.2, u * 0.35), c + Vector2(-u * 0.6, u * 0.3)]), col)
+			ci.draw_line(c + Vector2(-u * 0.6, 0), c + Vector2(-u * 1.1, -u * 0.1), col, 2.5)
+			if id == "chopper":
+				ci.draw_line(c + Vector2(u * 0.4, u * 0.25), c + Vector2(u * 0.9, u * 0.75), Color(1.0, 0.86, 0.4), 2.0)
+		"gunship":
+			_streak_plane(ci, c, u, col, 0.0, false)
+			ci.draw_line(c + Vector2(-u * 0.2, u * 0.1), c + Vector2(-u * 0.9, u * 0.9), Color(1.0, 0.86, 0.4), 2.0)
+		"cruise":
+			ci.draw_line(c + Vector2(-u, u * 0.5), c + Vector2(u, -u * 0.5), col, 4.0)
+			ci.draw_line(c + Vector2(-u * 0.2, u * 0.1), c + Vector2(-u * 0.5, -u * 0.35), col, 2.0)
+		"armour":
+			ci.draw_rect(Rect2(c + Vector2(-u * 0.9, 0), Vector2(u * 1.8, u * 0.55)), col)
+			ci.draw_rect(Rect2(c + Vector2(-u * 0.4, -u * 0.35), Vector2(u * 0.8, u * 0.4)), col)
+			ci.draw_line(c + Vector2(u * 0.3, -u * 0.18), c + Vector2(u * 1.1, -u * 0.3), col, 3.0)
+			ci.draw_arc(c - Vector2(0, u * 0.9), u * 0.6, PI, TAU, 14, col, 1.5)
+		"jugg":
+			ci.draw_circle(c - Vector2(0, u * 0.45), u * 0.38, col)
+			ci.draw_rect(Rect2(c + Vector2(-u * 0.6, -u * 0.05), Vector2(u * 1.2, u * 0.95)), col)
+			ci.draw_rect(Rect2(c + Vector2(-u * 0.25, -u * 0.6), Vector2(u * 0.5, u * 0.12)), bg)
+		"emp":
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(u * 0.15, -u), c + Vector2(-u * 0.5, u * 0.1),
+				c + Vector2(0, u * 0.1), c + Vector2(-u * 0.15, u), c + Vector2(u * 0.5, -u * 0.1),
+				c + Vector2(0, -u * 0.1)]), Color(0.6, 0.85, 1.0))
+		"tacnuke", "stratnuke":
+			ci.draw_circle(c, u * 0.25, col)
+			for k in 3:
+				var a2: float = TAU * float(k) / 3.0 - PI * 0.5
+				ci.draw_colored_polygon(PackedVector2Array([c + Vector2(cos(a2 - 0.5), sin(a2 - 0.5)) * u * 0.4,
+					c + Vector2(cos(a2 - 0.5), sin(a2 - 0.5)) * u, c + Vector2(cos(a2 + 0.5), sin(a2 + 0.5)) * u,
+					c + Vector2(cos(a2 + 0.5), sin(a2 + 0.5)) * u * 0.4]),
+					Color(1.0, 0.35, 0.25) if id == "stratnuke" else Color(1.0, 0.75, 0.25))
+		_:
+			ci.draw_circle(c, u * 0.4, col)
+
+## A small aeroplane from above, nose up the icon: delta for a drone.
+static func _streak_plane(ci: CanvasItem, c: Vector2, u: float, col: Color, turn: float, drone: bool) -> void:
+	var pts := PackedVector2Array()
+	if drone:
+		pts = PackedVector2Array([Vector2(0, -u), Vector2(u, u * 0.5), Vector2(0, u * 0.2), Vector2(-u, u * 0.5)])
+	else:
+		pts = PackedVector2Array([Vector2(0, -u), Vector2(u * 0.12, -u * 0.3), Vector2(u, 0),
+			Vector2(u * 0.12, u * 0.1), Vector2(u * 0.08, u * 0.6), Vector2(u * 0.4, u * 0.85),
+			Vector2(-u * 0.4, u * 0.85), Vector2(-u * 0.08, u * 0.6), Vector2(-u * 0.12, u * 0.1),
+			Vector2(-u, 0), Vector2(-u * 0.12, -u * 0.3)])
+	var out := PackedVector2Array()
+	for p in pts:
+		out.append(c + p.rotated(turn))
+	ci.draw_colored_polygon(out, col)

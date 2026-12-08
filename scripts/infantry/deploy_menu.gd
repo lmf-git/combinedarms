@@ -973,7 +973,8 @@ class WeaponArt extends Control:
 		elif bool(g.get("dot", false)):
 			draw_rect(Rect2(x0 + stock + body * 0.45, y - h * 1.8, body * 0.18, h * 0.8), col)
 
-## A killstreak's mark: a small drawing of what it is.
+## A killstreak's mark: a small drawing of what it is (`KillFeed.draw_streak`,
+## which the kill feed draws too).
 class StreakIcon extends Control:
 	var id := ""
 	var lit := false
@@ -983,105 +984,4 @@ class StreakIcon extends Control:
 		var col := Color(0.50, 1.0, 0.70) if lit else Color(0.56, 0.66, 0.74)
 		draw_circle(c, s * 0.48, Color(0.04, 0.06, 0.08))
 		draw_arc(c, s * 0.48, 0.0, TAU, 40, Color(col.r, col.g, col.b, 0.8), 2.0)
-		var u: float = s * 0.30
-		match id:
-			"uav":
-				_plane(c, u, col, 0.0, true)
-				draw_arc(c + Vector2(0, u * 0.9), u * 0.5, PI * 1.15, PI * 1.85, 10, col, 1.5)
-			"cuav":
-				_plane(c, u * 0.8, col, 0.0, true)
-				draw_line(c + Vector2(-u, -u), c + Vector2(u, u), Color(1.0, 0.4, 0.3), 2.5)
-			"smoke":
-				for k in 4:
-					draw_circle(c + Vector2((float(k) - 1.5) * u * 0.55, u * 0.15 - sin(float(k)) * u * 0.25),
-						u * 0.42, col)
-			"supply", "vest":
-				draw_rect(Rect2(c - Vector2(u * 0.75, u * 0.25), Vector2(u * 1.5, u)), col, false, 2.0)
-				draw_line(c + Vector2(-u * 0.75, u * 0.25), c + Vector2(u * 0.75, u * 0.25), col, 2.0)
-				draw_arc(c - Vector2(0, u * 0.55), u * 0.6, PI, TAU, 14, col, 1.5)
-				if id == "vest":
-					draw_colored_polygon(PackedVector2Array([c + Vector2(-u * 0.3, u * 0.35), c + Vector2(u * 0.3, u * 0.35),
-						c + Vector2(u * 0.22, u * 0.7), c + Vector2(-u * 0.22, u * 0.7)]), col)
-			"mortar", "missile":
-				for k in 3:
-					var p: Vector2 = c + Vector2((float(k) - 1.0) * u * 0.6, -u * 0.2)
-					draw_line(p + Vector2(0, -u * 0.5), p + Vector2(0, u * 0.6), col, 2.5)
-					draw_colored_polygon(PackedVector2Array([p + Vector2(-u * 0.12, -u * 0.5),
-						p + Vector2(u * 0.12, -u * 0.5), p + Vector2(0, -u * 0.8)]), col)
-			"sentry":
-				draw_line(c + Vector2(0, -u * 0.2), c + Vector2(-u * 0.6, u * 0.8), col, 2.0)
-				draw_line(c + Vector2(0, -u * 0.2), c + Vector2(u * 0.6, u * 0.8), col, 2.0)
-				draw_line(c + Vector2(0, -u * 0.2), c + Vector2(0, u * 0.8), col, 2.0)
-				draw_rect(Rect2(c + Vector2(-u * 0.4, -u * 0.55), Vector2(u * 0.6, u * 0.4)), col)
-				draw_line(c + Vector2(u * 0.2, -u * 0.38), c + Vector2(u * 1.0, -u * 0.38), col, 3.0)
-			"strike", "carpet", "wp":
-				_plane(c - Vector2(0, u * 0.3), u * 0.9, col, 0.0, false)
-				for k in 3:
-					draw_circle(c + Vector2((float(k) - 1.0) * u * 0.45, u * 0.55 + float(k) * u * 0.1), u * 0.12,
-						Color(1.0, 0.55, 0.2) if id == "wp" else col)
-			"strafe":
-				_plane(c - Vector2(u * 0.2, u * 0.3), u * 0.9, col, 0.0, false)
-				for k in 4:
-					var q: Vector2 = c + Vector2(-u * 0.6 + float(k) * u * 0.4, u * 0.7)
-					draw_line(q, q + Vector2(u * 0.1, -u * 0.2), col, 2.0)
-			"dogs":
-				draw_colored_polygon(PackedVector2Array([c + Vector2(-u, 0), c + Vector2(u * 0.4, -u * 0.1),
-					c + Vector2(u * 0.6, -u * 0.6), c + Vector2(u, -u * 0.4), c + Vector2(u * 0.7, u * 0.1),
-					c + Vector2(u * 0.5, u * 0.7), c + Vector2(u * 0.3, u * 0.7), c + Vector2(u * 0.2, u * 0.2),
-					c + Vector2(-u * 0.5, u * 0.2), c + Vector2(-u * 0.6, u * 0.7), c + Vector2(-u * 0.8, u * 0.7),
-					c + Vector2(-u * 0.8, u * 0.1)]), col)
-			"swarm":
-				for k in 4:
-					var a: float = TAU * float(k) / 4.0 + 0.4
-					_plane(c + Vector2(cos(a), sin(a)) * u * 0.55, u * 0.35, col, a, true)
-			"heli", "chopper":
-				draw_line(c + Vector2(-u * 1.1, -u * 0.55), c + Vector2(u * 1.1, -u * 0.55), col, 2.0)
-				draw_line(c + Vector2(0, -u * 0.55), c + Vector2(0, -u * 0.25), col, 2.0)
-				draw_colored_polygon(PackedVector2Array([c + Vector2(-u * 0.6, -u * 0.25), c + Vector2(u * 0.3, -u * 0.25),
-					c + Vector2(u * 0.55, u * 0.15), c + Vector2(u * 0.2, u * 0.35), c + Vector2(-u * 0.6, u * 0.3)]), col)
-				draw_line(c + Vector2(-u * 0.6, 0), c + Vector2(-u * 1.1, -u * 0.1), col, 2.5)
-				if id == "chopper":
-					draw_line(c + Vector2(u * 0.4, u * 0.25), c + Vector2(u * 0.9, u * 0.75), Color(1.0, 0.86, 0.4), 2.0)
-			"gunship":
-				_plane(c, u, col, 0.0, false)
-				draw_line(c + Vector2(-u * 0.2, u * 0.1), c + Vector2(-u * 0.9, u * 0.9), Color(1.0, 0.86, 0.4), 2.0)
-			"cruise":
-				draw_line(c + Vector2(-u, u * 0.5), c + Vector2(u, -u * 0.5), col, 4.0)
-				draw_line(c + Vector2(-u * 0.2, u * 0.1), c + Vector2(-u * 0.5, -u * 0.35), col, 2.0)
-			"armour":
-				draw_rect(Rect2(c + Vector2(-u * 0.9, 0), Vector2(u * 1.8, u * 0.55)), col)
-				draw_rect(Rect2(c + Vector2(-u * 0.4, -u * 0.35), Vector2(u * 0.8, u * 0.4)), col)
-				draw_line(c + Vector2(u * 0.3, -u * 0.18), c + Vector2(u * 1.1, -u * 0.3), col, 3.0)
-				draw_arc(c - Vector2(0, u * 0.9), u * 0.6, PI, TAU, 14, col, 1.5)
-			"jugg":
-				draw_circle(c - Vector2(0, u * 0.45), u * 0.38, col)
-				draw_rect(Rect2(c + Vector2(-u * 0.6, -u * 0.05), Vector2(u * 1.2, u * 0.95)), col)
-				draw_rect(Rect2(c + Vector2(-u * 0.25, -u * 0.6), Vector2(u * 0.5, u * 0.12)), Color(0.04, 0.06, 0.08))
-			"emp":
-				draw_colored_polygon(PackedVector2Array([c + Vector2(u * 0.15, -u), c + Vector2(-u * 0.5, u * 0.1),
-					c + Vector2(0, u * 0.1), c + Vector2(-u * 0.15, u), c + Vector2(u * 0.5, -u * 0.1),
-					c + Vector2(0, -u * 0.1)]), Color(0.6, 0.85, 1.0))
-			"tacnuke", "stratnuke":
-				draw_circle(c, u * 0.25, col)
-				for k in 3:
-					var a2: float = TAU * float(k) / 3.0 - PI * 0.5
-					draw_colored_polygon(PackedVector2Array([c + Vector2(cos(a2 - 0.5), sin(a2 - 0.5)) * u * 0.4,
-						c + Vector2(cos(a2 - 0.5), sin(a2 - 0.5)) * u, c + Vector2(cos(a2 + 0.5), sin(a2 + 0.5)) * u,
-						c + Vector2(cos(a2 + 0.5), sin(a2 + 0.5)) * u * 0.4]),
-						Color(1.0, 0.35, 0.25) if id == "stratnuke" else Color(1.0, 0.75, 0.25))
-			_:
-				draw_circle(c, u * 0.4, col)
-	## A small aeroplane from above, nose up the icon: delta for a drone.
-	func _plane(c: Vector2, u: float, col: Color, turn: float, drone: bool) -> void:
-		var pts := PackedVector2Array()
-		if drone:
-			pts = PackedVector2Array([Vector2(0, -u), Vector2(u, u * 0.5), Vector2(0, u * 0.2), Vector2(-u, u * 0.5)])
-		else:
-			pts = PackedVector2Array([Vector2(0, -u), Vector2(u * 0.12, -u * 0.3), Vector2(u, 0),
-				Vector2(u * 0.12, u * 0.1), Vector2(u * 0.08, u * 0.6), Vector2(u * 0.4, u * 0.85),
-				Vector2(-u * 0.4, u * 0.85), Vector2(-u * 0.08, u * 0.6), Vector2(-u * 0.12, u * 0.1),
-				Vector2(-u, 0), Vector2(-u * 0.12, -u * 0.3)])
-		var out := PackedVector2Array()
-		for p in pts:
-			out.append(c + p.rotated(turn))
-		draw_colored_polygon(out, col)
+		KillFeed.draw_streak(self, id, c, s * 0.30, col, Color(0.04, 0.06, 0.08))

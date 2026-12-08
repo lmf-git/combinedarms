@@ -357,6 +357,8 @@ class _EmpStatic extends Control:
 static func bullet(world: Node, pos: Vector3, vel: Vector3, owner: Node, dmg: float,
 		team: int, glow := 1.0, life := 1.4, drag := 0.0011, pen := 0.0) -> Tracer:
 	var t := Tracer.new()
+	# what the kill feed is to put it down to, if not the gun (a sentry's)
+	t.cause = KillFeed.cause
 	t.pen = pen
 	t.heavy = pen >= 1.0
 	t.vel = vel

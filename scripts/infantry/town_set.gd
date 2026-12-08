@@ -187,6 +187,15 @@ static func crush(at: Vector3, r: float, push: Vector3) -> int:
 			n += 1
 	return n
 
+## The parked cars and vans still standing, as a set of their meshes.
+func _car_nodes() -> Dictionary:
+	var out := {}
+	for id in _breaks:
+		var e: Array = _breaks[id]
+		if (e[1] == "car" or e[1] == "truck") and is_instance_valid(e[0]):
+			out[e[0]] = true
+	return out
+
 func _smash(id: int, push: Vector3) -> void:
 	scarred = true
 	var entry: Array = _breaks[id]
@@ -208,8 +217,8 @@ func _smash(id: int, push: Vector3) -> void:
 	Sfx.play_at(world, "thump", at, -4.0, randf_range(1.2, 1.6), 300.0)
 	shatter_on(mi)
 	if kind == "car" or kind == "truck":
-		# flattened where it stands
-		mi.scale = Vector3(1.08, 0.42, 1.05)
+		# run over: the roof folded down and the tyres burst (`CarWreck`)
+		CarWreck.make(mi, "crushed", push)
 		return
 	if kind == "tree":
 		mi.global_transform = Transform3D(Basis(Vector3.UP.cross(dir).normalized(), deg_to_rad(84.0))
@@ -292,6 +301,7 @@ func flatten(at: Vector3, r: float) -> int:
 	if Vector2(at.x - centre.x, at.z - centre.y).length() > HALF + r + 60.0:
 		return 0
 	var down := {}
+	var cars: Dictionary = _car_nodes()
 	for c in get_children():
 		var mi := c as MeshInstance3D
 		if mi == null or mi.has_meta("flat"):
@@ -302,6 +312,10 @@ func flatten(at: Vector3, r: float) -> int:
 		mi.set_meta("flat", true)
 		down[mi] = true
 		shatter_on(mi, false)
+		if cars.has(mi):
+			# a car is a car still, burnt and pressed down (`CarWreck`)
+			CarWreck.make(mi, "pressed", p - at)
+			continue
 		# pressed into its own footprint, and thrown a little out of true
 		var b: Basis = mi.global_transform.basis.rotated(Vector3.UP, randf_range(-0.3, 0.3))
 		mi.global_transform = Transform3D(b.scaled(Vector3(1.08, 0.1, 1.08)), p)
@@ -1322,6 +1336,11 @@ func _fall_props() -> void:
 		m.set_meta("flat", true)
 		shatter_on(m)
 		var p: Vector3 = m.global_position
+		if e[1] == "car" or e[1] == "truck":
+			# blown up: a burnt-out shell on its rims (`CarWreck`)
+			CarWreck.make(m, "burnt")
+			Effects.dust(world, p + Vector3(0, 0.6, 0), 1.6)
+			continue
 		var b: Basis = m.global_transform.basis.rotated(Vector3.UP, randf_range(-0.25, 0.25))
 		m.global_transform = Transform3D(b.scaled(Vector3(1.04, PROP_HEAP, 1.04)), p)
 		Effects.dust(world, p + Vector3(0, 0.6, 0), 1.6)

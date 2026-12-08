@@ -842,6 +842,45 @@ and you become a child of that hold, so you inherit the aircraft's motion
 exactly — walk around while it manoeuvres and nothing slides. Walk off the open
 ramp and you are handed back to the world with the aircraft's velocity.
 
+Inside, everything asks the same space (`HoldSpace`): the floors, stairs,
+crates, roof and side door a man walks by are what a grenade bounces off and
+what a round fired in there hits -- the wall you can see, which also takes the
+hit for the aircraft. You run in a hold as anywhere else (`SHIFT`), and a
+vehicle carried in one can be got back into after getting out of it (`U`).
+`--holdfire`, `--holdnade` and `--holdcar` (with `--preset=free:c130`) check
+the three.
+
+Rounds go through an aircraft's skin by calibre: a rifle round fired at the
+side of a transport goes in and hits whoever is standing behind it, a pistol
+round stops in the skin, and a sniper's round crosses the hold and comes out
+of the far side. `--holdfire` checks all three.
+
+A kill made through a wall or a skin is a wallbang, and the kill feed shows a
+brick wall after the weapon. A kill by a killstreak shows that streak's mark
+(the one on the deploy menu): the sentry, the dogs, the attack helicopter, the
+gunship, the switchblades, white phosphorus and the rest, not the caller's
+gun or a generic burst. `--feedtest --preset=cqb` checks both;
+`--feedshot=DIR` (windowed) takes pictures of the feed.
+
+Trees and rocks within about seventy metres of you, on foot or driving, are
+solid (`NearScatter`): a trunk stops a man, a car and a round. The boxes are
+moved along with you rather than made anew, so the obstacle field does not grow
+as you travel; bushes stay soft. The airfield fence is solid between its posts
+to anything walked or driven into it, and open to rounds, as chain link is.
+`--scattertest --jet=foot --preset=ramp` checks both.
+
+The fence is chain link you can see through, and a vehicle driven into it
+knocks that panel flat (a new match stands it up again;
+`--fenceshot=DIR --jet=foot --preset=ramp` takes pictures). A parked car that
+is destroyed keeps its own shape (`CarWreck`): run over, its roof folds down
+onto the doors; blown up, it is a burnt-out shell down on its rims, burning and
+then smoking. `--wreckshot=DIR --preset=cqb` takes pictures of each.
+
+Up out of the seat of a transport in flight, the seats are left empty -- the
+autopilot is flying it -- and the hint on the flight deck says where the
+stairs down to the hold are. `--seatwalk --preset=free:c17` walks it: off the
+flight deck, down to the hold, into a vehicle carried there, firing on the way.
+
 ## Controls
 
 | | |

@@ -274,10 +274,28 @@ func _process(_dt: float) -> void:
 	var gone: float = 0.0 if _born == Vector3.INF else _born.distance_to(global_position)
 	_mi.scale = Vector3(s, s, clampf(gone / _len, 0.001, 1.0))
 
+## What the kill feed puts a kill by this round down to, if not the gun in
+## the shooter's hands: whatever was being fired when it was made.
+var cause := ""
+## Through a wall, or the skin of something, on its way: a kill it makes from
+## here on is a wallbang.
+var walled := false
+
 func _physics_process(delta: float) -> void:
 	var _pb := Sim.prof_at()
+	var was_cause: String = KillFeed.cause
+	var was_wall: bool = KillFeed.wall
+	if cause != "":
+		KillFeed.cause = cause
+	KillFeed.wall = walled
 	_fly(delta)
+	KillFeed.cause = was_cause
+	KillFeed.wall = was_wall
 	Sim.prof_end(&"fx.bullet", _pb)
+
+func _through() -> void:
+	walled = true
+	KillFeed.wall = true
 
 func _fly(delta: float) -> void:
 	life -= delta
@@ -418,6 +436,63 @@ func _aboard() -> Node:
 		return o if is_instance_valid(o) else null
 	return null
 
+## What a round's calibre (`pen`) pays to go through an aircraft's skin and
+## the lining inside it: a pistol, a PDW or a shotgun's pellets stop in it; a
+## rifle round goes in, and has enough left to come out the far side; a
+## sniper's round goes through a man in there as well, and a fifty through
+## nearly everything.
+const SKIN_COST := 0.12
+## The aircraft a round has come out of the far side of: not hit again by its
+## own skin on the way out.
+var _out_of: Node = null
+
+## Where a round going `dir` through the skin of `ac` at `at` comes out into
+## its hold's open space, or INF if there is none within reach -- it went into
+## the structure, the wing root, an engine: it stops there.
+func _through_skin(ac: Aircraft, at: Vector3, dir: Vector3) -> Vector3:
+	var hold: Node3D = ac.hold_node()
+	var inv: Transform3D = hold.global_transform.affine_inverse()
+	for k in range(1, 31):
+		var q: Vector3 = at + dir * (0.05 * float(k))
+		if HoldSpace.at(hold, ac, inv * q) == HoldSpace.OPEN:
+			return q + dir * 0.02
+	return Vector3.INF
+
+## Past a wall met inside a hold, going `dir` from `at`: [where, out of the
+## aircraft] -- open hold again past something thin, or out in the air past
+## the skin -- or empty if it is too much to go through.
+func _past_wall(ac: Aircraft, hold: Node3D, at: Vector3, dir: Vector3) -> Array:
+	var inv: Transform3D = hold.global_transform.affine_inverse()
+	var ainv: Transform3D = ac.global_transform.affine_inverse()
+	for k in range(1, 31):
+		var q: Vector3 = at + dir * (0.05 * float(k))
+		var lq: Vector3 = inv * q
+		var st: int = HoldSpace.at(hold, ac, lq)
+		if st == HoldSpace.OPEN and k <= 12:
+			return [q + dir * 0.02, false]
+		if not ac.in_fuselage(ainv * q) and not Effects._in_hold_skin(ac, q):
+			return [q + dir * 0.02, true]
+	return []
+
+## The hold or cabin the round was fired in, while it is still in it.
+var _hold_done := false
+var _hold_node: Node3D = null
+var _hold_owner: Node = null
+
+func _hold() -> Node3D:
+	if _hold_done:
+		return null
+	if _hold_node == null:
+		if not (is_instance_valid(shooter) and shooter is Walker and (shooter as Walker).frame != null):
+			_hold_done = true
+			return null
+		_hold_node = (shooter as Walker).frame
+		_hold_owner = (shooter as Walker).frame_owner
+	if not is_instance_valid(_hold_node):
+		_hold_done = true
+		return null
+	return _hold_node
+
 func _small_step(from: Vector3, to_in: Vector3) -> bool:
 	var a := from
 	for layer in 6:
@@ -448,6 +523,21 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	# the road is as safe from the round as whatever is behind a wall
 	var dirt: float = _ground_t(from, to_in)
 	var cut: float = minf(wall, dirt)
+	# Fired inside an aircraft: its floor, sides, roof and cargo, as the men
+	# walking in it have them (`HoldSpace`). They were not in the field at
+	# all, and a round fired down the hold went out through the side.
+	var hold_n := Vector3.ZERO
+	var hold_node: Node3D = _hold()
+	if hold_node != null:
+		var inv: Transform3D = hold_node.global_transform.affine_inverse()
+		var hs: Dictionary = HoldSpace.segment(hold_node, _hold_owner, inv * from, inv * to_in)
+		if bool(hs["out"]) or float(hs["t"]) >= 1.0 and HoldSpace.at(hold_node, _hold_owner,
+				inv * from) != HoldSpace.OPEN:
+			# out of the door or off the ramp: the world's from here on
+			_hold_done = true
+		elif float(hs["t"]) < cut:
+			cut = float(hs["t"])
+			hold_n = (hold_node.global_transform.basis * (hs["n"] as Vector3)).normalized()
 	if cut < 1.0:
 		stop = from.lerp(to_in, cut)
 	# a grenade in the air, or on the ground, in the round's way
@@ -551,6 +641,12 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	var hh: Array = Effects.hull_hit(from, stop)
 	# (not the skin in front of a crewman the round has already found: a
 	# rifle round goes through a fuselage, or the glass, into the man)
+	# Fired inside it, its inside is what it meets (`HoldSpace`, above), not
+	# the outside of the skin: up on a flight deck in the nose, where the
+	# fuselage narrows, the skin's shape had the man outside it and every
+	# round stopped half a metre from the muzzle.
+	if hh[1] != null and ((hold_node != null and hh[1] == _hold_owner) or hh[1] == _out_of):
+		hh = [2.0, null]
 	if hh[1] != null and float(hh[0]) < best_t and hh[1] != crew_node:
 		best = hh[1]
 		best_t = float(hh[0])
@@ -565,6 +661,38 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			var rat: Vector3 = from.lerp(rag_to, float(rh[0]))
 			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, dmg)
 			Effects.blood(world, rat)
+	# into the inside of the aircraft he is in, and nobody in the way: the
+	# aircraft takes it, where the round met it -- the wall he can see, not
+	# the outside of the skin a metre beyond it
+	# Through what it met in there, with the calibre for it: a seat, a
+	# partition, or the skin on the far side and out into the air again.
+	if best == null and hold_n != Vector3.ZERO and pen >= SKIN_COST and is_instance_valid(_hold_owner) \
+			and _hold_owner is Aircraft:
+		var dir_n: Vector3 = vel.normalized()
+		var past: Array = _past_wall(_hold_owner as Aircraft, hold_node, stop, dir_n)
+		if not past.is_empty():
+			var frac2: float = 0.012 if _hold_owner is Helicopter else 0.006
+			_hold_owner.take_hit(dmg * frac2, shooter if is_instance_valid(shooter) else null)
+			Effects.bullet_impact(world, stop - dir_n * 0.01, true, dir_n, hold_n, hold_node)
+			pen -= SKIN_COST
+			dmg *= 0.85
+			_through()
+			if bool(past[1]):
+				# out of the aircraft: the world's from here, and a hole in
+				# the outside where it came out
+				_hold_done = true
+				_out_of = _hold_owner
+				Effects.bullet_impact(world, past[0], true, dir_n, dir_n, _hold_owner as Node3D)
+			_resume = past[0]
+			return 2
+	if best == null and hold_n != Vector3.ZERO and is_instance_valid(_hold_owner) \
+			and _hold_owner is Aircraft:
+		best = _hold_owner
+		best_t = 1.0
+		best_k = 1.0
+		best_rotor = -1
+	elif hold_n != Vector3.ZERO and best != null and best_t >= 1.0:
+		best = null
 	if best != null:
 		var where := from.lerp(stop, clampf(best_t, 0.0, 1.0))
 		ended_at = where
@@ -617,6 +745,22 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			var dead_now: bool = was_alive and best.has_method("is_alive") \
 				and not best.is_alive()
 			shooter.hit_confirm(best_k > 1.5, dead_now)
+		# Into an aircraft with an inside to it, from outside: the skin is a
+		# couple of millimetres of aluminium and a lining, and a round with
+		# the calibre for it goes on through into the hold -- and whoever is
+		# in there -- as anything fired in there does (`_hold`, `HoldSpace`).
+		if best is Aircraft and best != _hold_owner and pen >= SKIN_COST \
+				and (best as Aircraft).hold_node() != null:
+			var inside: Vector3 = _through_skin(best as Aircraft, where, vel.normalized())
+			if inside != Vector3.INF:
+				pen -= SKIN_COST
+				_through()
+				dmg *= 0.85
+				_hold_node = (best as Aircraft).hold_node()
+				_hold_owner = best
+				_hold_done = false
+				_resume = inside
+				return 2
 		# through him and on, if it has it left to give
 		if flesh and pen >= MAN_COST:
 			pen -= MAN_COST
@@ -624,6 +768,13 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			_struck.append(best)
 			_resume = where
 			return 2
+		queue_free()
+		return 1
+	if hold_n != Vector3.ZERO:
+		# into the inside of the aircraft: a hole in it, which goes with it
+		Effects.bullet_impact(world, stop - vel.normalized() * 0.01, true, vel.normalized(),
+			hold_n, hold_node)
+		ended_at = stop
 		queue_free()
 		return 1
 	if cut < 1.0:
@@ -637,6 +788,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			var thick: float = (wall_exit - wall) * span * (0.3 if wall_soft else 1.0)
 			if is_finite(thick) and thick <= pen:
 				pen -= thick
+				_through()
 				dmg *= 0.8
 				vel *= 0.92
 				var out: Vector3 = from.lerp(to_in, wall_exit) + dir * 0.03
