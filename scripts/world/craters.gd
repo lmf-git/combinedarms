@@ -186,6 +186,7 @@ static func nuke(at: Vector3, lethal: float) -> void:
 
 ## A crater `r` across the bowl and `depth` deep at `at` (on the ground).
 static func dig(at: Vector3, r: float, depth: float) -> void:
+	TownSet.scar_at(at)
 	# one into another makes the one deeper and wider, not two
 	var best := -1
 	var bd := INF

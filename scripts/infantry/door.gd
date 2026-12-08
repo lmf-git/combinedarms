@@ -136,6 +136,8 @@ func smash(push: Vector3) -> void:
 	if state == GONE:
 		return
 	state = GONE
+	if is_inside_tree():
+		TownSet.scar_at(global_position)
 	_clear_box()
 	var world: Node = get_tree().current_scene
 	Sfx.play_at(world, "impact_hard", global_position + Vector3(0, 1.1, 0), -2.0,

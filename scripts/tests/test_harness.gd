@@ -417,6 +417,7 @@ func tick_after_street(delta: float) -> void:
 	town_ground_tests.tick_ramp_ground()
 	town_ground_tests.tick_road_ride()
 	town_ground_tests.tick_span_bodies()
+	town_ground_tests.tick_mend_test()
 	town_ground_tests.tick_junctions()
 	range_tests.tick_range_listen()
 	range_tests.tick_range_cam()

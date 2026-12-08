@@ -1306,12 +1306,19 @@ impl Terra {
     /// The bridge decks: an Array of PackedVector2Array, and an Array of
     /// PackedByteArray, one per deck, 1 where a segment has come down.
     #[func]
-    fn nav_set_decks(&self, lines: Array<Variant>, cuts: Array<Variant>) {
+    fn nav_set_decks(&self, lines: Array<Variant>, tops: Array<Variant>, cuts: Array<Variant>) {
         let mut ls = Vec::new();
+        let mut ys = Vec::new();
         let mut cs = Vec::new();
         for i in 0..lines.len() {
             let pl: PackedVector2Array = lines.at(i).try_to().unwrap_or_default();
             ls.push(pl.as_slice().iter().map(|p| [p.x, p.y]).collect::<Vec<_>>());
+            let ty: PackedFloat32Array = if i < tops.len() {
+                tops.at(i).try_to().unwrap_or_default()
+            } else {
+                PackedFloat32Array::new()
+            };
+            ys.push(ty.as_slice().to_vec());
             let cb: PackedByteArray = if i < cuts.len() {
                 cuts.at(i).try_to().unwrap_or_default()
             } else {
@@ -1319,7 +1326,7 @@ impl Terra {
             };
             cs.push(cb.as_slice().iter().map(|b| *b != 0).collect::<Vec<_>>());
         }
-        nav::set_decks(ls, cs);
+        nav::set_decks(ls, ys, cs);
     }
 
     /// Forget every cost tile: the chart moved or the world was built again.
@@ -1331,7 +1338,7 @@ impl Terra {
     /// Find a ground route on the pool, for `who` 0 (on foot) or 1 (wheels).
     #[func]
     fn nav_ground(&self, id: i64, who: i64, from: Vector3, to: Vector3) {
-        nav::request_ground(id, who.clamp(0, 1) as usize, from.x, from.z, to.x, to.z);
+        nav::request_ground(id, who.clamp(0, 1) as usize, from.x, from.y, from.z, to.x, to.y, to.z);
     }
 
     /// Find an air route on the pool: `threats` is x, z, radius each.
@@ -1360,10 +1367,11 @@ impl Terra {
 
     /// Ground route now, on this thread, for a test that wants to time it.
     #[func]
-    fn nav_ground_now(&self, who: i64, from: Vector3, to: Vector3) -> PackedVector2Array {
-        let (pts, _) = nav::ground_route(who.clamp(0, 1) as usize, from.x, from.z, to.x, to.z);
-        let v: Vec<Vector2> = pts.iter().map(|p| Vector2::new(p[0], p[1])).collect();
-        PackedVector2Array::from(v.as_slice())
+    fn nav_ground_now(&self, who: i64, from: Vector3, to: Vector3) -> PackedVector3Array {
+        let (pts, _) = nav::ground_route(who.clamp(0, 1) as usize, from.x, from.y, from.z,
+            to.x, to.y, to.z);
+        let v: Vec<Vector3> = pts.iter().map(|p| Vector3::new(p[0], p[1], p[2])).collect();
+        PackedVector3Array::from(v.as_slice())
     }
 
     /// The same, for a whole batch of points at once.

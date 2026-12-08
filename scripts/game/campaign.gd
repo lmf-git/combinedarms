@@ -36,7 +36,7 @@ const MISSIONS := [
 		"script": "res://scripts/game/missions/dark_water.gd",
 		"blurb": "A freighter is running the guidance sets for their SAM belt across the gulf in a storm. Fast-rope onto her stern, take the bridge and stop her engines, fight forward over the containers into the hold, and sink the cargo with her."},
 	{"id": "high_pasture", "title": "HIGH PASTURE", "kind": "foot", "vehicle": "foot",
-		"town": 5, "weather": "clear", "hour": 23.6, "kit": ["carbine", "smg"],
+		"town": 5, "weather": "clear", "hour": 23.6, "kit": ["carbine", "smg"], "quiet": true,
 		"when": "Day 0 — 23:40", "who": "Cpl. Reyes, 2nd Recon Platoon",
 		"script": "res://scripts/game/missions/high_pasture.gd",
 		"blurb": "The man who told us about the freighter has been taken, and is held in a hill village until morning. In with the partisans in the dark, quietly while it lasts, and walk him out to the helicopter."},
@@ -222,6 +222,7 @@ func begin(w: World, i: int) -> void:
 	CqbMatch.enemy_dmg = float(DIFF_DMG[difficulty])
 	CqbMatch.enemy_skill = float(DIFF_SKILL[difficulty])
 	CqbMatch.campaign_kit = (spec["kit"] as Array).duplicate()
+	CqbMatch.campaign_quiet = bool(spec.get("quiet", false))
 	lives = int(DIFF_LIVES[difficulty])
 	var sites: Array = world.scenery.sites if is_instance_valid(world.scenery) else []
 	if int(spec["town"]) >= 0 and not sites.is_empty():

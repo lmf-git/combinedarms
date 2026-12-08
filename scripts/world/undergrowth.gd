@@ -482,6 +482,14 @@ func bury(at: Vector3, reach: float) -> void:
 					_ask(int(parts[0]), int(parts[1]), int(parts[2]), key)
 				break
 
+## The ground mended for a new match: nothing cleared any more, and every
+## tile laid out again with what grows there.
+func mend() -> void:
+	if _cleared.is_empty():
+		return
+	_cleared.clear()
+	recharted()
+
 ## The chart has moved: everything laid out is in the old numbers.
 func recharted() -> void:
 	_gen += 1

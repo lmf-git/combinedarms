@@ -444,6 +444,11 @@ var _near_drop: Node3D = null
 ## CTRL down arrives as the *right* button, so a crouch that had to be held
 ## turned every shot fired from it into nothing at all.
 var stance := 0
+
+## His body, from above a step to the top of his head, inside a bridge deck.
+func _in_deck(at: Vector3) -> bool:
+	var top: float = [1.75, 1.0, 0.8][clampi(stance, 0, 2)]
+	return Sim.roads.deck_overlaps(at, BODY_R, Sim.roads.BRIDGE_STEP + 0.1, top)
 var prone := false
 ## On a wall: which structure, the face he is on, and the view he had before.
 var _wall := -1
@@ -1150,6 +1155,20 @@ func _tick_walk_p(delta: float) -> void:
 		if not on_floor and Sim.held(&"jump") and wish.dot(fwd) > 0.3 and not chute \
 				and climb._begin_traverse(fwd, false):
 			return
+	# A bridge's deck, where it comes down low enough to walk into or jump up
+	# under: not in the obstacle field, so asked here. Already in one -- put
+	# down there -- he is let walk out of it.
+	if _in_deck(global_position) and not _in_deck(was):
+		var dx := Vector3(global_position.x, global_position.y, was.z)
+		var dz := Vector3(was.x, global_position.y, global_position.z)
+		if not _in_deck(dx) and Obstacles.blocks(dx, BODY_R) < 0:
+			global_position = dx
+		elif not _in_deck(dz) and Obstacles.blocks(dz, BODY_R) < 0:
+			global_position = dz
+		else:
+			global_position = was
+			# a head against the girder stops the jump
+			vel.y = minf(vel.y, 0.0)
 
 	# ground contact, with a landing that can hurt
 	_fall_peak = minf(_fall_peak, vel.y)

@@ -65,14 +65,34 @@ func sweep() -> void:
 						props.append(String(pr["name"]))
 				k = "(%s)" % ",".join(props)
 		swept[k] = int(swept.get(k, 0)) + 1
+		# and still from now: freed at the end of the frame, it ran until
+		# then, into whatever the new match had already put back
+		n.process_mode = Node.PROCESS_MODE_DISABLED
 		n.queue_free()
 	_spawned.clear()
 	# Anything parented somewhere else that still belongs to the match.
 	for n in world.get_tree().get_nodes_in_group(&"transient"):
 		if is_instance_valid(n) and not n.is_queued_for_deletion():
+			n.process_mode = Node.PROCESS_MODE_DISABLED
 			n.queue_free()
 	if verbose and not swept.is_empty():
 		print("[sweep] %s" % str(swept))
+
+## The world as it was built, for the next match: what the last one broke,
+## burned, dug or brought down put back. The world is built once, at boot, and
+## a restart used to begin in the ruins of the match before -- the town still
+## down, the craters still open, the bridge still in the river. Like the
+## fleet's refit below: furniture, not state.
+func mend_world() -> void:
+	var fixed: int = Obstacles.mend()
+	var towns: int = world.street_fight.mend_towns() if world.street_fight != null else 0
+	var holes: int = Craters.list.size()
+	Craters.clear()
+	var put: int = world.scenery.mend() if is_instance_valid(world.scenery) else 0
+	Effects.clear_holes()
+	if verbose or fixed + towns + holes + put > 0:
+		print("[sweep] world mended: %d boxes, %d towns, %d craters, %d pieces of scenery" % [
+			fixed, towns, holes, put])
 
 func clear_mission() -> void:
 	# a campaign mission's script and its screens go with it
@@ -86,6 +106,7 @@ func clear_mission() -> void:
 	world.race = null
 	CqbMatch.scripted = false
 	CqbMatch.campaign_kit = []
+	CqbMatch.campaign_quiet = false
 	# The rocket and its pad go with the mission, and time goes back to normal.
 	if is_instance_valid(world.rocket):
 		world.rocket.mount(false)
@@ -182,6 +203,7 @@ func clear_mission() -> void:
 	world.mode = null
 	world.hud.mode = null
 	if is_instance_valid(world.cqb):
+		world.cqb.process_mode = Node.PROCESS_MODE_DISABLED
 		world.cqb.queue_free()
 	world.cqb = null
 	if is_instance_valid(world.deploy_ui):
@@ -210,3 +232,5 @@ func clear_mission() -> void:
 	world.vision_fx.clear_flash()
 	if world.net != null and world.net.active:
 		world.net.match_reset()
+	# last, with everything of the old match stopped: the country put back
+	mend_world()

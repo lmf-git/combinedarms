@@ -629,6 +629,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	if cut < 1.0:
 		var dir: Vector3 = vel.normalized()
 		var face_n: Vector3 = Obstacles.normal_at(wall_id, stop) if wall <= dirt else Vector3.UP
+		if face_n == Vector3.ZERO:
+			face_n = -dir          # a bridge deck: not an entry in the field
 		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n)
 		if wall <= dirt and pen > 0.0:
 			var span: float = from.distance_to(to_in)

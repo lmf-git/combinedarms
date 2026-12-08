@@ -1079,6 +1079,129 @@ func bridge_headroom(x: float, z: float, r: float, ground := NAN, banks := true)
 			best = minf(best, maxf(under - ground, 0.0))
 	return best
 
+## How far along the line from `from` to `to` (0 to 1) it first meets a road
+## bridge's deck -- the running surface and the girder under it, the same box
+## per span `Obstacles` gives the physics -- or 1.0 when it meets none. Rounds
+## and sight lines are asked of `Obstacles.segment`, and the decks are not in
+## the obstacle field, so a man under a viaduct was shot through it, and the
+## men on it saw him through it and fired.
+func deck_segment(from: Vector3, to: Vector3) -> float:
+	if road_bridges.is_empty() or not from.is_finite() or not to.is_finite():
+		return 1.0
+	if not is_same(_deck_src, road_bridges):
+		_index_bridge_decks()
+	var slo := Vector2(minf(from.x, to.x), minf(from.z, to.z))
+	var shi := Vector2(maxf(from.x, to.x), maxf(from.z, to.z))
+	var d := to - from
+	var best := 1.0
+	var half_h := BRIDGE_GIRDER * 0.5
+	for b in _deck_idx:
+		var lo: Vector2 = b["lo"]
+		var hi: Vector2 = b["hi"]
+		if shi.x < lo.x or slo.x > hi.x or shi.y < lo.y or slo.y > hi.y:
+			continue
+		var pts: PackedVector2Array = b["pts"]
+		var ys: PackedFloat32Array = b["ys"]
+		var bi: int = int(b["bi"])
+		var last := pts.size() - 2
+		for i in pts.size() - 1:
+			var a2: Vector2 = pts[i]
+			var c2: Vector2 = pts[i + 1]
+			var run := a2.distance_to(c2)
+			if run < 0.5:
+				continue
+			var dir := (c2 - a2) / run
+			if i == 0:
+				a2 -= dir * BRIDGE_LAP
+			if i == last:
+				c2 += dir * BRIDGE_LAP
+			# the flat box round the span first: most spans are nowhere near
+			var m := BRIDGE_HALF
+			if shi.x < minf(a2.x, c2.x) - m or slo.x > maxf(a2.x, c2.x) + m \
+					or shi.y < minf(a2.y, c2.y) - m or slo.y > maxf(a2.y, c2.y) + m:
+				continue
+			if is_cut(bi, i):
+				continue
+			var ta := Vector3(a2.x, ys[i] - Sim.planet_drop(a2.x, a2.y), a2.y)
+			var tc := Vector3(c2.x, ys[i + 1] - Sim.planet_drop(c2.x, c2.y), c2.y)
+			var fwd := (tc - ta).normalized()
+			var across := Vector3(dir.y, 0.0, -dir.x)
+			var up := fwd.cross(across).normalized()
+			var centre := (ta + tc) * 0.5 - up * half_h
+			var ext := Vector3(BRIDGE_HALF, half_h, ta.distance_to(tc) * 0.5)
+			# slab test in the span's own frame
+			var o := from - centre
+			var axes := [across, up, fwd]
+			var t0 := 0.0
+			var t1 := best
+			var miss := false
+			for k in 3:
+				var ax: Vector3 = axes[k]
+				var p: float = o.dot(ax)
+				var v: float = d.dot(ax)
+				var e: float = ext[k]
+				if absf(v) < 1e-9:
+					if absf(p) > e:
+						miss = true
+						break
+					continue
+				var u0: float = (-e - p) / v
+				var u1: float = (e - p) / v
+				if u0 > u1:
+					var sw := u0
+					u0 = u1
+					u1 = sw
+				t0 = maxf(t0, u0)
+				t1 = minf(t1, u1)
+				if t0 > t1:
+					miss = true
+					break
+			# a line that starts inside the deck is stopped where it starts:
+			# whoever is in there sees nothing and hits nothing
+			if not miss and t0 < best:
+				best = t0
+	return best
+
+## Does a standing deck -- running surface and girder -- take up any of the
+## column of radius `r` over (p.x, p.z) from `p.y + lo` to `p.y + hi`? A man's
+## body, for walking: the decks are not in the obstacle field, so a soldier
+## crossing under a bridge where it comes down to the bank walked into the
+## girder and stood inside it, seeing and shooting out through the deck.
+func deck_overlaps(p: Vector3, r: float, lo: float, hi: float) -> bool:
+	if road_bridges.is_empty():
+		return false
+	if not is_same(_deck_src, road_bridges):
+		_index_bridge_decks()
+	var q := Vector2(p.x, p.z)
+	for b in _deck_idx:
+		var blo: Vector2 = b["lo"]
+		var bhi: Vector2 = b["hi"]
+		if q.x < blo.x - r or q.x > bhi.x + r or q.y < blo.y - r or q.y > bhi.y + r:
+			continue
+		var pts: PackedVector2Array = b["pts"]
+		var ys: PackedFloat32Array = b["ys"]
+		var bi: int = int(b["bi"])
+		var last := pts.size() - 2
+		for i in pts.size() - 1:
+			var a: Vector2 = pts[i]
+			var c: Vector2 = pts[i + 1]
+			var run := a.distance_to(c)
+			if run < 0.5:
+				continue
+			var dir := (c - a) / run
+			var a2 := a - dir * BRIDGE_LAP if i == 0 else a
+			var c2 := c + dir * BRIDGE_LAP if i == last else c
+			var t: float = clampf((q - a2).dot(dir), 0.0, a2.distance_to(c2))
+			if q.distance_to(a2 + dir * t) > BRIDGE_HALF + r:
+				continue
+			if is_cut(bi, i):
+				continue
+			var f: float = clampf((t - a.distance_to(a2)) / run, 0.0, 1.0)
+			var top: float = lerpf(ys[i], ys[i + 1], f) - Sim.planet_drop(p.x, p.z)
+			if p.y + hi > top - BRIDGE_GIRDER and p.y + lo < top:
+				return true
+	return false
+
 ## The top of a road bridge's deck at (x, z), for something at height `y_ref`:
 ## -1e9 when there is no deck there, or when it is more than a step above.
 func bridge_floor(x: float, z: float, y_ref: float) -> float:

@@ -114,6 +114,8 @@ impl Boxes {
 #[derive(Clone)]
 struct Deck {
     pts: Vec<[f32; 2]>,
+    /// the deck's top at each point, in the world's heights (`Ground::world_y`)
+    ys: Vec<f32>,
     cut: Vec<bool>,
     /// x0, z0, x1, z1 round it, the deck's width out
     bbox: [f32; 4],
@@ -141,6 +143,8 @@ static TILES: Mutex<Option<Tiles>> = Mutex::new(None);
 /// A square of cells, a cost per cell for each of FOOT and WHEELS.
 struct Tile {
     cost: [Vec<u8>; 2],
+    /// `C_GROUND` to `C_HIGH`, per cell, for each of FOOT and WHEELS
+    class: [Vec<u8>; 2],
 }
 
 /// The most fine tiles kept: a tile is two cost bytes a cell, 32 KB.
@@ -187,14 +191,14 @@ fn set_boxes_now(ent: Vec<f32>, dead: &[u8], rects: &[f32], all: bool) {
 }
 
 /// The bridge decks: one polyline each, and a flag per segment that is down.
-pub fn set_decks(lines: Vec<Vec<[f32; 2]>>, cuts: Vec<Vec<bool>>) {
-    let decks: Vec<Deck> = lines.into_iter().zip(cuts).map(|(pts, cut)| {
+pub fn set_decks(lines: Vec<Vec<[f32; 2]>>, tops: Vec<Vec<f32>>, cuts: Vec<Vec<bool>>) {
+    let decks: Vec<Deck> = lines.into_iter().zip(tops).zip(cuts).map(|((pts, ys), cut)| {
         let mut bbox = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         for p in &pts {
             bbox = [bbox[0].min(p[0] - DECK_HALF), bbox[1].min(p[1] - DECK_HALF),
                 bbox[2].max(p[0] + DECK_HALF), bbox[3].max(p[1] + DECK_HALF)];
         }
-        Deck { pts, cut, bbox }
+        Deck { pts, ys, cut, bbox }
     }).collect();
     let mut rects = Vec::new();
     for d in &decks {
@@ -248,14 +252,29 @@ const KERB: f32 = 0.7;
 /// How near a road's middle counts as on it.
 const ROAD_HALF: f32 = 6.0;
 
-fn deck_near(decks: &[Deck], x: f32, z: f32) -> Option<bool> {
-    // Some(true): on a standing deck; Some(false): on one that has come down
+/// What is overhead (or underfoot) at a point: no deck, a span that has come
+/// down, or a standing deck with its top here.
+#[derive(Clone, Copy, PartialEq)]
+enum DeckAt {
+    None,
+    Down,
+    Up(f32),
+}
+
+fn deck_near(decks: &[Deck], x: f32, z: f32) -> DeckAt {
+    deck_within(decks, x, z, DECK_HALF)
+}
+
+/// `deck_near` out to `half` either side of the deck's line.
+fn deck_within(decks: &[Deck], x: f32, z: f32, half: f32) -> DeckAt {
     // a span down anywhere near wins over a standing one beside it: at the
     // joint the cells are both, and the way across the gap began there
     let mut down = false;
     let mut up = false;
+    let mut top = f32::NEG_INFINITY;
     for d in decks {
-        if x < d.bbox[0] || z < d.bbox[1] || x > d.bbox[2] || z > d.bbox[3] {
+        let m = (half - DECK_HALF).max(0.0);
+        if x < d.bbox[0] - m || z < d.bbox[1] - m || x > d.bbox[2] + m || z > d.bbox[3] + m {
             continue;
         }
         for s in 0..d.pts.len().saturating_sub(1) {
@@ -264,30 +283,123 @@ fn deck_near(decks: &[Deck], x: f32, z: f32) -> Option<bool> {
             let l2 = (abx * abx + abz * abz).max(1e-3);
             let t = (((x - a[0]) * abx + (z - a[1]) * abz) / l2).clamp(0.0, 1.0);
             let (px, pz) = (a[0] + abx * t - x, a[1] + abz * t - z);
-            if px * px + pz * pz < DECK_HALF * DECK_HALF {
+            if px * px + pz * pz < half * half {
                 if d.cut.get(s).copied().unwrap_or(false) {
                     down = true;
                 } else {
                     up = true;
+                    if let (Some(ya), Some(yb)) = (d.ys.get(s), d.ys.get(s + 1)) {
+                        top = top.max(ya + (yb - ya) * t);
+                    }
                 }
             }
         }
     }
-    if down { Some(false) } else if up { Some(true) } else { None }
+    if down {
+        DeckAt::Down
+    } else if up {
+        DeckAt::Up(top)
+    } else {
+        DeckAt::None
+    }
 }
+
+// ------------------------------------------------------- over and under a deck
+//
+// A fine cell a deck crosses is two places: the deck, and the ground under
+// it. The search keeps them apart as two layers, and goes from one to the
+// other only where the deck comes down to the ground at its ends. Taken as
+// the deck alone, a man on the valley floor under a bridge was routed along
+// it, and walked up the bank into the girder where the deck meets the ground.
+
+/// No deck over this cell.
+const C_GROUND: u8 = 0;
+/// The deck's end: within a step of the ground, and the way on and off it.
+const C_END: u8 = 1;
+/// Too low over the ground to go under, too high to step onto: the deck only.
+const C_LOW: u8 = 2;
+/// High enough to go under: the deck on top, the ground beneath, both.
+const C_HIGH: u8 = 3;
+/// A deck no higher than this over the ground is stepped onto.
+const DECK_STEP: f32 = 1.0;
+/// A deck lower than this over the ground cannot be gone under: the girder
+/// (1.9 m) and a man, or a vehicle.
+const DECK_CLEAR: [f32; 2] = [1.9 + 2.0, 1.9 + 3.8];
+/// The cost of a cell of deck: a road.
+const DECK_COST: [u8; 2] = [8, 4];
+/// How far either side of its line the deck is drawn (`RoadNet.BRIDGE_HALF`),
+/// and a man's or a vehicle's half width past that: beside the deck, where it
+/// is too low to stand under, the ground is shut too. The deck as somewhere
+/// to walk is narrower (`DECK_HALF`), so as not to route along its very edge.
+const DECK_EDGE: [f32; 2] = [8.5 + 0.5, 8.5 + 2.0];
 
 /// The costs of one cell `size` across with its corner at (x0, z0), sampled at
 /// `n` by `n` points: [foot, wheels].
+/// ...and what kind of place it is for each, as `C_GROUND` to `C_HIGH`. Where
+/// the deck is over the cell, the cost is the deck's unless it is high enough
+/// to go under, when it is the ground's (the deck's is `DECK_COST`).
 fn cell_cost(g: &Ground, kn: &Known, x0: f32, z0: f32, size: f32, n: usize, chart: &sphere::Chart,
+        heights: &[f32], stride: usize, hi: usize, hj: usize) -> ([u8; 2], [u8; 2]) {
+    let cx = x0 + size * 0.5;
+    let cz = z0 + size * 0.5;
+    match deck_near(&kn.decks, cx, cz) {
+        // a gap where one came down
+        DeckAt::Down => ([BLOCKED, BLOCKED], [C_GROUND, C_GROUND]),
+        DeckAt::None => {
+            let mut cost = ground_cost(g, kn, x0, z0, size, n, chart, heights, stride, hi, hj);
+            // just off the deck's walking width, but under its edge
+            if n == 1 {
+                for who in 0..2 {
+                    if let DeckAt::Up(top) = deck_within(&kn.decks, cx, cz, DECK_EDGE[who]) {
+                        let gy = heights[hj * stride + hi].max(heights[hj * stride + hi + 1])
+                            .max(heights[(hj + 1) * stride + hi])
+                            .max(heights[(hj + 1) * stride + hi + 1]);
+                        let over = top - gy;
+                        if top.is_finite() && over > DECK_STEP && over < DECK_CLEAR[who] {
+                            cost[who] = BLOCKED;
+                        }
+                    }
+                }
+            }
+            (cost, [C_GROUND, C_GROUND])
+        }
+        // a coarse cell is a summary: the deck is a road through it
+        DeckAt::Up(_) if n != 1 => (DECK_COST, [C_GROUND, C_GROUND]),
+        DeckAt::Up(top) => {
+            let h00 = heights[hj * stride + hi];
+            let h10 = heights[hj * stride + hi + 1];
+            let h01 = heights[(hj + 1) * stride + hi];
+            let h11 = heights[(hj + 1) * stride + hi + 1];
+            // a cell on the bank at a deck's end can have two metres of
+            // ground in it: the way on only if the deck is a step off the
+            // lowest of it, the way under only if there is room over the
+            // highest
+            let gap = top - h00.min(h10).min(h01).min(h11);
+            let room = top - h00.max(h10).max(h01).max(h11);
+            let under = ground_cost(g, kn, x0, z0, size, n, chart, heights, stride, hi, hj);
+            let mut cost = DECK_COST;
+            let mut class = [C_END; 2];
+            for who in 0..2 {
+                class[who] = if !top.is_finite() || gap <= DECK_STEP {
+                    C_END
+                } else if room < DECK_CLEAR[who] {
+                    C_LOW
+                } else {
+                    cost[who] = under[who];
+                    C_HIGH
+                };
+            }
+            (cost, class)
+        }
+    }
+}
+
+/// A cell's costs as the ground has them, decks aside.
+#[allow(clippy::too_many_arguments)]
+fn ground_cost(g: &Ground, kn: &Known, x0: f32, z0: f32, size: f32, n: usize, chart: &sphere::Chart,
         heights: &[f32], stride: usize, hi: usize, hj: usize) -> [u8; 2] {
     let cx = x0 + size * 0.5;
     let cz = z0 + size * 0.5;
-    // a bridge deck decides it outright: road, or a gap where one came down
-    match deck_near(&kn.decks, cx, cz) {
-        Some(true) => return [8, 4],
-        Some(false) => return [BLOCKED, BLOCKED],
-        None => {}
-    }
     // slope from the corner heights
     let h00 = heights[hj * stride + hi];
     let h10 = heights[hj * stride + hi + 1];
@@ -369,7 +481,7 @@ fn build_tile(ti: i32, tj: i32, size: f32, side: i32, n: usize) -> Tile {
             *h = g.world_y(x0 + i as f32 * size, z0 + j as f32 * size);
         }
     });
-    let rows: Vec<Vec<[u8; 2]>> = (0..s).into_par_iter().map(|j| {
+    let rows: Vec<Vec<([u8; 2], [u8; 2])>> = (0..s).into_par_iter().map(|j| {
         (0..s).map(|i| {
             cell_cost(&g, kn, x0 + i as f32 * size, z0 + j as f32 * size, size, n, &chart,
                 &heights, stride, i, j)
@@ -377,13 +489,17 @@ fn build_tile(ti: i32, tj: i32, size: f32, side: i32, n: usize) -> Tile {
     }).collect();
     let mut foot = Vec::with_capacity(s * s);
     let mut wheel = Vec::with_capacity(s * s);
+    let mut cf = Vec::with_capacity(s * s);
+    let mut cw = Vec::with_capacity(s * s);
     for r in rows {
-        for c in r {
+        for (c, k) in r {
             foot.push(c[0]);
             wheel.push(c[1]);
+            cf.push(k[0]);
+            cw.push(k[1]);
         }
     }
-    Tile { cost: [foot, wheel] }
+    Tile { cost: [foot, wheel], class: [cf, cw] }
 }
 
 /// The fine tiles these keys need, built across the pool where missing.
@@ -565,6 +681,158 @@ fn astar(a: (i32, i32), b: (i32, i32), block: i32, allowed: &Fx<(i32, i32), u32>
     (out, reached)
 }
 
+/// The same search over two layers: 0 the ground, 1 a bridge deck. `cost`
+/// answers a cell's cost on a layer (BLOCKED where that layer is not there),
+/// and `swap` whether the layers meet in a cell -- the end of a deck, where
+/// it comes down to the ground. It starts on whichever of `a_on` is true, and
+/// is there on reaching `b` on any layer of `b_on`.
+#[allow(clippy::too_many_arguments)]
+fn astar_layered(a: (i32, i32), a_on: [bool; 2], b: (i32, i32), b_on: [bool; 2], block: i32,
+        allowed: &Fx<(i32, i32), u32>, cost: &dyn Fn(i32, i32, usize) -> u8,
+        swap: &dyn Fn(i32, i32) -> bool, min_cost: f32, weight: f32, max_nodes: usize)
+        -> (Vec<((i32, i32), usize)>, bool) {
+    let per = (block * block) as usize;
+    let slots = allowed.len();
+    let mut g = vec![f32::INFINITY; slots * per * 2];
+    let mut parent = vec![u32::MAX; slots * per * 2];
+    let idx = |c: (i32, i32)| -> Option<u32> {
+        let bk = (c.0.div_euclid(block), c.1.div_euclid(block));
+        let s = *allowed.get(&bk)?;
+        let lx = c.0.rem_euclid(block);
+        let lz = c.1.rem_euclid(block);
+        Some(s * per as u32 + (lz * block + lx) as u32)
+    };
+    let mut cell_of: Vec<(i32, i32)> = vec![(0, 0); slots * per];
+    for (bk, s) in allowed {
+        for lz in 0..block {
+            for lx in 0..block {
+                cell_of[*s as usize * per + (lz * block + lx) as usize] =
+                    (bk.0 * block + lx, bk.1 * block + lz);
+            }
+        }
+    }
+    let h = |c: (i32, i32)| -> f32 {
+        let dx = (c.0 - b.0).abs() as f32;
+        let dz = (c.1 - b.1).abs() as f32;
+        (dx.max(dz) + (std::f32::consts::SQRT_2 - 1.0) * dx.min(dz)) * min_cost * weight
+    };
+    let (Some(ia), Some(_)) = (idx(a), idx(b)) else { return (Vec::new(), false) };
+    let mut open = BinaryHeap::new();
+    let mut starts = Vec::new();
+    for l in 0..2 {
+        if a_on[l] {
+            let n = ia * 2 + l as u32;
+            g[n as usize] = 0.0;
+            open.push(Open { f: h(a), node: n });
+            starts.push(n);
+        }
+    }
+    if starts.is_empty() {
+        return (Vec::new(), false);
+    }
+    let mut best = starts[0];
+    let mut best_h = h(a);
+    let mut seen = 0usize;
+    let mut reached = false;
+    while let Some(Open { f, node }) = open.pop() {
+        let l = (node & 1) as usize;
+        let c = cell_of[(node >> 1) as usize];
+        let gc = g[node as usize];
+        if f - h(c) > gc + 1e-3 {
+            continue; // stale
+        }
+        if c == b && b_on[l] {
+            best = node;
+            reached = true;
+            break;
+        }
+        let hc = h(c);
+        if hc < best_h {
+            best_h = hc;
+            best = node;
+        }
+        seen += 1;
+        if seen > max_nodes {
+            break;
+        }
+        // up onto the deck, or down off it, where it meets the ground
+        if swap(c.0, c.1) && cost(c.0, c.1, 1 - l) != BLOCKED {
+            let other = node ^ 1;
+            let ng = gc + 0.01;
+            if ng < g[other as usize] {
+                g[other as usize] = ng;
+                parent[other as usize] = node;
+                open.push(Open { f: ng + hc, node: other });
+            }
+        }
+        let here = cost(c.0, c.1, l).max(1) as f32;
+        for &(dx, dz, len) in &DIRS {
+            let nc = (c.0 + dx, c.1 + dz);
+            let Some(ni) = idx(nc) else { continue };
+            let cn = cost(nc.0, nc.1, l);
+            if cn == BLOCKED {
+                continue;
+            }
+            if dx != 0 && dz != 0
+                && (cost(c.0 + dx, c.1, l) == BLOCKED || cost(c.0, c.1 + dz, l) == BLOCKED) {
+                continue;
+            }
+            let nn = ni * 2 + l as u32;
+            let ng = gc + len * 0.5 * (here + cn as f32);
+            if ng < g[nn as usize] {
+                g[nn as usize] = ng;
+                parent[nn as usize] = node;
+                open.push(Open { f: ng + h(nc), node: nn });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut n = best;
+    while n != u32::MAX {
+        out.push((cell_of[(n >> 1) as usize], (n & 1) as usize));
+        if starts.contains(&n) {
+            break;
+        }
+        n = parent[n as usize];
+    }
+    out.reverse();
+    (out, reached)
+}
+
+/// `smooth` for a route over two layers: a straight run stays on one layer,
+/// and every change of layer is kept as a point of its own.
+fn smooth_layered(cells: &[((i32, i32), usize)], cost: &dyn Fn(i32, i32, usize) -> u8)
+        -> Vec<((i32, i32), usize)> {
+    if cells.len() < 3 {
+        return cells.to_vec();
+    }
+    let mut out = vec![cells[0]];
+    let mut i = 0;
+    while i < cells.len() - 1 {
+        let (ci, l) = cells[i];
+        let mut far = i + 1;
+        let mut worst = cost(ci.0, ci.1, l);
+        let lim = (i + 80).min(cells.len() - 1);
+        for j in i + 1..=lim {
+            if cells[j].1 != l {
+                break;
+            }
+            let cj = cells[j].0;
+            worst = worst.max(cost(cj.0, cj.1, l));
+            let w = worst;
+            if line_cells(ci, cj, |x, z| {
+                let c = cost(x, z, l);
+                c != BLOCKED && c <= w
+            }) {
+                far = j;
+            }
+        }
+        out.push(cells[far]);
+        i = far;
+    }
+    out
+}
+
 /// Every cell a straight line from `a` to `b` crosses (cell coordinates).
 fn line_cells(a: (i32, i32), b: (i32, i32), mut f: impl FnMut(i32, i32) -> bool) -> bool {
     let (mut x, mut z) = a;
@@ -629,7 +897,12 @@ fn smooth(cells: &[(i32, i32)], cost: &dyn Fn(i32, i32) -> u8) -> Vec<(i32, i32)
 
 /// A ground route from (ax, az) to (bx, bz) for `who`. Points in x, z; and
 /// whether it reaches the goal (false: as near as it could get).
-pub fn ground_route(who: usize, ax: f32, az: f32, bx: f32, bz: f32) -> (Vec<[f32; 2]>, bool) {
+///
+/// `ay` and `by` are the heights of the two ends, which say -- where a bridge
+/// crosses -- whether each is on the deck or on the ground under it. The
+/// points come back with their heights: the deck's top on a deck.
+pub fn ground_route(who: usize, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32)
+        -> (Vec<[f32; 3]>, bool) {
     let who = who.min(1);
     // --- coarse: the corridor
     let ca = ((ax / COARSE).floor() as i32, (az / COARSE).floor() as i32);
@@ -671,7 +944,26 @@ pub fn ground_route(who: usize, ax: f32, az: f32, bx: f32, bz: f32) -> (Vec<[f32
     // --- fine: inside the corridor round it, grown until it is found
     let fa = ((ax / FINE).floor() as i32, (az / FINE).floor() as i32);
     let fb = ((bx / FINE).floor() as i32, (bz / FINE).floor() as i32);
-    let mut result: (Vec<(i32, i32)>, bool) = (Vec::new(), false);
+    let mut result: (Vec<((i32, i32), usize)>, bool) = (Vec::new(), false);
+    let decks: Vec<Deck> = KNOWN.read().unwrap().as_ref().map(|k| k.decks.clone()).unwrap_or_default();
+    let g = Ground::now();
+    // which layers an end of the route is on: by its height, under a deck
+    let layers = |x: f32, y: f32, z: f32| -> [bool; 2] {
+        match deck_near(&decks, x, z) {
+            DeckAt::Up(top) if top.is_finite() => {
+                if top - g.world_y(x, z) <= DECK_STEP {
+                    [true, true]
+                } else if y >= top - 1.0 {
+                    [false, true]
+                } else {
+                    [true, false]
+                }
+            }
+            _ => [true, false],
+        }
+    };
+    let a_on = layers(ax, ay, az);
+    let b_on = layers(bx, by, bz);
     let mut fcost_keep: Option<Fx<(i32, i32), Arc<Tile>>> = None;
     for grow in [2i32, 5] {
         let mut allowed: Fx<(i32, i32), u32> = Fx::default();
@@ -703,31 +995,58 @@ pub fn ground_route(who: usize, ax: f32, az: f32, bx: f32, bz: f32) -> (Vec<[f32
         tkeys.sort();
         tkeys.dedup();
         let tiles = fine_tiles(&tkeys);
-        let fcost = |x: i32, z: i32| -> u8 {
+        let cell = |x: i32, z: i32| -> Option<(u8, u8)> {
             let k = (x.div_euclid(TILE), z.div_euclid(TILE));
-            match tiles.get(&k) {
-                Some(t) => {
-                    let c = t.cost[who][(z.rem_euclid(TILE) * TILE + x.rem_euclid(TILE)) as usize];
-                    // wherever he is standing, and where he is going, he can be
-                    if c == BLOCKED && ((x, z) == fa || (x, z) == fb) { OPEN } else { c }
-                }
-                None => BLOCKED,
+            tiles.get(&k).map(|t| {
+                let i = (z.rem_euclid(TILE) * TILE + x.rem_euclid(TILE)) as usize;
+                (t.cost[who][i], t.class[who][i])
+            })
+        };
+        let fcost = |x: i32, z: i32, l: usize| -> u8 {
+            let Some((c, k)) = cell(x, z) else { return BLOCKED };
+            let c = match (k, l) {
+                (C_GROUND, 0) | (C_END, _) | (C_LOW, 1) | (C_HIGH, 0) => c,
+                (C_HIGH, 1) => DECK_COST[who],
+                _ => BLOCKED,
+            };
+            // wherever he is standing, and where he is going, he can be
+            if c == BLOCKED && (((x, z) == fa && a_on[l]) || ((x, z) == fb && b_on[l])) {
+                OPEN
+            } else {
+                c
             }
         };
-        let r = astar(fa, fb, SUB, &allowed, &fcost, road_min, 1.15, 2_500_000);
+        let swap = |x: i32, z: i32| -> bool { matches!(cell(x, z), Some((_, C_END))) };
+        let r = astar_layered(fa, a_on, fb, b_on, SUB, &allowed, &fcost, &swap, road_min, 1.15,
+            2_500_000);
         let done = r.1;
-        result = (smooth(&r.0, &fcost), r.1);
+        result = (smooth_layered(&r.0, &fcost), r.1);
         fcost_keep = Some(tiles);
         if done {
             break;
         }
     }
     let _ = fcost_keep;
-    let pts = result
-        .0
-        .iter()
-        .map(|c| [(c.0 as f32 + 0.5) * FINE, (c.1 as f32 + 0.5) * FINE])
-        .collect();
+    let mut pts: Vec<[f32; 3]> = Vec::with_capacity(result.0.len());
+    let mut last: Option<(i32, i32)> = None;
+    for (c, l) in &result.0 {
+        let x = (c.0 as f32 + 0.5) * FINE;
+        let z = (c.1 as f32 + 0.5) * FINE;
+        let ground = g.world_y(x, z);
+        let y = match (l, deck_near(&decks, x, z)) {
+            (1, DeckAt::Up(top)) if top.is_finite() => top.max(ground),
+            _ => ground,
+        };
+        // a change of layer is the same cell twice: the higher of the two
+        if last == Some(*c) {
+            if let Some(p) = pts.last_mut() {
+                p[1] = p[1].max(y);
+            }
+            continue;
+        }
+        last = Some(*c);
+        pts.push([x, y, z]);
+    }
     (pts, result.1)
 }
 
@@ -842,13 +1161,11 @@ pub struct Done {
 static DONE: Mutex<Vec<Done>> = Mutex::new(Vec::new());
 
 /// Find a ground route on the pool; collected later with `take`.
-pub fn request_ground(id: i64, who: usize, ax: f32, az: f32, bx: f32, bz: f32) {
+pub fn request_ground(id: i64, who: usize, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) {
     rayon::spawn(move || {
         let t0 = std::time::Instant::now();
-        let (pts, reached) = ground_route(who, ax, az, bx, bz);
-        let g = Ground::now();
-        let pts3 = pts.iter().map(|p| [p[0], g.world_y(p[0], p[1]), p[1]]).collect();
-        DONE.lock().unwrap().push(Done { id, pts: pts3, reached,
+        let (pts, reached) = ground_route(who, ax, ay, az, bx, by, bz);
+        DONE.lock().unwrap().push(Done { id, pts, reached,
             ms: t0.elapsed().as_secs_f32() * 1000.0 });
     });
 }

@@ -38,6 +38,23 @@ var dmg_scale := 1.0
 
 var body: Pilot
 var gun: Dictionary = {}
+## A can on whatever he carries that takes one: his shots are heard in the
+## same yard and no further, as the player's are.
+var quiet := false
+
+func _quiet_shot() -> bool:
+	return quiet and Firearm.can_suppress(gun)
+
+## His body, from above a step to the top of his head, inside a bridge deck.
+func _in_deck(at: Vector3) -> bool:
+	return Sim.roads.deck_overlaps(at, BODY_R, Sim.roads.BRIDGE_STEP + 0.1,
+		0.98 if crouching else 1.75)
+
+## Who hears a shot of his, and how far it carries.
+func _report(from: Vector3) -> void:
+	var q := _quiet_shot()
+	arena.heard(from, team, 14.0 if q else 75.0)
+	loud = 0.6 if q else 1.6
 var vel := Vector3.ZERO
 var yaw := 0.0
 var pitch := 0.0
@@ -981,6 +998,18 @@ func _move(delta: float) -> void:
 			p = try_z
 		else:
 			p = Vector3(was.x, p.y, was.z)
+	# and a bridge's deck, where it comes down low enough to walk into: not
+	# in the obstacle field, so asked here. Already in one -- put down there,
+	# or a span settled onto him -- he is let walk out of it.
+	if _in_deck(p) and not _in_deck(was):
+		var dx := Vector3(p.x, p.y, was.z)
+		var dz := Vector3(was.x, p.y, p.z)
+		if not _in_deck(dx) and Obstacles.blocks(dx, BODY_R) < 0:
+			p = dx
+		elif not _in_deck(dz) and Obstacles.blocks(dz, BODY_R) < 0:
+			p = dz
+		else:
+			p = Vector3(was.x, was.y, was.z)
 	global_position = p
 
 	# Wanting to move and not moving is being stuck on a corner. Ask for the
@@ -1170,9 +1199,8 @@ func _shoot(delta: float) -> void:
 	# `dmg_scale` is the allowance made for the player, who is one man being
 	# shot at by six. Between the two squads a round is a round.
 	Firearm.fire(world, self, team, gun, from, aim, float(gun["ads"]) + 0.002,
-		dmg_scale if target is Walker else 1.0)
-	arena.heard(from, team)
-	loud = 1.6
+		dmg_scale if target is Walker else 1.0, _quiet_shot())
+	_report(from)
 	body.kick(clampf(float(gun["kick"]) * 34.0, 0.3, 1.5))
 	_rounds -= 1
 	shots += 1
@@ -1224,9 +1252,8 @@ func _blind_fire(delta: float) -> void:
 	aim = (b * Vector3(randfn(0.0, err), randfn(0.0, err), -1.0)).normalized()
 	var world := get_tree().current_scene
 	Firearm.fire(world, self, team, gun, from, aim, float(gun["hip"]) * 2.0,
-		dmg_scale if threat == _seen_at else 1.0)
-	arena.heard(from, team)
-	loud = 1.6
+		dmg_scale if threat == _seen_at else 1.0, _quiet_shot())
+	_report(from)
 	body.kick(clampf(float(gun["kick"]) * 34.0, 0.3, 1.5))
 	_rounds -= 1
 	shots += 1

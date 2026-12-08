@@ -680,6 +680,27 @@ func town_set(i: int, unhurried := false) -> TownSet:
 	return ts
 
 
+## Every town that was hurt in the last match taken down now, to be built
+## again whole the next time it is wanted: its walls, its glass, its doors and
+## what stood in its streets. Freed at once rather than queued, or the next
+## match is handed the old one (`town_set` asks whether it is still there).
+## How many went.
+func mend_towns() -> int:
+	var n := 0
+	for i in _town_sets.keys():
+		var ts: Variant = _town_sets[i]
+		if not is_instance_valid(ts):
+			_town_sets.erase(i)
+			continue
+		if not (ts as TownSet).scarred:
+			continue
+		if ts.get_parent() != null:
+			ts.get_parent().remove_child(ts)
+		(ts as TownSet).free()
+		_town_sets.erase(i)
+		n += 1
+	return n
+
 ## Stand a town's set up as you come to it and take it down once it is well
 ## behind you. Never more than one in a tick: it is a couple of hundred meshes.
 func tick_town_sets(delta: float) -> void:

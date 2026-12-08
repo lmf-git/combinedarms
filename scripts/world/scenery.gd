@@ -578,7 +578,7 @@ func knock(at_in: Vector3, r: float, push: Vector3) -> int:
 					continue
 				_furn_down[code] = true
 				if _furn_obs.has(code):
-					Obstacles.remove(int(_furn_obs[code]))
+					Obstacles.break_box(int(_furn_obs[code]))
 				# over, along the way it was pushed
 				var dir := Vector3(push.x, 0.0, push.z)
 				dir = dir.normalized() if dir.length() > 0.1 else Vector3.FORWARD
@@ -603,6 +603,74 @@ func _furn_index() -> void:
 				var arr: PackedInt32Array = _furn_hash[k]
 				arr.append(bi * 65536 + ii)
 				_furn_hash[k] = arr
+
+## Everything the fighting did to the country undone, for a new match: the
+## blocks that came down stood up again and their heaps gone, the street
+## furniture back on its feet, the trees a crater took growing again, the
+## bridges whole. The ground itself is `Craters.clear`; the obstacle field,
+## `Obstacles.mend`. Returns how many things were put back.
+func mend() -> int:
+	var n := 0
+	_heaps_due.clear()
+	for r in get_tree().get_nodes_in_group("rubble"):
+		if r.has_method("clear_now"):
+			r.call("clear_now")
+	for b in _breakable:
+		var dead: PackedByteArray = b["dead"]
+		var xs: Array = b["xforms"]
+		var mmi: MultiMeshInstance3D = b["mmi"]
+		for i in dead.size():
+			if dead[i] != 0:
+				dead[i] = 0
+				if is_instance_valid(mmi):
+					_redraw(mmi, i, xs[i])
+				n += 1
+		b["dead"] = dead
+	for code in _furn_down:
+		var bi: int = int(code) >> 16
+		var ii: int = int(code) & 65535
+		if bi < _furniture.size():
+			var mm: MultiMesh = _furniture[bi][0]
+			var xf: Transform3D = (_furniture[bi][1] as Array)[ii]
+			var mmi2: MultiMeshInstance3D = _furn_node(mm)
+			if mmi2 != null and _each.has(mmi2):
+				_redraw(mmi2, ii, xf)
+			else:
+				mm.set_instance_transform(ii, xf)
+			n += 1
+	_furn_down.clear()
+	for mmi3 in _buried:
+		if not is_instance_valid(mmi3) or not _nature_xf.has(mmi3):
+			continue
+		var xs3: Array = _nature_xf[mmi3]
+		var was: Dictionary = _buried[mmi3]
+		for ii3 in was:
+			xs3[int(ii3)] = was[ii3]
+			_redraw(mmi3, int(ii3), was[ii3])
+			n += 1
+	_buried.clear()
+	for sp in _bridge_spans:
+		if bool(sp["down"]):
+			sp["down"] = false
+			if is_instance_valid(sp["node"]):
+				(sp["node"] as Node3D).visible = true
+			n += 1
+	for sup in _bridge_supports:
+		if bool(sup["down"]):
+			sup["down"] = false
+			if is_instance_valid(sup["pier"]):
+				(sup["pier"] as Node3D).visible = true
+	Sim.roads.clear_cuts()
+	if Undergrowth.current != null:
+		Undergrowth.current.mend()
+	return n
+
+## The node a furniture batch is drawn by.
+func _furn_node(mm: MultiMesh) -> MultiMeshInstance3D:
+	for ch in get_children():
+		if ch is MultiMeshInstance3D and (ch as MultiMeshInstance3D).multimesh == mm:
+			return ch
+	return null
 
 ## The ground has gone from under `at_in`, out to `reach` (`Craters.dig`):
 ## the street furniture and the trees, rocks and bushes standing there go with
@@ -630,7 +698,7 @@ func bury(at_in: Vector3, reach: float) -> int:
 					if Vector2(xf.origin.x - at.x, xf.origin.z - at.z).length() > reach:
 						continue
 					if _furn_obs.has(code):
-						Obstacles.remove(int(_furn_obs[code]))
+						Obstacles.break_box(int(_furn_obs[code]))
 					_furn_down[code] = true
 					(_furniture[bi2][0] as MultiMesh).set_instance_transform(ii2, gone_xf.call(xf))
 					n += 1
@@ -653,6 +721,10 @@ func bury(at_in: Vector3, reach: float) -> int:
 						continue
 					if Vector2(t.origin.x - at.x, t.origin.z - at.z).length() > reach:
 						continue
+					# as it grew, for `mend`
+					if not _buried.has(mmi):
+						_buried[mmi] = {}
+					(_buried[mmi] as Dictionary)[ii] = t
 					xs[ii] = gone_xf.call(t)
 					_redraw(mmi, ii, xs[ii])
 					n += 1
@@ -664,6 +736,8 @@ func bury(at_in: Vector3, reach: float) -> int:
 ## is not obliged to keep them where they can be read, and a dummy one does not.
 var _nature_idx: Dictionary = {}
 var _nature_xf: Dictionary = {}
+## What a crater has taken: [batch] -> {index: its transform as it grew}.
+var _buried: Dictionary = {}
 const NATURE_CELL := 24.0
 
 ## The nature batches that could have anything within `reach` of `at` (in the

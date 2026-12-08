@@ -106,6 +106,8 @@ static func clear() -> void:
 	_rubble_more.clear()
 	_heap_ids.clear()
 	_shelled.clear()
+	_broken.clear()
+	_sunk.clear()
 	_ent = PackedFloat32Array()
 	_laid = PackedFloat32Array()
 	_dead = PackedByteArray()
@@ -434,6 +436,55 @@ static func remove(id: int) -> void:
 	if id >= 0 and id < _dead.size():
 		_dead[id] = GONE
 		_edited(id)
+
+# ------------------------------------------------------------ putting it back
+## What the fighting has broken -- blown down, dug out from under, knocked flat
+## -- by id, with what it was before; and how far each box has gone down into
+## a crater. A new match puts it all back (`mend`). Without it the town was
+## still in ruins on a restart, and every crater still open: the world is
+## built once, and nothing that came down was ever stood up again.
+static var _broken := {}
+static var _sunk := {}
+
+## Out of the field because something broke it, to be put back by `mend`.
+## `remove` is for whatever takes its own box away for good.
+static func break_box(id: int) -> void:
+	if id < 0 or id >= _dead.size() or _dead[id] == GONE:
+		return
+	if not _broken.has(id):
+		_broken[id] = _dead[id]
+	_dead[id] = GONE
+	_edited(id)
+
+## Everything the fighting did to the field undone: what it broke stood up
+## again, what sank into a crater back at its height, and every heap of rubble
+## gone. Whatever owns boxes of its own (a town's dressing, a ship) takes them
+## away and puts them back itself.
+static func mend() -> int:
+	var n := 0
+	for id in _sunk:
+		var b: int = int(id) * STRIDE
+		if b + 1 >= _ent.size():
+			continue
+		var d: float = _sunk[id]
+		_ent[b + 1] -= d
+		if b + 1 < _laid.size():
+			_laid[b + 1] -= d
+		_edited(int(id))
+	_sunk.clear()
+	for id in _broken:
+		if int(id) < _dead.size() and not _heap_ids.has(id):
+			_dead[int(id)] = int(_broken[id])
+			_edited(int(id))
+			n += 1
+	_broken.clear()
+	for hid in _heap_ids:
+		remove(int(hid))
+	_heap_ids.clear()
+	_rubble_of.clear()
+	_rubble_more.clear()
+	_wear.clear()
+	return n
 
 ## The same question as `hit`, asked by something standing on the ground rather
 ## than flying through the air. `hit` pads the box by `r` in every direction,
@@ -1203,8 +1254,7 @@ static func batter(pos: Vector3, radius: float, blow: float) -> PackedInt32Array
 		var w: float = float(_wear.get(id, 0.0)) + blow * (1.0 - d / radius)
 		_wear[id] = w
 		if w >= toughness(id):
-			_dead[id] = GONE
-			_edited(id)
+			break_box(id)
 			_leave_rubble(id, float(_squash[id]))
 			out.append(id)
 	return out
@@ -1245,11 +1295,12 @@ static func sink(at: Vector3, reach: float, drop: Callable, dug_out: float) -> v
 		if _ent[b + 1] > was_ground + 1.0:
 			continue
 		if d < -dug_out and (_heap_ids.has(id) or _squash.has(id)):
-			_dead[id] = GONE
-		else:
-			_ent[b + 1] += d
-			if b + 1 < _laid.size():
-				_laid[b + 1] += d
+			break_box(id)
+			continue
+		_ent[b + 1] += d
+		if b + 1 < _laid.size():
+			_laid[b + 1] += d
+		_sunk[id] = float(_sunk.get(id, 0.0)) + d
 		_edited(id)
 
 static var _shelled := {}
@@ -1271,8 +1322,7 @@ static func kill_near(pos: Vector3, radius: float, spare_shelled := false) -> vo
 		var dx: float = _ent[b] - pos.x
 		var dz: float = _ent[b + 2] - pos.z
 		if dx * dx + dz * dz <= r2:
-			_dead[id] = GONE
-			_edited(id)
+			break_box(id)
 			_leave_rubble(id, float(_squash[id]))
 
 ## A crater `r` across has opened at `pos` (`Craters.dig`): whatever breakable
@@ -1314,8 +1364,7 @@ static func undermine(pos: Vector3, r: float) -> PackedInt32Array:
 					inside += 1
 		var small: bool = maxf(hx, hz) < 2.0
 		if inside >= 5 or (small and inside > 0):
-			_dead[id] = GONE
-			_edited(id)
+			break_box(id)
 			_leave_rubble(id, float(_squash[id]))
 			down.append(id)
 	return down
@@ -1624,6 +1673,14 @@ static func blocks(p: Vector3, r: float) -> int:
 
 static func segment(from: Vector3, to_in: Vector3) -> float:
 	var t: float = _segment0(from, to_in)
+	# the road bridges' decks are not in the field, but stop a round or a
+	# line of sight all the same
+	var td: float = Sim.roads.deck_segment(from, to_in) if Sim.roads != null else 1.0
+	if td < t:
+		t = td
+		seg_id = -1
+		seg_exit = 1e9
+		seg_soft = false
 	if _frames.is_empty():
 		return t
 	var sid: int = seg_id

@@ -53,6 +53,8 @@ static var side_settled := false
 ## the script's to say. `campaign_kit` is what the player carries in it.
 static var scripted := false
 static var campaign_kit: Array = []
+## ...and whether it has cans on: a mission that sends him in quietly.
+static var campaign_quiet := false
 ## What the other side's rounds do to us, and how well they shoot: the
 ## campaign's difficulty.
 static var enemy_dmg := 0.62
@@ -394,6 +396,17 @@ func _mark_men(lo: Vector2i, hi: Vector2i) -> void:
 	var w1: Vector2 = _corner + Vector2(hi + Vector2i.ONE) * CELL + Vector2.ONE * (BODY_PAD + CELL)
 	for oid in Obstacles.ids_in(w0, w1):
 		_stamp(oid, lo, hi)
+	# Under a bridge's deck where it is too low to walk under and too high to
+	# step onto -- where it comes down to the bank at its ends. The deck is
+	# not in the obstacle field, so men were routed into the girder there.
+	if Sim.roads.near_bridges(w0, w1, 0.0):
+		for j in range(lo.y, hi.y + 1):
+			for i in range(lo.x, hi.x + 1):
+				var x: float = _corner.x + (i + 0.5) * CELL
+				var z: float = _corner.y + (j + 0.5) * CELL
+				if Sim.roads.deck_overlaps(Vector3(x, _ground(x, z), z), BODY_PAD + ARM,
+						Sim.roads.BRIDGE_STEP + 0.1, 1.75):
+					_nav.set_point_solid(Vector2i(i, j), true)
 	# Hugging a wall is how a man gets hung up on its corner, so the open
 	# middle of an alley is cheaper to walk than its edges.
 	for j in range(maxi(lo.y - 1, 0), mini(hi.y + 1, _n - 1) + 1):
@@ -486,7 +499,10 @@ func _mark_vehicles(lo: Vector2i, hi: Vector2i) -> void:
 			var soft: bool = hit_id >= 0 and is_instance_valid(dressing) \
 				and dressing._breaks.has(hit_id)
 			var vid := Vector2i(i, j)
-			_vnav.set_point_solid(vid, hit_id >= 0 and not soft)
+			# and a deck too low to drive under (see `_mark_men`)
+			var low: bool = Sim.roads.deck_overlaps(Vector3(vx, _ground(vx, vz), vz), 2.0,
+				Sim.roads.BRIDGE_STEP + 0.1, 3.8)
+			_vnav.set_point_solid(vid, (hit_id >= 0 and not soft) or low)
 			# passable, but the open road is preferred to somebody's wall
 			_vnav.set_point_weight_scale(vid, 2.5 if soft else 1.0)
 
@@ -766,7 +782,7 @@ func set_player(w: Walker) -> void:
 		w.arena = self
 		w.regen = true
 		if scripted and campaign_kit.size() >= 2:
-			w.set_loadout(String(campaign_kit[0]), String(campaign_kit[1]), false)
+			w.set_loadout(String(campaign_kit[0]), String(campaign_kit[1]), campaign_quiet)
 		elif plain:
 			w.set_loadout(String(loadout[0]), String(loadout[1]), quiet)
 		else:

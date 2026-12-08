@@ -17,6 +17,22 @@ const CELL := 2.0                 # the grid everything is stood on
 ## knowing which town he is in.
 static var live: Array = []
 
+## Something here has been broken, shot or blown in -- by a round, a blast, a
+## crater, a car through the props -- so the next match gets this town built
+## again whole (`StreetFight.mend_towns`). A town nobody touched is kept, as it
+## always was: building one is the frame LAUNCH waits for.
+var scarred := false
+
+## The town round `p` has been hurt.
+static func scar_at(p: Vector3) -> void:
+	for t in live:
+		if not is_instance_valid(t) or (t as TownSet).scarred:
+			continue
+		var ts: TownSet = t
+		if Vector2(p.x - ts.centre.x, p.z - ts.centre.y).length() \
+				< float(ts.site.get("r", 150.0)) + 150.0:
+			ts.scarred = true
+
 var centre := Vector2.ZERO
 var stats := {"props": 0, "ruins": 0}
 ## What was put down and where: [kind, position, yaw].
@@ -172,6 +188,7 @@ static func crush(at: Vector3, r: float, push: Vector3) -> int:
 	return n
 
 func _smash(id: int, push: Vector3) -> void:
+	scarred = true
 	var entry: Array = _breaks[id]
 	var mi: MeshInstance3D = entry[0]
 	var kind: String = entry[1]
@@ -1099,6 +1116,8 @@ static func glass_blast(at: Vector3, r: float) -> void:
 static func _shatter(i: int, loud := true) -> void:
 	var p: Array = panes[i]
 	panes.remove_at(i)
+	if p.size() > 1 and p[1] is Vector3:
+		scar_at(p[1])
 	var mi: Node3D = p[0]
 	if not is_instance_valid(mi) or not mi.is_inside_tree():
 		return

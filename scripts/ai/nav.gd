@@ -123,17 +123,25 @@ func _sync(_urgent: bool) -> void:
 		_cut_gen = Sim.roads.cut_gen
 		_deck_src = Sim.roads.road_bridges
 		var lines: Array = []
+		var tops: Array = []
 		var cuts: Array = []
 		for bi in Sim.roads.road_bridges.size():
-			var pts: PackedVector2Array = (Sim.roads.road_bridges[bi] as Dictionary).get(
-				"pts", PackedVector2Array())
+			var br: Dictionary = Sim.roads.road_bridges[bi]
+			var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
+			var ys: PackedFloat32Array = br.get("ys", PackedFloat32Array())
 			lines.append(pts)
+			# the deck's top at each point, in the world's heights: what the
+			# planner tells the deck from the ground under it by
+			var top := PackedFloat32Array()
+			for k in pts.size():
+				top.append(ys[k] - Sim.planet_drop(pts[k].x, pts[k].y) if k < ys.size() else NAN)
+			tops.append(top)
 			var cb := PackedByteArray()
 			cb.resize(maxi(pts.size() - 1, 0))
 			for s in cb.size():
 				cb[s] = 1 if Sim.roads.is_cut(bi, s) else 0
 			cuts.append(cb)
-		Sim.native.nav_set_decks(lines, cuts)
+		Sim.native.nav_set_decks(lines, tops, cuts)
 
 ## The chart has moved: every tile the planner built is in the old numbers.
 func recharted() -> void:

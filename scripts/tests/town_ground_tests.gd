@@ -28,6 +28,8 @@ func parse_arg(a: String) -> bool:
 		_ramp_shots = a.substr(12)
 	elif a == "--spanbodies":
 		_span_bodies = true
+	elif a == "--mendtest":
+		_mend_test = true
 	elif a == "--navtest":
 		_nav_test = true
 	elif a.begins_with("--navdrive"):
@@ -909,6 +911,112 @@ func _junction_photo(p: Vector2, dir: Vector2, n: int, kind: String) -> void:
 #endregion
 
 
+#region --mendtest
+## A restart puts the world back: a town block brought down, a crater dug in
+## the street, a bridge dropped into its valley, and the town's own dressing
+## shot up -- then RESTART, and is all of it standing again, the craters gone,
+## the decks whole and the town's dressing built afresh?
+## --preset=cqb:foot --cqbtown=1 --mendtest
+var _mend_test := false
+
+func tick_mend_test() -> void:
+	if _mend_test and world.running and is_instance_valid(world.cqb) \
+			and is_instance_valid(world.cqb.dressing) and not world.cqb.dressing.building:
+		_mend_test = false
+		_run_mend_test()
+
+func _run_mend_test() -> void:
+	for i in 30:
+		await world.get_tree().process_frame
+	var bad: Array = []
+	var ts: TownSet = world.cqb.dressing
+	var c2: Vector2 = ts.centre
+	var c := Vector3(c2.x, Sim.height_at(c2.x, c2.y), c2.y)
+	var reach := 140.0
+	var lo := Vector2(c.x - reach, c.z - reach)
+	var hi := Vector2(c.x + reach, c.z + reach)
+	var standing0: int = world.scenery.count_standing(c, reach)
+	var boxes0: int = Obstacles.ids_in(lo, hi).size()
+	# the bridge nearest the town, by its first pier
+	var pier_at := Vector3.INF
+	var pier_d := INF
+	for sup in world.scenery._bridge_supports:
+		if sup["pier"] == null:
+			continue
+		var pts: PackedVector2Array = Sim.roads.road_bridges[int(sup["bi"])]["pts"]
+		var q: Vector2 = pts[int(sup["k"])]
+		if q.distance_to(c2) < pier_d:
+			pier_d = q.distance_to(c2)
+			pier_at = Vector3(q.x, Sim.height_at(q.x, q.y), q.y)
+	print("[mendtest] before: %d blocks standing, %d boxes round the town; nearest pier %.0f m off" % [
+		standing0, boxes0, pier_d])
+	# --- the damage
+	var hit: int = world.scenery.damage_area(c, 60.0)
+	Craters.dig(c + Vector3(12.0, 0.0, 0.0), 9.0, 3.0)
+	Effects.explosion(world, c + Vector3(0.0, 1.0, -20.0), 18.0)
+	for k in 20:
+		Effects.bullet_impact(world, c + Vector3(randf_range(-30, 30), 1.5, randf_range(-30, 30)), true)
+	var dropped := 0
+	if pier_at != Vector3.INF:
+		Craters.dig(pier_at, 14.0, 6.0)
+		dropped = Sim.roads.deck_cuts.size()
+	for i in 20:
+		await world.get_tree().process_frame
+	var standing1: int = world.scenery.count_standing(c, reach)
+	print("[mendtest] damaged: %d blocks down (%d standing), %d craters, %d deck segments cut, town scarred %s" % [
+		hit, standing1, Craters.list.size(), dropped, str(ts.scarred)])
+	if standing1 >= standing0 or Craters.list.is_empty() or not ts.scarred:
+		bad.append("the damage did not take")
+	# --- RESTART
+	var old_ts: TownSet = ts
+	# RESTART is the hangar's choice again; a harness run came in by its
+	# command line, so the same mode is asked for by name
+	world._start("foot", String(Sim.mission))
+	for i in 240:
+		await world.get_tree().process_frame
+		if is_instance_valid(world.cqb) and is_instance_valid(world.cqb.dressing) \
+				and not world.cqb.dressing.building:
+			break
+	for i in 30:
+		await world.get_tree().process_frame
+	var standing2: int = world.scenery.count_standing(c, reach)
+	var boxes2: int = Obstacles.ids_in(lo, hi).size()
+	var spans_hidden := 0
+	for sp in world.scenery._bridge_spans:
+		# (by its flag: a street fight hides the far country, spans and all)
+		if bool(sp["down"]):
+			spans_hidden += 1
+	var piers_hidden := 0
+	for sup in world.scenery._bridge_supports:
+		if bool(sup["down"]):
+			piers_hidden += 1
+	print("[mendtest] after restart: %d blocks standing, %d boxes round the town, %d craters, %d deck cuts, %d spans and %d piers still down, %d heaps, %d broken left; old town set freed %s, new one scarred %s" % [
+		standing2, boxes2, Craters.list.size(), Sim.roads.deck_cuts.size(), spans_hidden,
+		piers_hidden, Obstacles._heap_ids.size(), Obstacles._broken.size(),
+		str(not is_instance_valid(old_ts)),
+		str(is_instance_valid(world.cqb) and world.cqb.dressing.scarred)])
+	if is_instance_valid(world.cqb) and is_instance_valid(world.cqb.dressing):
+		print("[mendtest]   the new match's town at %s (was %s), building %s, %d boxes of its own" % [
+			str(world.cqb.dressing.centre.round()), str(c2.round()),
+			str(world.cqb.dressing.building), world.cqb.dressing._boxes.size()])
+	for cr in Craters.list:
+		print("[mendtest]   crater at %s, r %.1f" % [str((cr[Craters.AT] as Vector3).round()), float(cr[Craters.R])])
+	if standing2 != standing0:
+		bad.append("blocks standing %d, were %d" % [standing2, standing0])
+	if not Craters.list.is_empty():
+		bad.append("craters left")
+	if not Sim.roads.deck_cuts.is_empty() or spans_hidden > 0 or piers_hidden > 0:
+		bad.append("bridge still down")
+	if not Obstacles._heap_ids.is_empty() or not Obstacles._broken.is_empty():
+		bad.append("rubble or broken boxes left in the field")
+	if is_instance_valid(old_ts):
+		bad.append("the shot-up town set was kept")
+	if absi(boxes2 - boxes0) > maxi(int(boxes0 / 50.0), 3):
+		bad.append("boxes round the town %d, were %d" % [boxes2, boxes0])
+	print("[mendtest] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
 #region --spanbodies
 ## The bridge decks' physics bodies, which only the spans near the viewer get:
 ## over every bridge in turn, does a ray dropped on the deck land on its top,
@@ -928,6 +1036,7 @@ func _run_span_bodies() -> void:
 	var tried := 0
 	var landed := 0
 	var worst := 0.0
+	var sight_bad := 0
 	for br in Sim.roads.road_bridges:
 		var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
 		var ys: PackedFloat32Array = br.get("ys", PackedFloat32Array())
@@ -944,6 +1053,27 @@ func _run_span_bodies() -> void:
 			Vector3(q.x, deck - 10.0, q.y), 4)
 		var hit: Dictionary = space.intersect_ray(rq)
 		tried += 1
+		# and rounds and sight lines: through the deck is blocked, along the
+		# top of it at a man's eye is not
+		var dq: Vector2 = (pts[k + 1] - pts[k]).normalized()
+		var along := Vector3(dq.x, 0.0, dq.y) * 6.0
+		var on_top := Vector3(q.x, deck + 1.6, q.y)
+		if Obstacles.segment(Vector3(q.x, deck + 8.0, q.y), Vector3(q.x, deck - 8.0, q.y)) >= 1.0:
+			sight_bad += 1
+			print("[spanbodies] deck at %s: a line straight through it was not stopped" % str(q.round()))
+		elif Sim.roads.deck_segment(on_top - along, on_top + along) < 1.0:
+			sight_bad += 1
+			print("[spanbodies] deck at %s: a line along it at eye height was stopped" % str(q.round()))
+		elif Sim.roads.deck_overlaps(Vector3(q.x, deck - Sim.roads.BRIDGE_STEP, q.y), 0.36, Sim.roads.BRIDGE_STEP + 0.1, 1.75):
+			sight_bad += 1
+			print("[spanbodies] deck at %s: a man standing on it counts as inside it" % str(q.round()))
+		elif not Sim.roads.deck_overlaps(Vector3(q.x, deck - 1.2, q.y), 0.36, Sim.roads.BRIDGE_STEP + 0.1, 1.75):
+			sight_bad += 1
+			print("[spanbodies] deck at %s: a man in the girder does not count as inside it" % str(q.round()))
+		elif Obstacles.segment(Vector3(q.x, deck - 0.9, q.y),
+				Vector3(q.x, deck - 0.9, q.y) + Vector3(dq.y, 0.0, -dq.x) * 30.0) >= 1.0:
+			sight_bad += 1
+			print("[spanbodies] deck at %s: a line from inside the girder was not stopped" % str(q.round()))
 		if hit.is_empty():
 			print("[spanbodies] deck at %s: nothing under the ray (%d spans live)" % [
 				str(q.round()), obs.live_spans()])
@@ -956,16 +1086,103 @@ func _run_span_bodies() -> void:
 			print("[spanbodies] deck at %s: hit %.2f m off the deck top" % [str(q.round()), off])
 		if tried >= 20:
 			break
+	var routes := _span_routes()
 	# and somewhere no bridge is near
 	obs.pin(Vector3(1e6, 0.0, 1e6))
 	await world.get_tree().physics_frame
 	var far: int = obs.live_spans()
 	obs.unpin()
-	print("[spanbodies] RESULT: %s — %d of %d decks caught the ray, worst %.2f m off the top; %d span bodies live far from any bridge" % [
-		"ok" if tried > 0 and landed == tried and far == 0 else "FAILED", landed, tried, worst, far])
+	print("[spanbodies] RESULT: %s — %d of %d decks caught the ray, worst %.2f m off the top; %d span bodies live far from any bridge; %d decks wrong to rounds and sight" % [
+		"ok" if tried > 0 and landed == tried and far == 0 and sight_bad == 0 \
+			and routes.x > 0 and routes.y == 0 else "FAILED",
+		landed, tried, worst, far, sight_bad])
+	print("[spanbodies] routes: %d asked, %d walk a man into a deck" % [routes.x, routes.y])
 	world.get_tree().quit()
 #endregion
 
+
+## Map-wide foot routes round the bridges: along the top, across underneath
+## and from underneath up onto it. Does any of them walk a man into a deck --
+## the girder where it comes down to the bank? [asked, bad].
+func _span_routes() -> Vector2i:
+	var asked := 0
+	var bad := 0
+	for br in Sim.roads.road_bridges:
+		var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
+		var ys: PackedFloat32Array = br.get("ys", PackedFloat32Array())
+		if pts.size() < 3 or ys.size() != pts.size():
+			continue
+		var top := func(st: int) -> Vector3:
+			return Vector3(pts[st].x, ys[st] - Sim.planet_drop(pts[st].x, pts[st].y), pts[st].y)
+		var n: int = pts.size()
+		var k: int = int(n / 2.0) - 1
+		var mid2: Vector2 = (pts[k] + pts[k + 1]) * 0.5
+		var dq: Vector2 = (pts[k + 1] - pts[k]).normalized()
+		var side := Vector2(dq.y, -dq.x)
+		var legs: Array = []
+		# along the top, end to end
+		legs.append([top.call(1), top.call(n - 2), "along"])
+		# across underneath, where there is dry ground to cross
+		var l2: Vector2 = mid2 - side * 30.0
+		var r2: Vector2 = mid2 + side * 30.0
+		var under_ok := true
+		for q2 in [l2, mid2, r2]:
+			var g: float = Sim.height_at(q2.x, q2.y)
+			if g < Sim.sea_at(q2.x, q2.y) + 0.5:
+				under_ok = false
+		if under_ok:
+			legs.append([Vector3(l2.x, Sim.height_at(l2.x, l2.y), l2.y),
+				Vector3(r2.x, Sim.height_at(r2.x, r2.y), r2.y), "under"])
+			legs.append([Vector3(mid2.x, Sim.height_at(mid2.x, mid2.y), mid2.y),
+				top.call(1), "up onto"])
+		for leg in legs:
+			var a: Vector3 = leg[0]
+			var b: Vector3 = leg[1]
+			var route: PackedVector3Array = Sim.native.nav_ground_now(0, a, b)
+			asked += 1
+			var walk := PackedVector3Array([a])
+			walk.append_array(route)
+			var hit := Vector3.INF
+			# his feet, carried along as he walks: onto a deck within a step
+			# of them, off the edge of one down to the ground
+			var feet: float = a.y
+			for i in walk.size() - 1:
+				var p0: Vector3 = walk[i]
+				var p1: Vector3 = walk[i + 1]
+				var steps: int = maxi(int(p0.distance_to(p1)), 1)
+				for s in steps + 1:
+					var t: float = float(s) / float(steps)
+					var x: float = lerpf(p0.x, p1.x, t)
+					var z: float = lerpf(p0.z, p1.z, t)
+					var y: float = maxf(Sim.height_at(x, z), Sim.roads.bridge_floor(x, z, feet))
+					feet = y
+					if Sim.roads.deck_overlaps(Vector3(x, y, z), 0.36,
+							Sim.roads.BRIDGE_STEP + 0.1, 1.75):
+						hit = Vector3(x, y, z)
+						break
+				if hit != Vector3.INF:
+					break
+			# and he got there: to the goal, at its height -- on the deck,
+			# for a route onto it, not on the ground under it
+			var last_p: Vector3 = walk[walk.size() - 1]
+			if hit == Vector3.INF and (Vector2(last_p.x - b.x, last_p.z - b.z).length() > 6.0
+					or absf(feet - b.y) > 1.5):
+				bad += 1
+				print("[spanbodies] route %s the deck at %s: ends at %s, feet %.1f, for %s" % [
+					leg[2], str(mid2.round()), str(last_p.round()), feet, str(b.round())])
+			if hit != Vector3.INF:
+				bad += 1
+				print("[spanbodies] route %s the deck at %s: into the deck at %s" % [
+					leg[2], str(mid2.round()), str(hit.round())])
+				if OS.get_cmdline_user_args().has("--spanverbose"):
+					var deck_y: float = Sim.roads.bridge_floor(hit.x, hit.z, 1e6)
+					print("[spanbodies]   ground %.2f, deck top %.2f there; from %s to %s" % [
+						Sim.height_at(hit.x, hit.z), deck_y, str(a.round()), str(b.round())])
+					for w in walk:
+						var wq: Vector3 = w
+						print("[spanbodies]     %s  ground %.2f  deck %.2f" % [str(wq.round()),
+							Sim.height_at(wq.x, wq.z), Sim.roads.bridge_floor(wq.x, wq.z, 1e6)])
+	return Vector2i(asked, bad)
 
 #region --bridgedrive
 ## An AI tank sent across every road bridge: does it ride the deck or fall

@@ -383,6 +383,7 @@ static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.
 		normal := Vector3.ZERO, on: Node3D = null) -> void:
 	if world == null or not world.is_inside_tree():
 		return
+	TownSet.scar_at(pos)
 	var n: Vector3 = normal
 	if n == Vector3.ZERO:
 		n = -dir if dir != Vector3.ZERO else Vector3.UP
@@ -855,6 +856,7 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 		flatten := true, breach := -1.0) -> void:
 	var shell: bool = breach >= 0.0
+	TownSet.scar_at(pos)
 	TownSet.glass_blast(pos, radius * 3.0)
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
 	TownSet.facade_blast(pos, breach if shell else radius * 0.75)

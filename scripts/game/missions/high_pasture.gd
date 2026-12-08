@@ -12,6 +12,9 @@ var _asset: Soldier = null
 func run() -> void:
 	var mates: Array = squad(["Sgt. Marsh", "Pvt. Duarte"], pt(0, 118))
 	(mates[0] as Soldier).health = 6000.0
+	# "suppressed weapons": the section goes in with cans on, as he does
+	for m in mates:
+		(m as Soldier).quiet = true
 	var lead: Array = [mates[0]]
 	c.fail_when(func() -> bool: return alive(lead) == 0, "Sgt. Marsh was killed.")
 	# the partisans waiting at the edge of the orchards
@@ -19,6 +22,7 @@ func run() -> void:
 		var nm: String = ["Danek", "Old Ilse", "Marku"][i]
 		var p: Soldier = fight.spawn_man(0, pt(-34 + i * 3.0, 82), "ak", nm, pt(-34 + i * 3.0, 82))
 		p.health = 220.0
+		p.quiet = true          # they know the job: cans on, like the section
 		_partisans.append(p)
 	# the village asleep, but not all of it
 	var sentries: Array = enemies([[-30, 40], [12, 52, "smg"], [36, 30]])
@@ -40,7 +44,8 @@ func run() -> void:
 	await talk()
 	checkpoint()
 	for p in _partisans:
-		(p as Soldier).remove_meta("post")
+		if is_instance_valid(p):
+			(p as Soldier).remove_meta("post")
 
 	# the lanes, quietly
 	objective("Take out the sentries on the lanes", pt(0, 44))
