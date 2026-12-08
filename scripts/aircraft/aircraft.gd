@@ -25,6 +25,10 @@ var wheel_brake := false
 var airbrake := false
 var flaps := 0.0
 var assist := true
+## The fly-by-wire's wings-level capture: hands off and near level, it takes
+## the bank out by itself. Switched from the TAB menu, for anyone who wants a
+## small bank to stay where they left it.
+var auto_level := true
 
 # ---- state ---------------------------------------------------------------
 ## The side guns, if this is a gunship: see `GunshipBattery`.
@@ -1109,6 +1113,19 @@ func _ap_say(text: String) -> void:
 func autopilot_on() -> bool:
 	return ap_mode != ""
 
+## Flown by something other than the hand on the stick: the autopilot, or a
+## scripted pilot (`PlayerJet.auto`).
+func _autoflown() -> bool:
+	if ap_mode != "":
+		return true
+	var a: Variant = get("auto")
+	return a is String and a != ""
+
+## Whether "land" can be asked of this airframe: the player's fixed wing
+## aircraft fly the approach (`PlayerJet._fly_autoland`).
+func can_autoland() -> bool:
+	return has_method("_fly_autoland")
+
 ## Engage, or change mode. Engaging captures the altitude you are at, which is
 ## what "hold" means to a pilot: it holds THIS, not some number typed in.
 func set_autopilot(mode: String) -> void:
@@ -1130,6 +1147,22 @@ func set_autopilot(mode: String) -> void:
 		"loiter":
 			_ap_say("autopilot: orbit %s at %d ft" % [
 				"right" if ap_turn > 0.0 else "left", int(ap_alt * 3.28084)])
+		"land":
+			if not can_autoland():
+				ap_mode = ""
+				_ap_say("no autoland on this airframe")
+			else:
+				# AUTO is resolved here and kept, so the field does not change
+				# under it as the nearest one changes on the way there
+				if Airbase.pick.is_empty():
+					var ap := Airbase.approach_for(get_tree(), global_position)
+					if not ap.is_empty():
+						Airbase.pick = {"base": ap["base"], "end": ap["end"]}
+				if Airbase.pick.is_empty():
+					ap_mode = ""
+					_ap_say("no runway to land on")
+				else:
+					_ap_say("autopilot: landing at %s" % Airbase.pick_label(get_tree(), global_position))
 		_:
 			_ap_say("autopilot off")
 
@@ -1520,7 +1553,12 @@ func _forces(state: PhysicsDirectBodyState3D) -> void:
 		# more taps. Hands off and within a few degrees of level it takes the
 		# bank out itself, fading out by fifteen so a turn you have set up is
 		# still held where you left it.
-		if not on_ground and absf(in_roll) < 0.08 and absf(b.z.y) < 0.85:
+		# Not under an autopilot, though: its own small corrections are exactly
+		# what this takes for hands off, and on an airliner it levelled every
+		# one of them, leaving the autoland a steady hundred metres off the
+		# centreline.
+		if auto_level and not _autoflown() and not on_ground \
+				and absf(in_roll) < 0.08 and absf(b.z.y) < 0.85:
 			var bank_now: float = asin(clampf(-b.x.y, -1.0, 1.0))
 			var near: float = clampf(1.0 - (absf(bank_now) - deg_to_rad(8.0)) / deg_to_rad(7.0),
 				0.0, 1.0)

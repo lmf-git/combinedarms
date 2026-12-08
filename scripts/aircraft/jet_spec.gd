@@ -1698,7 +1698,7 @@ static func _db() -> Dictionary:
 		"cl_alpha": 5.9, "cl_max_aoa": deg_to_rad(15.0), "cd0": 0.026, "oswald": 0.90,
 		"flap_cl": 0.70,
 		"thrust_mil": 6400.0, "thrust_ab": 6400.0, "spool": 3.2,
-		"pitch_torque": 96000.0, "roll_torque": 26000.0, "yaw_torque": 30000.0,
+		"pitch_torque": 384000.0, "roll_torque": 26000.0, "yaw_torque": 30000.0,
 		"pitch_damp": 92000.0, "roll_damp": 30000.0, "yaw_damp": 74000.0,
 		"pitch_stab": 40000.0, "yaw_stab": 62000.0,
 		"max_pitch_rate": 0.30, "max_roll_rate": 1.05,
@@ -1708,8 +1708,8 @@ static func _db() -> Dictionary:
 		"stealth": 2.2,
 		"gear": [
 			{"pos": Vector3(0.0, -1.20, -2.9), "r": 0.22, "steer": true, "brake": false, "len": 0.70},
-			{"pos": Vector3(-1.05, -1.16, 0.5), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
-			{"pos": Vector3(1.05, -1.16, 0.5), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
+			{"pos": Vector3(-1.05, -1.16, 0.2), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
+			{"pos": Vector3(1.05, -1.16, 0.2), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
 		],
 		"bays": [
 			{"id": "pylons", "kind": "external", "drag": 0.0, "open_time": 0.0,
@@ -1761,7 +1761,7 @@ static func _db() -> Dictionary:
 		"cl_alpha": 5.8, "cl_max_aoa": deg_to_rad(15.0), "cd0": 0.027, "oswald": 0.89,
 		"flap_cl": 0.70,
 		"thrust_mil": 6100.0, "thrust_ab": 6100.0, "spool": 3.2,
-		"pitch_torque": 92000.0, "roll_torque": 25000.0, "yaw_torque": 29000.0,
+		"pitch_torque": 368000.0, "roll_torque": 25000.0, "yaw_torque": 29000.0,
 		"pitch_damp": 88000.0, "roll_damp": 29000.0, "yaw_damp": 71000.0,
 		"pitch_stab": 38000.0, "yaw_stab": 60000.0,
 		"max_pitch_rate": 0.30, "max_roll_rate": 1.05,
@@ -1771,8 +1771,8 @@ static func _db() -> Dictionary:
 		"stealth": 2.2,
 		"gear": [
 			{"pos": Vector3(0.0, -1.18, -2.8), "r": 0.22, "steer": true, "brake": false, "len": 0.70},
-			{"pos": Vector3(-1.0, -1.14, 0.5), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
-			{"pos": Vector3(1.0, -1.14, 0.5), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
+			{"pos": Vector3(-1.0, -1.14, 0.2), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
+			{"pos": Vector3(1.0, -1.14, 0.2), "r": 0.26, "steer": false, "brake": true, "len": 0.66},
 		],
 		"bays": [
 			{"id": "pylons", "kind": "external", "drag": 0.0, "open_time": 0.0,
@@ -1820,7 +1820,7 @@ static func _db() -> Dictionary:
 		"cl_alpha": 5.7, "cl_max_aoa": deg_to_rad(15.0), "cd0": 0.030, "oswald": 0.87,
 		"flap_cl": 0.70,
 		"thrust_mil": 3600.0, "thrust_ab": 3600.0, "spool": 3.4,
-		"pitch_torque": 58000.0, "roll_torque": 16000.0, "yaw_torque": 19000.0,
+		"pitch_torque": 232000.0, "roll_torque": 16000.0, "yaw_torque": 19000.0,
 		"pitch_damp": 55000.0, "roll_damp": 19000.0, "yaw_damp": 46000.0,
 		"pitch_stab": 25000.0, "yaw_stab": 39000.0,
 		"max_pitch_rate": 0.28, "max_roll_rate": 1.00,
@@ -1830,8 +1830,8 @@ static func _db() -> Dictionary:
 		"stealth": 2.4,
 		"gear": [
 			{"pos": Vector3(0.0, -1.02, -2.3), "r": 0.20, "steer": true, "brake": false, "len": 0.60},
-			{"pos": Vector3(-0.86, -1.00, 0.4), "r": 0.23, "steer": false, "brake": true, "len": 0.58},
-			{"pos": Vector3(0.86, -1.00, 0.4), "r": 0.23, "steer": false, "brake": true, "len": 0.58},
+			{"pos": Vector3(-0.86, -1.00, 0.15), "r": 0.23, "steer": false, "brake": true, "len": 0.58},
+			{"pos": Vector3(0.86, -1.00, 0.15), "r": 0.23, "steer": false, "brake": true, "len": 0.58},
 		],
 		"bays": [
 			{"id": "pylons", "kind": "external", "drag": 0.0, "open_time": 0.0,
@@ -1879,7 +1879,7 @@ static func _db() -> Dictionary:
 		"cl_alpha": 5.7, "cl_max_aoa": deg_to_rad(15.0), "cd0": 0.029, "oswald": 0.88,
 		"flap_cl": 0.70,
 		"thrust_mil": 3800.0, "thrust_ab": 3800.0, "spool": 3.4,
-		"pitch_torque": 60000.0, "roll_torque": 17000.0, "yaw_torque": 20000.0,
+		"pitch_torque": 240000.0, "roll_torque": 17000.0, "yaw_torque": 20000.0,
 		"pitch_damp": 57000.0, "roll_damp": 20000.0, "yaw_damp": 48000.0,
 		"pitch_stab": 26000.0, "yaw_stab": 40000.0,
 		"max_pitch_rate": 0.28, "max_roll_rate": 1.00,
@@ -1889,8 +1889,8 @@ static func _db() -> Dictionary:
 		"stealth": 2.4,
 		"gear": [
 			{"pos": Vector3(0.0, -1.04, -2.4), "r": 0.20, "steer": true, "brake": false, "len": 0.62},
-			{"pos": Vector3(-0.88, -1.02, 0.4), "r": 0.23, "steer": false, "brake": true, "len": 0.60},
-			{"pos": Vector3(0.88, -1.02, 0.4), "r": 0.23, "steer": false, "brake": true, "len": 0.60},
+			{"pos": Vector3(-0.88, -1.02, 0.15), "r": 0.23, "steer": false, "brake": true, "len": 0.60},
+			{"pos": Vector3(0.88, -1.02, 0.15), "r": 0.23, "steer": false, "brake": true, "len": 0.60},
 		],
 		"bays": [
 			{"id": "pylons", "kind": "external", "drag": 0.0, "open_time": 0.0,

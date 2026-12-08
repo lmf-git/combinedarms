@@ -5,11 +5,11 @@ extends Control
 
 signal chose(id: String)
 
-const W := 330.0
+const W := 400.0
 const ROW := 34.0
 
 var aircraft: Aircraft = null
-var items: Array = []          # [{id, label, note}]
+var items: Array = []          # [{id, label, note, lr}]; lr: LEFT/RIGHT steps it
 var index := 0
 var _font: Font
 
@@ -180,7 +180,7 @@ func _build() -> Array:
 	# end in reach -- which is always, a runway having two -- so that near a
 	# second field the aid can be told which one you mean.
 	if Airbase.approaches(aircraft.get_tree(), aircraft.global_position).size() > 1:
-		out.append({"id": "rwy", "label": "Landing runway",
+		out.append({"id": "rwy", "label": "Landing runway", "lr": true,
 			"note": Airbase.pick_label(aircraft.get_tree(), aircraft.global_position)})
 	if aircraft.has_canopy():
 		out.append({"id": "canopy", "label": "Canopy",
@@ -190,6 +190,11 @@ func _build() -> Array:
 			"note": "OPEN" if aircraft.ramp_open else "SHUT"})
 	out.append({"id": "fbw", "label": "Fly-by-wire",
 		"note": "ON" if aircraft.assist else "OFF"})
+	# the wings-level capture is part of the fly-by-wire law, so it is only
+	# offered while that is in -- and a helicopter has its own hover instead
+	if aircraft.assist and not aircraft is PlayerHeli:
+		out.append({"id": "autolevel", "label": "Auto level",
+			"note": "ON" if aircraft.auto_level else "OFF"})
 	# Autopilot. Hold what you have, or orbit where you are — and which way
 	# round, because a drone watching a sector wants to be on one side of it.
 	# A helicopter gets the hover instead of the aeroplane's altitude hold: it
@@ -207,6 +212,12 @@ func _build() -> Array:
 	if aircraft.ap_mode == "loiter":
 		out.append({"id": "apturn", "label": "Orbit direction",
 			"note": "RIGHT" if aircraft.ap_turn > 0.0 else "LEFT"})
+	# Autoland: the field it goes to is the note, and LEFT/RIGHT step through
+	# every runway end in the world, nearest first. ENTER engages it.
+	if aircraft.can_autoland() and (not aircraft.on_ground or aircraft.ap_mode == "land"):
+		out.append({"id": "apland", "lr": true,
+			"label": "Autopilot: land" + ("  ON" if aircraft.ap_mode == "land" else ""),
+			"note": land_note(aircraft)})
 	# Lighting. Both lamps were switched from the keyboard only, and the
 	# navigation lights not at all -- so going dark before a night ingress
 	# meant there was nothing to press.
@@ -234,6 +245,18 @@ func _build() -> Array:
 	out.append({"id": "eject", "label": "Eject", "note": "!"})
 	return out
 
+## "USA 03  42 km": the field the autoland will fly to and how far it is.
+static func land_note(a: Aircraft) -> String:
+	var tree := a.get_tree()
+	var at := a.global_position
+	var lbl := Airbase.pick_label(tree, at)
+	var ap := Airbase.approach_for(tree, at)
+	if ap.is_empty():
+		return lbl
+	var ab: Airbase = ap["base"]
+	var aim: Vector3 = ab.to_global(Airbase.aim_for(int(ap["end"])))
+	return "%s  %.0f km" % [lbl, at.distance_to(aim) * 0.001]
+
 func _unhandled_input(e: InputEvent) -> void:
 	if not visible:
 		return
@@ -252,6 +275,13 @@ func _unhandled_input(e: InputEvent) -> void:
 			index = (index - 1 + items.size()) % items.size()
 			queue_redraw()
 			get_viewport().set_input_as_handled()
+		elif k == KEY_LEFT or k == KEY_A or k == KEY_RIGHT or k == KEY_D:
+			# Only the entries with a choice to step through answer these.
+			if index < items.size() and items[index].get("lr", false):
+				var step := -1 if (k == KEY_LEFT or k == KEY_A) else 1
+				chose.emit("%s:%+d" % [items[index]["id"], step])
+				_rebuild()
+			get_viewport().set_input_as_handled()
 		elif k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE:
 			_fire()
 			get_viewport().set_input_as_handled()
@@ -263,7 +293,10 @@ func _unhandled_input(e: InputEvent) -> void:
 func _fire() -> void:
 	if index < items.size():
 		chose.emit(items[index]["id"])
-	# Rebuild the page you are actually on.
+	_rebuild()
+
+## Rebuild the page you are actually on.
+func _rebuild() -> void:
 	match _page:
 		"vehicle":
 			items = _build_vehicle()
@@ -303,7 +336,11 @@ func _draw() -> void:
 			-1, 15, Color(0.55, 0.8, 0.95))
 		draw_string(_font, Vector2(org.x + 40, y), str(items[i]["label"]),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 16, col)
-		draw_string(_font, Vector2(org.x + W - 92, y), str(items[i]["note"]),
+		var note := str(items[i]["note"])
+		if items[i].get("lr", false) and sel:
+			note = "< %s >" % note
+		var nw := _font.get_string_size(note, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		draw_string(_font, Vector2(org.x + W - 14 - nw, y), note,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.55, 1.0, 0.65))
-	draw_string(_font, org + Vector2(14, h - 10), "W/S move   ENTER select   TAB close",
+	draw_string(_font, org + Vector2(14, h - 10), "W/S move   A/D change   ENTER select   TAB close",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.6, 0.7, 0.8))

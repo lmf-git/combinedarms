@@ -1396,6 +1396,7 @@ func _draw_minimap_at(c: Vector2, r: float) -> void:
 			to_screen.call(at + along), box.grow(-1.5))
 		if seg.size() == 2:
 			draw_line(seg[0], seg[1], Color(0.85, 0.9, 0.95, 0.9), 2.4)
+	_minimap_autoland(box, to_screen)
 	for z in _seen_zones:
 		if not is_instance_valid(z):
 			continue
@@ -1444,6 +1445,36 @@ func _draw_minimap_at(c: Vector2, r: float) -> void:
 	draw_colored_polygon(PackedVector2Array([c + Vector2(0, -7), c + Vector2(-5, 5),
 		c + Vector2(5, 5)]), GREEN)
 	_txt(c + Vector2(-r + 4, r - 6), "MAP %d km" % int(rng * 0.001), 12, DIM)
+
+## The autoland's approach on the minimap, the same as on the map: the runway,
+## the centreline out to the fix, and the way there -- cut to the square, so a
+## field off the edge still shows the line heading for it.
+func _minimap_autoland(box: Rect2, to_screen: Callable) -> void:
+	if not (aircraft is PlayerJet):
+		return
+	var plan: Dictionary = (aircraft as PlayerJet).autoland_plan()
+	if plan.is_empty():
+		return
+	var col := Color(0.95, 0.45, 1.0)
+	var inner := box.grow(-1.5)
+	var seg := func(a: Vector3, b: Vector3, c: Color, width: float, dash: float) -> void:
+		var s: PackedVector2Array = _clip_seg(to_screen.call(Vector2(a.x, a.z)),
+			to_screen.call(Vector2(b.x, b.z)), inner)
+		if s.size() == 2:
+			if dash > 0.0:
+				draw_dashed_line(s[0], s[1], c, width, dash)
+			else:
+				draw_line(s[0], s[1], c, width)
+	seg.call(plan["threshold"], plan["stop"], col, 3.0, 0.0)
+	seg.call(plan["fix"], plan["threshold"], Color(col.r, col.g, col.b, 0.55), 1.0, 5.0)
+	var path: Array = plan["path"]
+	for i in path.size() - 1:
+		seg.call(path[i], path[i + 1], col, 1.6 if i == 0 else 1.2, 0.0 if i == 0 else 6.0)
+	var fw: Vector3 = plan["fix"]
+	var fp: Vector2 = to_screen.call(Vector2(fw.x, fw.z))
+	if box.grow(-6.0).has_point(fp):
+		draw_polyline(PackedVector2Array([fp + Vector2(0, -5), fp + Vector2(4.5, 3.5),
+			fp + Vector2(-4.5, 3.5), fp + Vector2(0, -5)]), col, 1.4)
 
 ## The part of the segment a-b inside `box` (Liang-Barsky), or nothing.
 func _clip_seg(a: Vector2, b: Vector2, box: Rect2) -> PackedVector2Array:

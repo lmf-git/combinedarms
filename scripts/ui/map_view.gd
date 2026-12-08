@@ -1398,6 +1398,10 @@ func _draw() -> void:
 				rvs.size(), tank.warheads()] if tank.warheads() > 0 else ""),
 			Color(1.0, 0.7, 0.4), 14)
 
+	draw_autoland(func(w: Vector2) -> Vector3:
+		var q := _w2s(w, org, ppm)
+		return Vector3(q.x, q.y, 1.0), vp)
+
 	# scale bar and legend
 	var bar_m := 10000.0
 	while bar_m * ppm > minf(vp.x, vp.y) * 0.3:
@@ -1416,6 +1420,67 @@ func _draw() -> void:
 	draw_colored_polygon(PackedVector2Array([na - Vector2(0, 22), na + Vector2(-6, -10),
 		na + Vector2(6, -10)]), Color(0.9, 0.95, 1.0))
 	_label(na + Vector2(-5, 36), "N", Color(0.9, 0.95, 1.0))
+
+## The autoland's approach: the runway it is going to, the extended centreline
+## out to the fix, and the way it means to get there from where it is, with
+## the leg it is flying drawn solid and the rest dashed. `proj` takes a ground
+## point (world x, z) to the screen, z > 0 where it can be seen: the flat chart
+## and the globe both draw it. A leg can run to a field on the far side of the
+## world, so each is drawn in pieces, which follow the ball round.
+func draw_autoland(proj: Callable, vp: Vector2) -> void:
+	if world == null or not is_instance_valid(world):
+		return
+	var pl: Variant = world.get("player")
+	if not (pl is PlayerJet) or not is_instance_valid(pl):
+		return
+	var plan: Dictionary = (pl as PlayerJet).autoland_plan()
+	if plan.is_empty():
+		return
+	var col := Color(0.95, 0.45, 1.0)
+	var dim := Color(col.r, col.g, col.b, 0.55)
+	# a ground point on the screen, or null round the back of the globe
+	var at := func(w: Vector3) -> Variant:
+		var q: Vector3 = proj.call(Vector2(w.x, w.z))
+		if q.z <= 0.0:
+			return null
+		return Vector2(q.x, q.y)
+	var leg := func(w0: Vector3, w1: Vector3, c: Color, width: float, dash: float) -> void:
+		var n: int = clampi(int(w0.distance_to(w1) / 20000.0), 1, 48)
+		var last: Variant = at.call(w0)
+		for k in range(1, n + 1):
+			var nxt: Variant = at.call(w0.lerp(w1, float(k) / float(n)))
+			if last != null and nxt != null:
+				if dash > 0.0:
+					draw_dashed_line(last, nxt, c, width, dash)
+				else:
+					draw_line(last, nxt, c, width)
+			last = nxt
+	leg.call(plan["threshold"], plan["stop"], col, 4.0, 0.0)
+	leg.call(plan["fix"], plan["threshold"], dim, 1.4, 8.0)
+	var aim: Variant = at.call(plan["aim"])
+	if aim != null:
+		draw_circle(aim, 3.0, col)
+	var stop: Variant = at.call(plan["stop"])
+	if stop != null:
+		_label(stop + Vector2(8, 4), str(plan["runway"]), col, 13)
+	# the fix: a triangle, as on a chart
+	var fix: Variant = at.call(plan["fix"])
+	if fix != null:
+		var fv: Vector2 = fix
+		draw_polyline(PackedVector2Array([fv + Vector2(0, -8), fv + Vector2(7, 5),
+			fv + Vector2(-7, 5), fv + Vector2(0, -8)]), col, 1.8)
+		_label(fv + Vector2(11, -6), "FIX  %.0f km  %d ft" % [plan["fix_km"], plan["fix_ft"]],
+			col, 12)
+	# the way there
+	var path: Array = plan["path"]
+	for i in path.size() - 1:
+		leg.call(path[i], path[i + 1], col, 2.2 if i == 0 else 1.8, 0.0 if i == 0 else 10.0)
+		if i < path.size() - 2:
+			var turn: Variant = at.call(path[i + 1])
+			if turn != null:
+				draw_circle(turn, 3.5, col)
+	_label(Vector2(24, vp.y - 144), "AUTOLAND  %s  —  %s  %.0f km" % [plan["runway"],
+		plan["phase"], (pl as Node3D).global_position.distance_to(plan["aim"]) * 0.001], col, 15)
 
 func _label(at: Vector2, t: String, col: Color, pt := 13) -> void:
 	draw_string(_font, at, t, HORIZONTAL_ALIGNMENT_LEFT, -1, pt, col)

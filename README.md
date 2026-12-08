@@ -74,6 +74,15 @@ no-threat missions stay no-threat.
 and does it idempotently: it counts what is already there and spawns only the
 shortfall, so asking twice tops the set up instead of laying down a second one.
 
+On foot, its top row puts **anything** down in front of you: every aircraft,
+helicopter, ground vehicle and warship in the game. `LEFT`/`RIGHT` steps
+through them, `SHIFT` with it jumps to the next kind, `ENTER` puts it down. It
+comes facing the way you are, far enough out to clear you, past anything already
+standing there (and the buildings), and ready to climb into: an aircraft parked
+with its gear down and the canopy open, a vehicle on its wheels or tracks. A
+ship goes into the deep water ahead, and is refused with a message if there is
+none within a few kilometres. `--spawntest --jet=foot --preset=ramp` checks it.
+
 ## Multiplayer
 
 Host/join over ENet from the hangar screen (enter an address, HOST or JOIN).
@@ -405,6 +414,33 @@ respectively over three quarters of a minute.
 
 Taking hold of the stick disconnects it, the way every autopilot does — there is
 no separate button to remember.
+
+### Autoland
+
+**Autopilot: land** is on the same menu, with the runway it will land on beside
+it — `A`/`D` or the arrow keys step through every runway end in the world,
+nearest first (it is the same setting as the landing aid's). It flies out to a
+fix nine kilometres down the extended centreline at the slope's height, turns
+onto the centreline, flies the three degree slope and flare the circuit traffic
+uses, and brakes to a stop. Coming from the field side it flies a teardrop: out
+to a point beside the fix by its own turning diameter, then round toward the
+centreline, so the turn ends lined up instead of a turning circle off to one
+side. The map (`M`, flat chart and globe) and the minimap draw the runway, the
+extended centreline, the fix and the way it means to go from where it is, with
+the phase -- TO FIX, INTERCEPT, FINAL, ROLLOUT -- under the map.
+
+It does not try what cannot be flown. Engaged too close in, too high or too
+fast, it goes out to the fix and comes round instead of diving at the runway;
+on final it bleeds a modest excess with the airbrake and a forward slip
+(rudder one way, the centreline hold banking the other), taken out by a hundred
+metres up so it never lands sideways; and if the runway left still cannot take
+the height or speed it goes around early, saying why. `--landtest` checks it
+(`=18` the other end, `=close` the too-close start, `=final` from twelve
+kilometres out).
+
+**Auto level** — the fly-by-wire's habit of rolling the wings level when you
+let go near level — can be switched off on the menu, for a shallow bank that
+stays where you left it.
 
 ## Holding a hover
 
@@ -840,7 +876,7 @@ ramp and you are handed back to the world with the aircraft's velocity.
 | `O` | the same map drawn on the planet: drag to turn it, wheel to zoom |
 | `L` | landing lamp |
 | `TAB` | action menu — aircraft, vehicle or ship, whichever you are in; the lights and the autopilot are switched from here |
-| `F3` | air traffic: call aircraft in to land and watch them do it |
+| `F3` | admin: spawn any vehicle in front of you on foot, call air traffic in, populate the mission |
 | `Z` | look back |
 | `;` | mouse stick on / off |
 | `H` | fly-by-wire on / off (STOVL conversion on the F-35B) |

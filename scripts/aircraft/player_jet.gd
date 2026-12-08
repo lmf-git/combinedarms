@@ -54,7 +54,8 @@ func _pilot(delta: float) -> void:
 		if ap_mode == "":
 			set_autopilot("hold")
 		fly_autopilot(delta)
-		wheel_brake = false
+		if ap_mode != "land":
+			wheel_brake = false
 		return
 	if not active:
 		throttle = 0.0
@@ -106,8 +107,10 @@ func _pilot(delta: float) -> void:
 	# is flying. Sitting still on the ground gets you rearmed instead.
 	update_refuel(delta)
 	update_ground_service(delta)
-	airbrake = Sim.held(&"brakes") and not on_ground
-	wheel_brake = Sim.held(&"brakes") and on_ground
+	# The autoland works the brakes itself, down the slope and on the rollout.
+	if ap_mode != "land":
+		airbrake = Sim.held(&"brakes") and not on_ground
+		wheel_brake = Sim.held(&"brakes") and on_ground
 
 	if Sim.tapped(&"gear"):
 		if on_ground and gear_down:
@@ -574,8 +577,10 @@ func _bank() -> float:
 	var b := global_transform.basis
 	return atan2(-b.x.y, b.y.y)
 
-## Hold a pitch attitude and wings level on the given heading.
-func _hold_pitch(deg: float, hdg_deg: float) -> void:
+## Hold a pitch attitude and wings level on the given heading. `max_bank`, if
+## given, is the most bank a turn may use: the default is kept small for a
+## steady approach, which on a transport is a six kilometre turning circle.
+func _hold_pitch(deg: float, hdg_deg: float, max_bank := 0.0) -> void:
 	in_pitch = clampf((deg - _pitch_deg()) * 0.09, -0.6, 0.9)
 	var fwd := -global_transform.basis.z
 	var hdg := rad_to_deg(atan2(fwd.x, -fwd.z))
@@ -584,7 +589,7 @@ func _hold_pitch(deg: float, hdg_deg: float) -> void:
 	# transport that rolls at 0.95 rad/s means the correction is still going in
 	# long after it was needed, and the approach turns into a 1.5 Hz wallow.
 	var auth: float = clampf(float(spec["max_roll_rate"]) / 4.1, 0.22, 1.0)
-	var lim: float = 0.75 * auth
+	var lim: float = maxf(0.75 * auth, deg_to_rad(max_bank))
 	var want_bank := clampf(deg_to_rad(herr * 2.5 * auth), -lim, lim)
 	# Damp on measured roll rate as well as bank error. Without it a large
 	# aeroplane, which cannot roll anywhere near as fast as the loop expects,
@@ -594,10 +599,10 @@ func _hold_pitch(deg: float, hdg_deg: float) -> void:
 	in_roll = clampf((want_bank - _bank()) * 1.8 - roll_rate * (0.8 / auth), -1.0, 1.0)
 	in_yaw = 0.0
 
-func _hold(alt: float, hdg_deg: float, spd: float) -> void:
+func _hold(alt: float, hdg_deg: float, spd: float, max_bank := 0.0) -> void:
 	var err := alt - global_position.y
 	var want_pitch := clampf(err * 0.02 - linear_velocity.y * 0.9, -12.0, 15.0)
-	_hold_pitch(want_pitch, hdg_deg)
+	_hold_pitch(want_pitch, hdg_deg, max_bank)
 	throttle = clampf(0.45 + (spd - linear_velocity.length()) * 0.02, 0.0, 1.0)
 
 ## The field this approach is flown to: whoever called the aircraft in sets
@@ -622,9 +627,11 @@ func _approach_frame() -> Transform3D:
 		return approach_base.global_transform
 	return Transform3D.IDENTITY
 
-## Fly the 3 degree slope to runway 36 and flare.
-func _fly_approach() -> void:
-	var frame := _approach_frame()
+## Fly the 3 degree slope to runway 36 and flare. `frame_in` is the runway's
+## frame turned to land toward local -z (`Airbase.landing_frame`); by default,
+## runway 36 of the field this aircraft was called in to.
+func _fly_approach(frame_in: Variant = null) -> void:
+	var frame: Transform3D = frame_in if frame_in is Transform3D else _approach_frame()
 	var p: Vector3 = frame.affine_inverse() * global_position
 	var lv: Vector3 = frame.basis.inverse() * linear_velocity
 	var d := Vector2(p.x, p.z - Airbase.AIM_Z).length()
@@ -648,7 +655,11 @@ func _fly_approach() -> void:
 	# the zone beyond it, which is what the bias buys.
 	var want_y: float = maxf((d + Airbase.THRESH_BIAS) * tan(deg_to_rad(Airbase.GLIDE)), 0.0)
 	var err := want_y - p.y
-	var want_vs := clampf(err * 0.28, -8.0, 6.0)
+	# The slope's own sink rate, fed forward: chased on height error alone the
+	# aeroplane always lags a descending path, and an airliner rode the whole
+	# final fifty metres over it.
+	var slope_vs: float = lv.z * tan(deg_to_rad(Airbase.GLIDE)) if p.z > Airbase.AIM_Z and lv.z < 0.0 else 0.0
+	var want_vs := clampf(err * 0.28 + slope_vs, -8.0, 6.0)
 	# Flare on HEIGHT, not on a fixed sink rate. The old law commanded a steady
 	# -0.7 m/s from the moment the aim point was inside 260 m, which is 13.6 m
 	# up on a three degree slope: nineteen seconds in the air and most of a
@@ -702,3 +713,284 @@ func _fly_approach() -> void:
 		# runway, and no amount of elevator inside an eleven degree clamp gets
 		# it back. Idle below four metres, as you would.
 		throttle = minf(throttle, 0.05 if p.y < 4.0 else 0.24)
+
+# ---------------------------------------------------------------- autoland
+## The autopilot's "land": out to a fix on the extended centreline of the
+## runway picked in the TAB menu, round onto it, down the same slope and flare
+## as `_fly_approach`, and braked to a stop. Any stick or throttle takes it
+## back, as with every other mode.
+const LAND_FIX := 9000.0        # how far out the fix is, from the aiming point
+var _land_final := false
+## Turning onto the centreline: latched at the fix, so that flying inbound away
+## from it does not send it back out there.
+var _land_icpt := false
+var _land_key := ""
+var _land_top := 0.0            # height over the field it set out at
+var _land_fresh := false        # first frame of an approach to this runway
+
+func fly_autopilot(delta: float) -> void:
+	if ap_mode == "land" and alive:
+		_fly_autoland()
+		return
+	if _land_key != "":
+		_land_key = ""
+	super.fly_autopilot(delta)
+
+## Whether the runway can still be made from here: "" if so, otherwise what is
+## wrong. Height over the field has to come off at no more than six and a half
+## degrees -- a three degree slope with a slip and the brakes out -- or less on
+## an airframe that cannot slip much (`_slip_share`), and the excess speed has
+## to bleed off -- dirty, at idle, going downhill -- before the last 900 m,
+## which belong to the flare. Inside those it is committed.
+func _land_energy(out: float, h: float, flying_it := false) -> String:
+	var room: float = out - 900.0
+	if room <= 0.0:
+		return ""
+	# To the far end of the touchdown zone, six hundred metres past the aiming
+	# point -- there are another two kilometres of runway after that -- and a
+	# degree more to give up an approach being flown than to refuse to start
+	# one, so it does not flick between the two at the line.
+	var steep: float = 3.0 + 3.5 * _slip_share() + (1.0 if flying_it else 0.0)
+	if rad_to_deg(atan2(h, out + 600.0)) > steep:
+		return "too high"
+	# a few knots over at the threshold is the flare's to lose, not a reason
+	# to go round
+	var vref: float = ref_speed_kt() * 1.08 / 1.94384 + 8.0
+	if ias > vref and ias * ias - vref * vref > 2.0 * 0.7 * room:
+		return "too fast"
+	return ""
+
+## How much of a slip this airframe can hold: the bank that keeps it on track
+## comes from the ailerons, and a transport has few.
+func _slip_share() -> float:
+	return clampf(float(spec["max_roll_rate"]) / 2.5, 0.25, 1.0)
+
+## Over the slope or over the speed on final: the airbrake, and a forward slip.
+## Rudder one way, and the centreline hold banks the other to keep the track,
+## so the aeroplane goes down the approach crabwise -- the side of the fuselage
+## into the wind is a great deal of drag, and it comes down steeper and slows
+## without gaining speed. Taken out before the flare: nobody lands sideways.
+## `drift` is metres off the centreline plus where the sideways speed is taking
+## it: the slip gives way the moment the track does. A transport rolls too
+## slowly to hold much of one at all.
+func _land_bleed(out: float, h: float, drift: float) -> void:
+	var high: float = h - _glide_h(out)
+	var fast: float = ias - ref_speed_kt() * 1.08 / 1.94384
+	airbrake = (fast > 3.0 or high > 25.0) and h > 15.0
+	# Only for a real excess, and all of it gone by a hundred metres up -- a
+	# kilometre and a half out -- so the centreline hold has the rest of the
+	# approach to take out the drift it leaves. Slipped down to the flare, a
+	# transport touched down moving sideways and cartwheeled.
+	var slip: float = clampf(maxf((high - 25.0) / 60.0, (fast - 4.0) / 12.0), 0.0, 1.0) \
+		* clampf((h - 100.0) / 60.0, 0.0, 1.0) \
+		* clampf(1.0 - (drift - 10.0) / 40.0, 0.0, 1.0) \
+		* _slip_share()
+	if slip > 0.05:
+		in_yaw = 0.9 * slip
+
+## What the autoland is doing, for the map and the minimap: empty when it is
+## not flying one. Points are in the world. "path" is the way it means to go
+## from here -- to the fix and down the centreline, onto the centreline where
+## the intercept will meet it, or straight down the slope -- and "phase" which
+## of those it is on.
+func autoland_plan() -> Dictionary:
+	if ap_mode != "land" or not alive:
+		return {}
+	var ap := Airbase.approach_for(get_tree(), global_position)
+	if ap.is_empty():
+		return {}
+	var ab: Airbase = ap["base"]
+	var end := int(ap["end"])
+	var f := Airbase.landing_frame(ab, end)
+	var p: Vector3 = f.affine_inverse() * global_position
+	var aim: Vector3 = f * Vector3(0.0, 0.0, Airbase.AIM_Z)
+	var fix: Vector3 = f * Vector3(0.0, _glide_h(LAND_FIX), Airbase.AIM_Z + LAND_FIX)
+	var stop: Vector3 = f * Vector3(0.0, 0.0, -Airbase.HALF)
+	var phase := "TO FIX"
+	var path: Array = [global_position, fix, aim]
+	if p.z - Airbase.AIM_Z < LAND_FIX:
+		# the turn-round point beside the fix, as `_fly_autoland` flies it
+		var v_i: float = ref_speed_kt() * 1.08 / 1.94384
+		var side: float = signf(p.x) if absf(p.x) > 1.0 else 1.0
+		var r2: float = 2.0 * v_i * v_i / (9.81 * tan(deg_to_rad(25.0)))
+		path = [global_position, f * Vector3(side * r2, 0.0, Airbase.AIM_Z + LAND_FIX), fix, aim]
+	if on_ground:
+		phase = "ROLLOUT"
+		path = [global_position, stop]
+	elif _land_final:
+		phase = "FINAL"
+		path = [global_position, aim]
+	elif _land_icpt:
+		# the intercept cuts in at up to forty-five degrees, so it meets the
+		# centreline about as far on as it is off it
+		phase = "INTERCEPT"
+		var jz: float = maxf(p.z - absf(p.x), Airbase.AIM_Z + 1500.0)
+		path = [global_position, f * Vector3(0.0, 0.0, jz), aim]
+	return {
+		"runway": Airbase.end_label(ab, end),
+		"phase": phase,
+		"path": path,
+		"fix": fix,
+		"fix_ft": int(_glide_h(LAND_FIX) * 3.28084),
+		"fix_km": LAND_FIX * 0.001,
+		"aim": aim,
+		"threshold": f * Vector3(0.0, 0.0, Airbase.HALF),
+		"stop": stop,
+	}
+
+## Height over the field the slope passes at `out` metres short of the aim.
+static func _glide_h(out: float) -> float:
+	return maxf(out + Airbase.THRESH_BIAS, 0.0) * tan(deg_to_rad(Airbase.GLIDE))
+
+func _fly_autoland() -> void:
+	var ap := Airbase.approach_for(get_tree(), global_position)
+	if ap.is_empty():
+		set_autopilot("")
+		return
+	var ab: Airbase = ap["base"]
+	var end := int(ap["end"])
+	var frame := Airbase.landing_frame(ab, end)
+	var p: Vector3 = frame.affine_inverse() * global_position
+	var lv: Vector3 = frame.basis.inverse() * linear_velocity
+	# A new field -- or the same one at the other end -- starts the whole
+	# approach again, from wherever the aeroplane is now.
+	var key := "%d:%d" % [ab.get_instance_id(), end]
+	if key != _land_key:
+		_land_key = key
+		_land_final = false
+		_land_icpt = false
+		_land_fresh = true
+		_land_top = maxf(p.y, _glide_h(LAND_FIX))
+	var out: float = p.z - Airbase.AIM_Z      # positive: short of the aiming point
+
+	if on_ground:
+		_fly_approach(frame)
+		if linear_velocity.length() < 2.5:
+			throttle = 0.0
+			wheel_brake = true
+			_land_key = ""
+			set_autopilot("")
+			_ap_say("landed at %s — autopilot off" % Airbase.end_label(ab, end))
+		return
+
+	# Established: lined up, inbound, short of the field and not far over the
+	# slope. From here it is the approach the circuit traffic flies.
+	var track: float = absf(rad_to_deg(atan2(lv.x, -lv.z)))
+	var inbound: bool = lv.z < 0.0 and track < 15.0
+	var why := _land_energy(out, p.y, _land_final)
+	if _land_fresh:
+		# engaged too close in, or too high or fast, to land straight ahead
+		_land_fresh = false
+		if why != "" and out < LAND_FIX:
+			_ap_say("%s to land from here — out to the fix and round" % why)
+	# room to settle on the slope: half a minute of it, which for an airliner
+	# is nearly three kilometres
+	var gate: float = maxf(1200.0, ias * 30.0)
+	if not _land_final and out > gate and out < LAND_FIX + 3000.0 \
+			and absf(p.x) < out * 0.01 + 15.0 and absf(lv.x) < 3.0 and inbound \
+			and p.y < _glide_h(out) + 120.0 and why == "":
+		_land_final = true
+		_ap_say("established — on the slope to %s" % Airbase.end_label(ab, end))
+	if _land_final:
+		# Still in the air halfway down the runway, blown well off the
+		# centreline, or with more height or speed than the runway left can
+		# take: round again, early, rather than dive at it or float off the
+		# far end.
+		var off: bool = absf(p.x) > 500.0 + maxf(out, 0.0) * 0.3
+		# The decision point: inside 800 m it has to be over the runway, or it
+		# lands beside it -- an airliner touched down 22 m off the centreline
+		# and put a wingtip into the field edge.
+		var wide: bool = out < 800.0 and out > -1000.0 \
+			and absf(p.x) > Sim.RUNWAY_HALF_W * 0.5
+		if out < -1600.0 or off or wide or why != "":
+			_land_final = false
+			_land_icpt = false
+			_ap_say("going around — %s" % (why if why != "" else
+				"off the centreline" if off else "not lined up" if wide else "long"))
+		else:
+			_fly_approach(frame)
+			_land_bleed(out, p.y, absf(p.x) + absf(lv.x) * 4.0)
+			return
+
+	# Not established: fly to the fix, or, near it, onto the centreline.
+	var fix := Vector2(0.0, Airbase.AIM_Z + LAND_FIX)
+	var spd_icpt: float = ref_speed_kt() * 1.08 / 1.94384
+	# Coming from the field side it has to turn right round at the fix, and a
+	# turn is a turning circle wide: flown at the fix itself, an airliner came
+	# out of it four kilometres off the centreline and was still converging at
+	# one kilometre out. So it goes to a point beside the fix by its own
+	# turning diameter, and the turn back in ends on the centreline.
+	var r_turn: float = spd_icpt * spd_icpt / (9.81 * tan(deg_to_rad(25.0)))
+	var side: float = signf(p.x) if absf(p.x) > 1.0 else 1.0
+	var tgt := fix
+	if out < LAND_FIX:
+		tgt = fix + Vector2(side * 2.0 * r_turn, 0.0)
+	var to := tgt - Vector2(p.x, p.z)
+	var h: float           # degrees off the landing direction, + to the right
+	var want_h: float      # metres over the field
+	var fix_h := _glide_h(LAND_FIX)
+	if to.length() < 1500.0 or out > LAND_FIX:
+		_land_icpt = true
+	elif out < gate:
+		_land_icpt = false          # inside the gate and not established: out again
+	elif _land_icpt and why != "" and out < LAND_FIX * 0.7:
+		# Lined up but with too much height or speed to make the runway from
+		# here: back out to the fix and come round again, rather than try a
+		# slope or a slowdown the aeroplane cannot fly.
+		_land_icpt = false
+		_ap_say("extending the approach — %s" % why)
+	# the height wanted here and a second on, so the descent is flown at the
+	# rate the path falls, not only toward where it is now
+	var p1: Vector3 = p + lv
+	var want_h1: float
+	if _land_icpt:
+		# the intercept: a cut toward the centreline that shrinks as it nears,
+		# and down to the slope it is about to join
+		h = clampf(-p.x * 0.06 - lv.x * 0.5, -45.0, 45.0)
+		# Still pointing away from the runway, at the start of the teardrop:
+		# turn the way that brings it in toward the centreline, not whichever
+		# way round a 180 degree error happens to fall.
+		var track_h: float = rad_to_deg(atan2(lv.x, -lv.z))
+		if absf(wrapf(h - track_h, -180.0, 180.0)) > 100.0:
+			h = track_h + 60.0 * side
+		want_h = maxf(_glide_h(out), 150.0)
+		want_h1 = maxf(_glide_h(p1.z - Airbase.AIM_Z), 150.0)
+		gear_down = true
+		flaps = 1.0
+	else:
+		h = rad_to_deg(atan2(to.x, -to.y))
+		# down from the height it set out at, to be at the fix's height by it
+		# on a three degree line of its own: anything steeper and a transport
+		# arrives at the fix too high to join the slope
+		want_h = clampf(fix_h + (to.length() - 1500.0) * 0.05, fix_h, _land_top)
+		want_h1 = clampf(fix_h + ((tgt - Vector2(p1.x, p1.z)).length() - 1500.0) * 0.05,
+			fix_h, _land_top)
+	var steer: Vector3 = frame.basis * Vector3(sin(deg_to_rad(h)), 0.0, -cos(deg_to_rad(h)))
+	var alt: float = global_position.y + (want_h - p.y)
+	# the fields stand in hills: never let the descent take it into them --
+	# less margin on the intercept, which has to come down to join the slope
+	var floor_h: float = 120.0 if _land_icpt else 250.0
+	if agl < floor_h:
+		alt = maxf(alt, global_position.y + floor_h - agl)
+	var spd: float = minf(ref_speed_kt() * (1.08 if _land_icpt else 1.35),
+		float(spec.get("vne", 600.0)) * 0.85) / 1.94384
+	_hold(alt, rad_to_deg(atan2(steer.x, -steer.z)), spd, 25.0)
+	# Height by climb rate rather than by attitude. `_hold` asks for an
+	# attitude, and a heavy aeroplane given a couple of degrees nose down
+	# hardly comes down at all: it reached the fix two hundred metres over it
+	# and could never join the slope.
+	if _land_icpt:
+		# Bank flown straight off the track error. Through the heading hold a
+		# four degree error is under two degrees of bank on an airliner -- it
+		# wandered a hundred metres either side of the centreline and never
+		# settled close enough to call itself established.
+		var trk: float = rad_to_deg(atan2(lv.x, -lv.z))
+		var bank_want: float = deg_to_rad(clampf(wrapf(h - trk, -180.0, 180.0) * 1.2, -25.0, 25.0))
+		var auth: float = clampf(float(spec["max_roll_rate"]) / 4.1, 0.22, 1.0)
+		var rr: float = angular_velocity.dot(-global_transform.basis.z)
+		in_roll = clampf((bank_want - _bank()) * 1.8 - rr * (0.8 / auth), -1.0, 1.0)
+	var want_vs: float = clampf((alt - global_position.y) * 0.08
+		+ minf(want_h1 - want_h, 0.0), -12.0, 10.0)
+	in_pitch = clampf((want_vs - linear_velocity.y) * 0.055, -0.55, 0.55)
+	airbrake = ias > spd + 8.0
+	wheel_brake = false

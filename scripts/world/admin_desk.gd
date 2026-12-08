@@ -148,7 +148,129 @@ func populate(what: String) -> void:
 			else:
 				world.country_bases.launch_constellation()
 
+## Everything that can be put down from the admin page: every aircraft, every
+## ground vehicle ("veh:") and every warship ("sea:"), in the hangar's order.
+static func spawn_ids() -> PackedStringArray:
+	var out := PackedStringArray()
+	for a in JetSpec.ids():
+		out.append(a)
+	for v in VehicleSpec.KINDS.keys():
+		out.append("veh:" + str(v))
+	for s in Ship.KINDS.keys():
+		out.append("sea:" + str(s))
+	return out
+
+static func spawn_name(id: String) -> String:
+	if id.begins_with("veh:"):
+		return str(VehicleSpec.KINDS.get(id.substr(4), {}).get("name", id))
+	if id.begins_with("sea:"):
+		return str(Ship.KINDS.get(id.substr(4), {}).get("name", id))
+	return str(JetSpec.get_spec(id).get("name", id))
+
+## Put one down in front of the man on foot, facing the way he is facing, far
+## enough out to clear him whatever its size, and ready to climb into: an
+## aircraft parked with its gear down and the canopy open, a vehicle on its
+## tracks, a ship in the nearest deep water ahead -- there is no other place
+## for one.
+## How far something already standing reaches out from its middle.
+static func _reach_of(n: Node3D) -> float:
+	if n.has_method("body_reach"):
+		return float(n.call("body_reach"))
+	if n is Ship:
+		return float(Ship.KINDS.get((n as Ship).kind, {}).get("len", 120.0)) * 0.5
+	return 8.0
+
+## The first place along `fwd`, from `start` metres out, where something
+## reaching `r` from its middle stands clear of what is already there -- the
+## last thing put down, the parked aircraft, the armour, the buildings. Put in
+## one spot each time, the second sat on the first, and a vehicle was pushed
+## round behind the man asking for it.
+func _clear_ahead(me: Vector3, fwd: Vector3, start: float, r: float) -> Vector3:
+	var d := start
+	for _k in 24:
+		var q: Vector3 = me + fwd * d
+		var clear := Obstacles.hit(Vector3(q.x, Sim.height_at(q.x, q.z) + 1.0, q.z), r * 0.6) < 0
+		if clear:
+			for grp in ["boardable", "vehicles", "parked", "ships"]:
+				for n in world.get_tree().get_nodes_in_group(grp):
+					if not is_instance_valid(n) or not (n is Node3D) or n == world.walker:
+						continue
+					var np: Vector3 = (n as Node3D).global_position
+					if Vector2(np.x - q.x, np.z - q.z).length() < r + _reach_of(n as Node3D):
+						clear = false
+						break
+				if not clear:
+					break
+		if clear:
+			return q
+		d += maxf(r, 6.0)
+	return me + fwd * start
+
+func spawn_ahead(id: String) -> void:
+	var w: Walker = world.walker
+	if not world.on_foot or not is_instance_valid(w):
+		Sim.report("get out first: things are put down in front of you on foot", Sim.Ev.INFO)
+		return
+	var fwd := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+	var me: Vector3 = w.global_position
+	if id.begins_with("veh:"):
+		var at: Vector3 = _clear_ahead(me, fwd, 12.0, 8.0)
+		at.y = Sim.height_at(at.x, at.z)
+		var t: Tank = world._spawn_tank(at, w.yaw, 0, id.substr(4))
+		t.apply_loadout()
+		Sim.report("%s put down ahead" % t.display_name(), Sim.Ev.INFO)
+		return
+	if id.begins_with("sea:"):
+		var want: Vector3 = me + fwd * 400.0
+		var sea: Vector3 = world.fleet_yard.deep_water_near(want, 4)
+		if Sim.height_at(sea.x, sea.z) > Sim.sea_at(sea.x, sea.z) - 40.0:
+			# no sea within a few kilometres: a ship two hundred kilometres off
+			# is not in front of anybody
+			Sim.report("no deep water near enough for a ship — stand on a shore or a quay",
+				Sim.Ev.INFO)
+			return
+		var sh := Ship.new()
+		sh.setup(id.substr(4), 0)
+		world.add_child(sh)
+		sh.global_transform = Transform3D(Basis(Vector3.UP, w.yaw),
+			Vector3(sea.x, Sim.sea_surface(sea.x, sea.z), sea.z))
+		world._reset_interp.call_deferred(sh)
+		var off: float = Vector2(sea.x - me.x, sea.z - me.z).length()
+		Sim.report("%s afloat %s" % [spawn_name(id), "ahead" if off < 1500.0
+			else "in the nearest deep water, %.1f km off" % (off * 0.001)], Sim.Ev.INFO)
+		return
+	var j: Aircraft
+	if JetSpec.is_rotary(id):
+		j = PlayerHeli.new()
+	else:
+		j = PlayerJet.new()
+	j.setup(id)
+	j.team = 0
+	j.active = false
+	j.name = "Parked %s" % id
+	world.add_child(j)
+	# far enough that neither the nose nor a wingtip is on top of him
+	var sp: Dictionary = j.spec
+	var reach: float = maxf(float(sp.get("span", 12.0)), float(sp.get("rotor_radius", 0.0)) * 2.0) * 0.5
+	if j.bounds.size != Vector3.ZERO:
+		reach = maxf(reach, maxf(j.bounds.size.x, j.bounds.size.z) * 0.5)
+	var at2: Vector3 = _clear_ahead(me, fwd, reach + 6.0, reach + 2.0)
+	j.global_transform = Transform3D(Basis(Vector3.UP, w.yaw),
+		Vector3(at2.x, Sim.height_at(at2.x, at2.z) + world._stance(sp), at2.z))
+	j.gear_down = true
+	j.gear_anim = 1.0
+	j.set_canopy(true, true)
+	j.add_to_group("boardable")
+	j.add_to_group("hittable")
+	j.add_to_group("parked")
+	world.parked.append(j)
+	world._reset_interp.call_deferred(j)
+	Sim.report("%s parked ahead" % spawn_name(id), Sim.Ev.INFO)
+
 func do_admin(id: String) -> void:
+	if id.begins_with("spawn:"):
+		spawn_ahead(id.substr(6))
+		return
 	match id:
 		"type":
 			return

@@ -38,6 +38,19 @@ func parse_arg(a: String) -> bool:
 		_ad_test = true
 	elif a == "--aptest":
 		_ap_test = true
+	elif a == "--spawntest":
+		_spawn_test = true
+	elif a.begins_with("--landshot="):
+		# --landshot=SECONDS[,map]: with --shot=FILE, a picture of the
+		# autoland at that point, with the map up if asked
+		var lv := a.substr(11).split(",")
+		_land_shot_at = float(lv[0])
+		_land_shot_map = lv.size() > 1 and lv[1] == "map"
+	elif a == "--landtest" or a.begins_with("--landtest="):
+		_land_test = true
+		_land_end = 18 if a.ends_with("=18") else 36
+		_land_close = a.ends_with("=close")
+		_land_onfinal = a.ends_with("=final")
 	elif a == "--fxtest":
 		_fx_test = true
 	elif a == "--wingtest":
@@ -977,6 +990,141 @@ func tick_ap(delta: float) -> bool:
 					world.get_tree().quit()
 		return true
 	return false
+#endregion
+
+
+#region --spawntest
+## The admin page's "put it in front of me", on foot: one of each kind, each
+## checked for where it came down and whether it can be climbed into.
+## --spawntest --jet=foot --preset=ramp
+var _spawn_test := false
+var _spawn_t := 0.0
+var _spawn_i := 0
+const SPAWN_TRY := ["f16", "c130", "ah64", "veh:m1a2", "veh:humvee", "sea:destroyer"]
+
+func tick_spawn(delta: float) -> bool:
+	if not _spawn_test:
+		return false
+	if not world.on_foot or not is_instance_valid(world.walker):
+		return false
+	_spawn_t += delta
+	if _spawn_t < 3.0 + float(_spawn_i) * 2.0:
+		return false
+	if _spawn_i >= SPAWN_TRY.size():
+		_spawn_test = false
+		print("[spawn] RESULT: done")
+		world.get_tree().quit()
+		return false
+	var id: String = SPAWN_TRY[_spawn_i]
+	_spawn_i += 1
+	var before := {}
+	for n in world.get_tree().get_nodes_in_group("boardable"):
+		before[n.get_instance_id()] = true
+	world.admin_desk.do_admin("spawn:" + id)
+	var w: Walker = world.walker
+	var got: Node3D = null
+	for n in world.get_tree().get_nodes_in_group("boardable"):
+		if not before.has(n.get_instance_id()):
+			got = n
+	if got == null:
+		print("[spawn] %s: FAILED — nothing boardable appeared" % id)
+		return false
+	var d: float = Vector2(got.global_position.x - w.global_position.x,
+		got.global_position.z - w.global_position.z).length()
+	var fwd := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+	var ahead: float = (got.global_position - w.global_position).dot(fwd)
+	var gy: float = Sim.height_at(got.global_position.x, got.global_position.z)
+	print("[spawn] %s: %s, %.0f m off, %.0f m ahead, %.1f m over the ground" % [
+		id, got.name, d, ahead, got.global_position.y - gy])
+	return false
+#endregion
+
+
+#region --landtest
+## The autopilot's "land" brings the aeroplane down to a stop on the runway
+## picked, starting abeam the field and pointing away from it.
+## --landtest[=18|=close|=final] --preset=takeoff --jet=NAME (--fixed-fps 60 to go faster)
+var _land_test := false
+var _land_end := 36
+var _land_t := 0.0
+var _land_step := 0
+var _land_msg := ""
+## =close: three kilometres out, high and fast, already lined up -- more than
+## the runway can take from there, so it has to extend and come round again.
+var _land_close := false
+## =final: twelve kilometres out on the slope, for the end of it on its own.
+var _land_onfinal := false
+var _land_shot_at := -1.0
+var _land_shot_map := false
+var _land_shot_t := -1.0
+
+func tick_land(delta: float) -> bool:
+	if not _land_test:
+		return false
+	if not is_instance_valid(world.player) or (_land_step == 1 and not world.player.alive):
+		# destroyed: the player is gone, or about to be redeployed
+		_land_test = false
+		print("[land] RESULT: FAILED — the aircraft was destroyed at %.0f s" % _land_t)
+		world.get_tree().quit()
+		return true
+	var pl: PlayerJet = world.player as PlayerJet
+	if _land_shot_at > 0.0:
+		world.shot_frames = 1 << 30      # the picture is taken here, not on a count
+	_land_t += delta
+	var ab: Airbase = world.base
+	match _land_step:
+		0:
+			if _land_t > 2.0:
+				_land_step = 1
+				_land_t = 0.0
+				var f := Airbase.landing_frame(ab, _land_end)
+				# abeam the field, eight km out, flying away from the approach
+				var at: Vector3 = f * Vector3(8000.0, 1200.0, -2000.0)
+				var b: Basis = f.basis
+				if _land_close:
+					at = f * Vector3(0.0, 600.0, Airbase.AIM_Z + 3000.0)
+				elif _land_onfinal:
+					at = f * Vector3(0.0, 640.0, Airbase.AIM_Z + 12000.0)
+				pl.global_transform = Transform3D(b, at)
+				pl.linear_velocity = -b.z * pl.ref_speed_kt() \
+					* (1.08 if _land_onfinal else 1.6) / 1.94384
+				pl.gear_down = false
+				pl.gear_anim = 0.0
+				pl.flaps = 0.0
+				pl.throttle = 0.6
+				world._reset_interp.call_deferred(pl)
+				Airbase.pick = {"base": ab, "end": _land_end}
+				pl.set_autopilot("land")
+		1:
+			if fmod(_land_t, 10.0) < delta:
+				var fl := Airbase.landing_frame(ab, _land_end)
+				var q: Vector3 = fl.affine_inverse() * pl.global_position
+				print("[land] t=%.0f x=%.0f z=%.0f h=%.0f %s%s %.0f kt" % [_land_t, q.x, q.z, q.y,
+					"F" if pl._land_final else "", "I" if pl._land_icpt else "", pl.ias * 1.94384])
+			if _land_shot_at > 0.0 and _land_t > _land_shot_at and _land_shot_t < 0.0:
+				_land_shot_t = 0.0
+				if _land_shot_map:
+					world.map.toggle()
+			if _land_shot_t >= 0.0:
+				_land_shot_t += delta
+				if _land_shot_t > 1.0 and _land_shot_t - delta <= 1.0:
+					harness._take_shot()
+			if pl.msg != _land_msg:
+				_land_msg = pl.msg
+				if _land_msg != "":
+					print("[land] t=%.0f says: %s" % [_land_t, _land_msg])
+			if pl.ap_mode != "land" or _land_t > 1500.0 or not pl.alive:
+				_land_test = false
+				var f2 := Airbase.landing_frame(ab, _land_end)
+				var p: Vector3 = f2.affine_inverse() * pl.global_position
+				var ok: bool = pl.alive and pl.on_ground and pl.linear_velocity.length() < 3.0 \
+					and absf(p.x) < Sim.RUNWAY_HALF_W and absf(p.z) < Airbase.HALF
+				print("[land] %s runway %d: %.0f s, stopped at x=%.1f z=%.0f, %.1f m/s, health %.0f, last touchdown %s" % [
+					pl.spec.get("name", "?"), _land_end, _land_t, p.x, p.z,
+					pl.linear_velocity.length(), pl.health, str(pl.last_touchdown)])
+				print("[land] RESULT: %s" % ("ok" if ok else "FAILED"))
+				world.get_tree().quit()
+	return true
 #endregion
 
 

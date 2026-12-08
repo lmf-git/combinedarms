@@ -139,9 +139,19 @@ func do_aircraft_action(id: String) -> void:
 			world.player.toggle_gear()
 		"flaps":
 			world.player.flaps = 0.0 if world.player.flaps > 0.5 else 1.0
-		"rwy":
-			Airbase.cycle_pick(world.get_tree(), world.player.global_position)
+		"rwy", "rwy:+1", "rwy:-1":
+			Airbase.step_pick(world.get_tree(), world.player.global_position,
+				-1 if id.ends_with("-1") else 1)
 			world.player.say("landing aid: " + Airbase.pick_label(world.get_tree(), world.player.global_position))
+		"apland":
+			world.player.set_autopilot("land")
+		"apland:+1", "apland:-1":
+			# Which field the autoland goes to; every runway end in the world.
+			# Changed in the middle of an approach it simply flies to the new
+			# one from where it is.
+			Airbase.step_pick(world.get_tree(), world.player.global_position,
+				-1 if id.ends_with("-1") else 1, Airbase.LAND_REACH)
+			world.player.say("autoland: " + ActionMenu.land_note(world.player))
 		"canopy":
 			world.player.set_canopy(not world.player.canopy_open)
 		"ramp":
@@ -150,6 +160,9 @@ func do_aircraft_action(id: String) -> void:
 		"fbw":
 			world.player.assist = not world.player.assist
 			Sim.assist = world.player.assist
+		"autolevel":
+			world.player.auto_level = not world.player.auto_level
+			world.player.say("auto level " + ("on" if world.player.auto_level else "off"))
 		"hover":
 			if world.player is PlayerHeli:
 				(world.player as PlayerHeli).toggle_hover_hold()

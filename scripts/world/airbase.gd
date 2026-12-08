@@ -91,15 +91,35 @@ static func approach_for(tree: SceneTree, p: Vector3) -> Dictionary:
 
 ## AUTO, then each runway end in reach, nearest first, and round again.
 static func cycle_pick(tree: SceneTree, p: Vector3) -> void:
-	var list := approaches(tree, p)
+	step_pick(tree, p, 1)
+
+## One step along AUTO and the runway ends in `reach`, either way round: the
+## TAB menu's left and right. The autoland looks at every field in the world,
+## not only those near enough for the landing aid to be talking to.
+static func step_pick(tree: SceneTree, p: Vector3, dir: int, reach := PICK_REACH) -> void:
+	var list := approaches(tree, p, reach)
 	var at := -1
 	for i in list.size():
 		if not pick.is_empty() and list[i]["base"] == pick.get("base") \
 				and int(list[i]["end"]) == int(pick.get("end", 0)):
 			at = i
 			break
-	var nxt := at + 1
-	pick = {} if nxt >= list.size() else {"base": list[nxt]["base"], "end": list[nxt]["end"]}
+	# AUTO is slot -1, so the ring is list.size() + 1 long
+	var n := list.size() + 1
+	var nxt := posmod(at + 1 + dir, n) - 1
+	pick = {} if nxt < 0 else {"base": list[nxt]["base"], "end": list[nxt]["end"]}
+
+## Every field, whatever the distance: what the autoland can be sent to.
+const LAND_REACH := 1.0e9
+
+## The runway end's frame, turned so the landing is always toward local -z
+## with the aiming point at +AIM_Z: runway 18 is runway 36 seen from the
+## other end.
+static func landing_frame(ab: Airbase, end: int) -> Transform3D:
+	var f := ab.global_transform
+	if end == 18:
+		f.basis = f.basis * Basis(Vector3.UP, PI)
+	return f
 
 ## "HOME 03": whose field, and the runway number off the compass heading the
 ## aeroplane lands on. The fields are not laid north-south any more, so 36 and

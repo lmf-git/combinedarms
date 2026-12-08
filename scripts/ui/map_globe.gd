@@ -434,6 +434,8 @@ func _globe_marks(org: Vector2, rad: float, b: Basis) -> void:
 			mv.draw_line(op + Vector2(-14, 0), op + Vector2(14, 0), oc, 1.4)
 			mv.draw_line(op + Vector2(0, -14), op + Vector2(0, 14), oc, 1.4)
 			mv._label(op + Vector2(12, -12), "OBJECTIVE", oc, 12)
+	mv.draw_autoland(func(w: Vector2) -> Vector3:
+		return _globe_at(w, org, rad, b), mv.get_viewport_rect().size)
 	# the airfield, which is the pole and the origin of everything else
 	var home := _globe_at(Vector2.ZERO, org, rad, b)
 	if home.z > 0.0:

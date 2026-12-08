@@ -271,6 +271,9 @@ func tick_main(delta: float) -> bool:
 		return true
 	if flight_tests.tick_ap(delta):
 		return true
+	if flight_tests.tick_land(delta):
+		return true
+	flight_tests.tick_spawn(delta)
 	if naval_tests.tick_fleetfire(delta):
 		return true
 	if weapon_tests.tick_tacnuke(delta):
