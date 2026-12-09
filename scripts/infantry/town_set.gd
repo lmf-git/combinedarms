@@ -320,7 +320,9 @@ func flatten(at: Vector3, r: float) -> int:
 		var ez: float = maxf(absf(lp.z) - sh.half.y, 0.0)
 		var far_x: float = absf(lp.x) + sh.half.x
 		var far_z: float = absf(lp.z) + sh.half.y
-		if far_x * far_x + far_z * far_z <= r * r:
+		# already down -- its block taken by the blast through the scenery
+		# (`Scenery.damage_area`) a moment before this -- or all of it inside
+		if Obstacles.gone(int(h[0])) or far_x * far_x + far_z * far_z <= r * r:
 			# all of it inside: it goes, and `_process` clears what was
 			# drawn of it along with the rest of its boxes
 			Obstacles.remove(int(h[0]))

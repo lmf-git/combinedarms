@@ -123,12 +123,31 @@ struct Deck {
 
 const DECK_HALF: f32 = 7.5;
 
+/// Shared, not copied: a reader takes its own handle on both and lets the lock
+/// go before it does anything with them (see `KNOWN`).
+#[derive(Clone)]
 struct Known {
-    boxes: Boxes,
-    decks: Vec<Deck>,
+    boxes: Arc<Boxes>,
+    decks: Arc<Vec<Deck>>,
 }
 
+/// Held only long enough to take or swap the handles, never across work on the
+/// pool. A tile build held the read lock through its parallel loops, and an
+/// update of the field (`set_boxes_now`, itself on the pool) waiting for the
+/// write lock made every later reader wait behind it -- among them the very
+/// workers the tile build was waiting on. The pool stopped, and the main
+/// thread with it, as soon as anything asked it for a route or a sight line:
+/// a nuclear burst, which changes more of the field at once than anything
+/// else, froze the game seconds after it went off.
 static KNOWN: RwLock<Option<Known>> = RwLock::new(None);
+
+/// The field as it stands, to work from with no lock held.
+fn known_now() -> Known {
+    KNOWN.read().unwrap().clone().unwrap_or_else(|| Known {
+        boxes: Arc::new(Boxes::empty()),
+        decks: Arc::new(Vec::new()),
+    })
+}
 
 /// The tiles built so far, fine and coarse, keyed by tile; and a count that
 /// any change bumps, so a tile built from old knowledge is not kept.
@@ -171,7 +190,7 @@ pub fn set_boxes(ent: Vec<f32>, dead: &[u8], rects: &[f32], all: bool) {
     // hashed on the pool: a town's worth of boxes is tens of milliseconds
     let dead = dead.to_vec();
     let rects = rects.to_vec();
-    rayon::spawn(move || set_boxes_now(ent, &dead, &rects, all));
+    nav_pool().spawn(move || set_boxes_now(ent, &dead, &rects, all));
 }
 
 fn set_boxes_now(ent: Vec<f32>, dead: &[u8], rects: &[f32], all: bool) {
@@ -179,8 +198,8 @@ fn set_boxes_now(ent: Vec<f32>, dead: &[u8], rects: &[f32], all: bool) {
     {
         let mut k = KNOWN.write().unwrap();
         match k.as_mut() {
-            Some(kn) => kn.boxes = boxes,
-            None => *k = Some(Known { boxes, decks: Vec::new() }),
+            Some(kn) => kn.boxes = Arc::new(boxes),
+            None => *k = Some(Known { boxes: Arc::new(boxes), decks: Arc::new(Vec::new()) }),
         }
     }
     if all {
@@ -209,8 +228,8 @@ pub fn set_decks(lines: Vec<Vec<[f32; 2]>>, tops: Vec<Vec<f32>>, cuts: Vec<Vec<b
     {
         let mut k = KNOWN.write().unwrap();
         match k.as_mut() {
-            Some(kn) => kn.decks = decks,
-            None => *k = Some(Known { boxes: Boxes::empty(), decks }),
+            Some(kn) => kn.decks = Arc::new(decks),
+            None => *k = Some(Known { boxes: Arc::new(Boxes::empty()), decks: Arc::new(decks) }),
         }
     }
     forget(&rects);
@@ -467,9 +486,8 @@ fn ground_cost(g: &Ground, kn: &Known, x0: f32, z0: f32, size: f32, n: usize, ch
 fn build_tile(ti: i32, tj: i32, size: f32, side: i32, n: usize) -> Tile {
     let g = Ground::land();
     let chart = sphere::chart();
-    let k = KNOWN.read().unwrap();
-    let empty = Known { boxes: Boxes::empty(), decks: Vec::new() };
-    let kn: &Known = k.as_ref().unwrap_or(&empty);
+    let known = known_now();
+    let kn: &Known = &known;
     let s = side as usize;
     let x0 = ti as f32 * side as f32 * size;
     let z0 = tj as f32 * side as f32 * size;
@@ -945,7 +963,7 @@ pub fn ground_route(who: usize, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz:
     let fa = ((ax / FINE).floor() as i32, (az / FINE).floor() as i32);
     let fb = ((bx / FINE).floor() as i32, (bz / FINE).floor() as i32);
     let mut result: (Vec<((i32, i32), usize)>, bool) = (Vec::new(), false);
-    let decks: Vec<Deck> = KNOWN.read().unwrap().as_ref().map(|k| k.decks.clone()).unwrap_or_default();
+    let decks: Arc<Vec<Deck>> = known_now().decks;
     let g = Ground::now();
     // which layers an end of the route is on: by its height, under a deck
     let layers = |x: f32, y: f32, z: f32| -> [bool; 2] {
@@ -1160,9 +1178,29 @@ pub struct Done {
 
 static DONE: Mutex<Vec<Done>> = Mutex::new(Vec::new());
 
+/// Routes, tiles and updates of the field are worked on their own pool, half
+/// the cores, never the shared one. None of it is wanted this frame -- a route
+/// is collected whenever it is ready (`take`) -- but on the shared pool it
+/// took every worker, and whatever the frame did need from the pool (the sight
+/// lines, the wheels) waited behind it: a nuclear burst invalidated a town's
+/// worth of tiles at once, and the frame stood still until they were rebuilt.
+/// A job run on this pool keeps its own parallel loops on it.
+static NAV_POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+
+fn nav_pool() -> &'static rayon::ThreadPool {
+    NAV_POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 2).max(2))
+            .thread_name(|i| format!("nav {}", i))
+            .build()
+            .expect("the nav pool")
+    })
+}
+
 /// Find a ground route on the pool; collected later with `take`.
 pub fn request_ground(id: i64, who: usize, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) {
-    rayon::spawn(move || {
+    nav_pool().spawn(move || {
         let t0 = std::time::Instant::now();
         let (pts, reached) = ground_route(who, ax, ay, az, bx, by, bz);
         DONE.lock().unwrap().push(Done { id, pts, reached,
@@ -1172,7 +1210,7 @@ pub fn request_ground(id: i64, who: usize, ax: f32, ay: f32, az: f32, bx: f32, b
 
 pub fn request_air(id: i64, ax: f32, az: f32, bx: f32, bz: f32, agl: f32, climb: f32,
         threats: Vec<f32>) {
-    rayon::spawn(move || {
+    nav_pool().spawn(move || {
         let t0 = std::time::Instant::now();
         let pts = air_route(ax, az, bx, bz, agl, climb, &threats);
         DONE.lock().unwrap().push(Done { id, pts, reached: true,

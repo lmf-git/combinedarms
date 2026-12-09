@@ -1676,6 +1676,11 @@ func _die_body(big: bool) -> void:
 			var scn = get_tree().current_scene.get("scenery")
 			if scn != null and is_instance_valid(scn) and scn.has_method("damage_area"):
 				flattened = scn.damage_area(global_position, lethal * 0.55)
+			# and the towns, as the killstreak's does: their buildings gone
+			# in the flash, not left standing until the town next looked
+			for t in TownSet.live:
+				if is_instance_valid(t):
+					flattened += (t as TownSet).flatten(global_position, lethal * 0.55)
 			Effects.nuke(get_tree().current_scene, global_position, lethal)
 			if Sim.debug_weapons:
 				print("[nuke] %s detonated at %s: lethal radius %.0f m, %d units hit, %d structures flattened" % [
