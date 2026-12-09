@@ -302,10 +302,60 @@ func flatten(at: Vector3, r: float) -> int:
 	if Vector2(at.x - centre.x, at.z - centre.y).length() > HALF + r + 60.0:
 		return 0
 	var down := {}
+	# What the blast's edge decides for the whole of a thing, not box by box.
+	# Taken out of the field by the distance to each box alone, a building
+	# whose middle was outside the blast lost every wall and floor inside it
+	# and still stood there, drawn and with nothing in it to stop anybody;
+	# and a scaffold pressed flat lay a metre high with no box under it.
+	var spared := {}            # boxes whose own building has seen to them
+	var keep_up := {}           # drawn things that come down their own way
+	var a2 := Vector2(at.x, at.z)
+	Door.blast(at, r)
+	for h in _hollowed:
+		if h.size() <= 6 or not is_instance_valid(h[6]):
+			continue
+		var sh: BuildingShell = h[6]
+		var lp: Vector3 = sh.frame.affine_inverse() * at
+		var ex: float = maxf(absf(lp.x) - sh.half.x, 0.0)
+		var ez: float = maxf(absf(lp.z) - sh.half.y, 0.0)
+		var far_x: float = absf(lp.x) + sh.half.x
+		var far_z: float = absf(lp.z) + sh.half.y
+		if far_x * far_x + far_z * far_z <= r * r:
+			# all of it inside: it goes, and `_process` clears what was
+			# drawn of it along with the rest of its boxes
+			Obstacles.remove(int(h[0]))
+			if is_instance_valid(h[2]):
+				keep_up[h[2]] = true
+				(h[2] as Node3D).visible = false
+			(sh as Node3D).visible = false
+			continue
+		keep_up[h[2]] = true
+		if ex * ex + ez * ez <= r * r:
+			# the edge of it through the building: the walls it reaches go,
+			# drawn and solid together, and what they held up comes down
+			sh.blast(at, r)
+		for k in range(int(h[4]), int(h[5])):
+			spared[_boxes[k]] = true
+		for bid in sh.boxes():
+			spared[int(bid)] = true
+		spared[int(h[0])] = true
+	# Scaffolds, ladders and the crane are taken apart when a box of theirs
+	# goes (`_fall_with_buildings`, `_fall_crane`): left to do that, not
+	# pressed into a heap with nothing solid in it.
+	for sc in scaffolds:
+		if (sc as Array).size() > 7:
+			keep_up[sc[6]] = true
+			keep_up[sc[7]] = true
+	for l in ladders:
+		if (l as Array).size() > 4:
+			keep_up[l[4]] = true
+	if not crane.is_empty():
+		keep_up[crane.get("mesh")] = true
+		keep_up[crane.get("weight")] = true
 	var cars: Dictionary = _car_nodes()
 	for c in get_children():
 		var mi := c as MeshInstance3D
-		if mi == null or mi.has_meta("flat"):
+		if mi == null or mi.has_meta("flat") or keep_up.has(mi):
 			continue
 		var p: Vector3 = mi.global_position
 		if Vector2(p.x - at.x, p.z - at.z).length() > r:
@@ -320,13 +370,19 @@ func flatten(at: Vector3, r: float) -> int:
 		# pressed into its own footprint, and thrown a little out of true
 		var b: Basis = mi.global_transform.basis.rotated(Vector3.UP, randf_range(-0.3, 0.3))
 		mi.global_transform = Transform3D(b.scaled(Vector3(1.08, 0.1, 1.08)), p)
+	# a prop's boxes go with its drawing, and stay with it where it stood
 	for id in _breaks.keys():
 		var m: Variant = (_breaks[id] as Array)[0]
 		if not is_instance_valid(m) or down.has(m):
 			_breaks.erase(id)
+			Obstacles.remove(int(id))
+		else:
+			spared[id] = true
 	for id in _boxes:
+		if spared.has(id):
+			continue
 		var c2: Vector3 = Obstacles.centre_of(id)
-		if Vector2(c2.x - at.x, c2.z - at.z).length() <= r:
+		if Vector2(c2.x, c2.z).distance_to(a2) <= r:
 			Obstacles.remove(id)
 	return down.size()
 
