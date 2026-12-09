@@ -6086,7 +6086,9 @@ func _run_race_test() -> void:
 		return
 	var t0 := Time.get_ticks_msec()
 	var last_print := -100.0
-	while Time.get_ticks_msec() - t0 < 300000:
+	# a course through the towns is a dozen kilometres: room for the field
+	# to get round it
+	while Time.get_ticks_msec() - t0 < 300000 + int(rc._course_len() * 40.0):
 		await world.get_tree().physics_frame
 		if not is_instance_valid(rc):
 			break

@@ -33,7 +33,7 @@ var state := SHUT
 var width := 1.0
 var height := 2.2
 var box := -1
-var _leaves: Array = []           # [pivot, hinge sign]
+var _leaves: Array = []           # [pivot, hinge sign, leaf centre in pivot, leaf size]
 var _angle := 0.0
 var _target := 0.0
 var _rate := OPEN_RATE
@@ -85,7 +85,8 @@ func _build() -> void:
 		MeshKit.box(kt, Vector3(0.05, 0.05, THICK + 0.12),
 			Vector3(-hinge * (leaf_w - 0.1), 1.0, 0.0))
 		pivot.add_child(MeshKit.mi(MeshKit.finish(kt, _mat_dark), "Handle"))
-		_leaves.append([pivot, hinge])
+		_leaves.append([pivot, hinge, Vector3(cx, height * 0.5, 0.0),
+			Vector3(leaf_w, height, THICK + 0.02)])
 	var xf := global_transform
 	var yaw: float = atan2(-xf.basis.z.x, -xf.basis.z.z)
 	box = Obstacles.add_box(xf.origin, width * 0.5, height, THICK * 0.5 + 0.04, yaw)
@@ -147,16 +148,22 @@ func smash(push: Vector3) -> void:
 		var pivot: Node3D = l[0]
 		if not is_instance_valid(pivot):
 			continue
-		var keep: Transform3D = pivot.global_transform
+		# about the middle of the leaf, not its hinge: turned about the foot
+		# of its hinge edge, and set down there, it landed stood up on end
+		var mid: Vector3 = l[2]
+		var keep: Transform3D = pivot.global_transform * Transform3D(Basis.IDENTITY, mid)
 		var d := Effects.Debris.new()
 		for c in pivot.get_children():
 			pivot.remove_child(c)
 			d.add_child(c)
+			(c as Node3D).position -= mid
 		world.add_child(d)
 		d.global_transform = keep
 		d.vel = push + Vector3(randf_range(-1.0, 1.0), randf_range(1.0, 2.5), randf_range(-1.0, 1.0))
 		d.spin = Vector3(randf_range(-4, 4), randf_range(-6, 6), randf_range(-4, 4))
-		d.rest_offset = THICK
+		# it lands flat on its face, whatever it was turning through
+		d.lie = l[3]
+		d.rest_offset = THICK * 0.5
 		d.life = 120.0
 	queue_free()
 

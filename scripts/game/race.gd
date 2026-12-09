@@ -1,21 +1,26 @@
 class_name Race
 extends Node3D
-## A race: you and three others in the cars out of the towns' streets, along a
-## stretch of the trunk road near the field, through a ring at every checkpoint
-## to the finish. Against the clock and against them.
+## A race: you and a field of others in the cars out of the towns' streets,
+## along the trunk roads from the field, through a ring at every checkpoint to
+## the finish. Against the clock and against them.
 ##
 ## The course is the road itself (`RoadNet.trunk_lines`), so it climbs and
-## bends the way the country does; where there is no road long enough it is a
-## ring of checkpoints round open ground. The others are driven from here,
+## bends the way the country does, and it runs on from one road to the next
+## through the towns where they meet (`_pick_tour`): a dozen kilometres and
+## several towns. Where there is no road long enough it is a ring of
+## checkpoints round open ground. The others are driven from here,
 ## along the same line you see -- the armour's AI points at a goal and stops
 ## two hundred metres short of it, which is a tank crew's idea of a race.
 
 const STATION := 10.0           # the course, sampled this far apart
 const CP_EVERY := 220.0          # a ring this far apart along it
+const CP_EVERY_TOUR := 320.0     # ...and on a race through the towns
 const COURSE_LEN := 3200.0       # as long as the road near the field allows
 const COURSE_MIN := 900.0
 const RING_R := 7.0              # a ring's radius: what counts as through it
-const RIVALS := 3
+const RIVALS := 11
+## Each row of the grid: two abreast, this far behind the row in front.
+const GRID_ROW := 10.0
 const COUNTDOWN := 3.0
 const RIVAL_KINDS := ["car_saloon", "car_hatch", "car_estate", "car_suv", "car_taxi"]
 
@@ -36,6 +41,9 @@ var _hud: CanvasLayer
 var _line: Label
 var _big: Label
 var _big_t := 0.0
+## The course runs on through the towns (`_pick_tour`), not one road near the
+## field (`_pick_run`): the race. The police chase keeps its one road.
+var tour := true
 
 func begin(w: World, mine: Tank) -> void:
 	world = w
@@ -94,7 +102,10 @@ func _lay_course() -> void:
 	var from: Vector3 = me.global_position if is_instance_valid(me) else Vector3.ZERO
 	var pts := PackedVector3Array()
 	if Sim.roads != null:
-		pts = _pick_run(Vector2(from.x, from.z))
+		if tour:
+			pts = _pick_tour(Vector2(from.x, from.z))
+		if _poly_len3(pts) < RUN_MIN:
+			pts = _pick_run(Vector2(from.x, from.z))
 	if _poly_len3(pts) < COURSE_MIN:
 		# no road long enough: a ring round open ground beside the field
 		pts = PackedVector3Array()
@@ -119,7 +130,7 @@ func _lay_course() -> void:
 		course.append(Vector3(p.x, road_y if absf(road_y - gy) > 1.5 else gy, p.z))
 		s += STATION
 	checkpoints = PackedInt32Array()
-	var every: int = int(CP_EVERY / STATION)
+	var every: int = int((CP_EVERY_TOUR if tour and _poly_len3(pts) > RUN_MAX else CP_EVERY) / STATION)
 	var k2: int = every
 	while k2 < course.size() - int(every * 0.5):
 		checkpoints.append(k2)
@@ -211,6 +222,203 @@ func _pick_run(home: Vector2) -> PackedVector3Array:
 	print("[race] course: %.0f m%s%s" % [_poly_len3(pick), ", over a bridge" if has_bridge else "",
 		", through a town" if has_town else ""])
 	return pick
+
+## A race through the towns: from part way along a trunk road near the field,
+## on into the town at its end and out along another road from there, and so
+## on -- never back the way it came, never the same road twice -- to about
+## `TOUR_LEN`. The roads are cut at every town they pass (`RoadNet`), so one
+## road on its own goes through one town at most.
+const TOUR_LEN := 12000.0
+const TOUR_MAX := 15000.0
+const TOUR_TOWNS := 4            # past this many, another town is worth no more
+const TOUR_JOIN := 40.0          # road ends this close are the same junction
+## Sharper than this from one road onto the next is going back the way it
+## came (the cosine of the turn: about a hundred degrees).
+const TOUR_TURN := -0.17
+## A cap on the search, which branches at every town.
+const TOUR_BUDGET := 400
+var towns_on_course := 0
+
+var _t_lines: Array = []
+var _t_ends: Array = []          # per line: [node at its start, node at its end]
+var _t_adj: Array = []           # per node: [[line, which end of it is here]]
+var _t_len := PackedFloat32Array()
+var _t_towns: Array = []         # per line: the town pads it goes into
+var _t_deck := PackedByteArray()
+var _t_best: Dictionary = {}
+var _t_budget := 0
+
+func _pick_tour(home: Vector2) -> PackedVector3Array:
+	_t_lines = Sim.roads.road_lines()
+	var n: int = _t_lines.size()
+	if n == 0:
+		return PackedVector3Array()
+	var decks := {}
+	for br in Sim.roads.road_bridges:
+		for q in (br["pts"] as PackedVector2Array):
+			decks[Vector2i(floori(q.x / 40.0), floori(q.y / 40.0))] = true
+	var pads: Array = Sim.roads.town_pads
+	var node_at: Array = []
+	_t_ends = []
+	_t_adj = []
+	_t_len.resize(n)
+	_t_deck.resize(n)
+	_t_towns = []
+	for li in n:
+		var pl: PackedVector2Array = _t_lines[li]
+		var two: Array = [-1, -1]
+		if pl.size() >= 2:
+			for w in 2:
+				var e: Vector2 = pl[0] if w == 0 else pl[pl.size() - 1]
+				var found := -1
+				for ni in node_at.size():
+					if (node_at[ni] as Vector2).distance_to(e) < TOUR_JOIN:
+						found = ni
+						break
+				if found < 0:
+					found = node_at.size()
+					node_at.append(e)
+					_t_adj.append([])
+				two[w] = found
+				(_t_adj[found] as Array).append([li, w])
+		_t_ends.append(two)
+		_t_len[li] = RoadNet._poly_len(pl) if pl.size() >= 2 else 0.0
+		var tw := PackedInt32Array()
+		var dk := 0
+		for i in range(0, pl.size(), 2):
+			if dk == 0 and decks.has(Vector2i(floori(pl[i].x / 40.0), floori(pl[i].y / 40.0))):
+				dk = 1
+			for pi in pads.size():
+				var c: Vector2 = pads[pi]["c"]
+				if not tw.has(pi) and pl[i].distance_squared_to(c) < pow(float(pads[pi]["r"]) * 0.8, 2.0):
+					tw.append(pi)
+		_t_towns.append(tw)
+		_t_deck[li] = dk
+	_t_best = {"score": -INF}
+	for li in n:
+		var pl: PackedVector2Array = _t_lines[li]
+		if pl.size() < 4 or _t_ends[li][0] < 0:
+			continue
+		# from the middle of the road, on neither a deck nor a town
+		var i0: int = pl.size() >> 1
+		var d0: float = pl[i0].distance_to(home)
+		if d0 > SEARCH_R:
+			continue
+		if decks.has(Vector2i(floori(pl[i0].x / 40.0), floori(pl[i0].y / 40.0))):
+			continue
+		var in_town := false
+		for pd in pads:
+			if pl[i0].distance_to(pd["c"]) < float(pd["r"]) * 1.1:
+				in_town = true
+		if in_town:
+			continue
+		for step in [1, -1]:
+			var run := 0.0
+			var j: int = i0
+			while j + step >= 0 and j + step < pl.size():
+				run += pl[j].distance_to(pl[j + step])
+				j += step
+			var to_end: int = 1 if step == 1 else 0
+			var towns := {}
+			for tw2 in (_t_towns[li] as PackedInt32Array):
+				towns[tw2] = 1
+			_t_budget = TOUR_BUDGET
+			_tour_on([[li, i0, step]], int(_t_ends[li][to_end]), _end_dir(li, to_end) * -1.0,
+				run, towns, int(_t_deck[li]), d0)
+	if not _t_best.has("legs"):
+		return PackedVector3Array()
+	# the polyline, leg by leg, on the road's own profile
+	var profs: Array = Sim.roads.road_prof
+	var pick := PackedVector3Array()
+	for leg in (_t_best["legs"] as Array):
+		var li: int = leg[0]
+		var pl: PackedVector2Array = _t_lines[li]
+		var prof: PackedFloat32Array = profs[li] if li < profs.size() else PackedFloat32Array()
+		var j: int = leg[1]
+		var step: int = leg[2]
+		while j >= 0 and j < pl.size():
+			var y: float = prof[j] if j < prof.size() else Sim.height_at(pl[j].x, pl[j].y)
+			var q := Vector3(pl[j].x, y, pl[j].y)
+			if pick.is_empty() or Vector2(pick[pick.size() - 1].x, pick[pick.size() - 1].z).distance_to(pl[j]) > 1.0:
+				pick.append(q)
+			j += step
+	# no longer than the most a race is
+	if _poly_len3(pick) > TOUR_MAX:
+		var cut := PackedVector3Array()
+		var run2 := 0.0
+		for i in pick.size():
+			if i > 0:
+				run2 += Vector2(pick[i].x, pick[i].z).distance_to(Vector2(pick[i - 1].x, pick[i - 1].z))
+			if run2 > TOUR_MAX:
+				cut.append(_at_len3(pick, TOUR_MAX))
+				break
+			cut.append(pick[i])
+		pick = cut
+	has_bridge = int(_t_best["deck"]) > 0
+	towns_on_course = int(_t_best["towns"])
+	has_town = towns_on_course > 0
+	print("[race] tour: %.0f m, %d roads, through %d towns%s" % [_poly_len3(pick),
+		(_t_best["legs"] as Array).size(), towns_on_course, ", over a bridge" if has_bridge else ""])
+	_t_lines = []
+	_t_adj = []
+	return pick
+
+## Which way line `li` runs in from end `which` (0 its start, 1 its end): the
+## way out of the junction there along it, over its first eighty metres.
+func _end_dir(li: int, which: int) -> Vector2:
+	var pl: PackedVector2Array = _t_lines[li]
+	var e: Vector2 = pl[0] if which == 0 else pl[pl.size() - 1]
+	var k: int = 0 if which == 0 else pl.size() - 1
+	var step: int = 1 if which == 0 else -1
+	var q: Vector2 = e
+	while k + step >= 0 and k + step < pl.size():
+		k += step
+		q = pl[k]
+		if q.distance_to(e) > 80.0:
+			break
+	var d: Vector2 = q - e
+	return d.normalized() if d.length() > 0.01 else Vector2.ZERO
+
+## Arrived at junction `node` heading `came` with `run` metres behind: score
+## the course as it stands, and go on along each road out that is not back.
+func _tour_on(legs: Array, node: int, came: Vector2, run: float, towns: Dictionary, deck: int,
+		d0: float) -> void:
+	_t_budget -= 1
+	var nt: int = towns.size()
+	var score: float = 2.5 * float(mini(nt, TOUR_TOWNS)) + 0.4 * float(maxi(nt - TOUR_TOWNS, 0)) \
+		+ (1.0 if deck > 0 else 0.0) + 3.0 * minf(run, TOUR_LEN) / TOUR_LEN - d0 / SEARCH_R
+	if score > float(_t_best["score"]):
+		_t_best = {"score": score, "legs": legs.duplicate(true), "towns": nt, "deck": deck, "run": run}
+	if run >= TOUR_LEN or _t_budget <= 0 or node < 0:
+		return
+	for nb in (_t_adj[node] as Array):
+		var li: int = nb[0]
+		var w: int = nb[1]
+		var used := false
+		for lg in legs:
+			if int(lg[0]) == li:
+				used = true
+				break
+		if used:
+			continue
+		var out: Vector2 = _end_dir(li, w)
+		if came != Vector2.ZERO and out != Vector2.ZERO and came.dot(out) < TOUR_TURN:
+			continue
+		var added: Array = []
+		for tw in (_t_towns[li] as PackedInt32Array):
+			if not towns.has(tw):
+				towns[tw] = 1
+				added.append(tw)
+		var pl: PackedVector2Array = _t_lines[li]
+		var far: int = 1 - w
+		legs.append([li, 0 if w == 0 else pl.size() - 1, 1 if w == 0 else -1])
+		_tour_on(legs, int(_t_ends[li][far]), _end_dir(li, far) * -1.0, run + _t_len[li], towns,
+			deck + int(_t_deck[li]), d0)
+		legs.pop_back()
+		for tw in added:
+			towns.erase(tw)
+		if _t_budget <= 0:
+			return
 
 static func _poly_len3(pl: PackedVector3Array) -> float:
 	var n := 0.0
@@ -306,7 +514,6 @@ func _paint_rings() -> void:
 # ----------------------------------------------------------------- the start
 ## Everyone on the line: two abreast, the others ahead, you at the back.
 func _grid() -> void:
-	var slots := [Vector2(-2.6, 0.0), Vector2(2.6, 0.0), Vector2(-2.6, -10.0), Vector2(2.6, -10.0)]
 	var order: Array = []
 	for r in racers:
 		if r["tank"] != me:
@@ -314,21 +521,24 @@ func _grid() -> void:
 	for r in racers:
 		if r["tank"] == me:
 			order.append(r)
-	var dir: Vector3 = _dir_at(1)
-	var right: Vector3 = dir.cross(Vector3.UP).normalized()
-	var start: Vector3 = course[mini(2, course.size() - 1)]
-	var yaw: float = atan2(-dir.x, -dir.z)
+	# the front row far enough up the road that the back row is on it too,
+	# each row on the road where it is, not along a straight line from the
+	# front that a bend takes off the tarmac
+	var rows: int = (order.size() + 1) >> 1
+	var front: int = mini(2 + int(ceil(float(rows - 1) * GRID_ROW / STATION)), course.size() - 1)
 	for i in order.size():
 		var r: Dictionary = order[i]
 		var tk: Tank = r["tank"]
 		if not is_instance_valid(tk):
 			continue
-		var sl: Vector2 = slots[mini(i, slots.size() - 1)]
-		var at: Vector3 = start + right * sl.x + dir * sl.y
-		_put(tk, at, yaw)
+		var st: int = maxi(front - int(round(float(i >> 1) * GRID_ROW / STATION)), 0)
+		var dir: Vector3 = _dir_at(st)
+		var right: Vector3 = dir.cross(Vector3.UP).normalized()
+		var at: Vector3 = course[st] + right * (-2.6 if i % 2 == 0 else 2.6)
+		_put(tk, at, atan2(-dir.x, -dir.z))
 		r["cp"] = 0
 		r["done"] = INF
-		r["at"] = 2
+		r["at"] = maxi(front - int(round(float(i >> 1) * GRID_ROW / STATION)) - 1, 0)
 		r["stuck"] = 0.0
 		r["lost"] = 0.0
 		# held on the line until the lights
@@ -677,7 +887,9 @@ func _line_the_route() -> void:
 	var side := 1.0
 	var placed := 0
 	var i: int = 14
-	while i < course.size() - 6 and placed < 16:
+	var cap: int = clampi(floori(course.size() / 30.0), 16, 40)
+	var gap: int = maxi(15, floori(float(course.size()) / float(cap)))
+	while i < course.size() - 6 and placed < cap:
 		var p: Vector3 = course[i]
 		var dir: Vector3 = _dir_at(i)
 		var rt := Vector3(-dir.z, 0.0, dir.x)
@@ -714,7 +926,7 @@ func _line_the_route() -> void:
 			_props.append(tk)
 			placed += 1
 			side = -side
-		i += 15 if ok else 3
+		i += gap if ok else 3
 	print("[race] %d vehicles along the route" % placed)
 
 ## Now and then something comes over: a pair of fast jets low along the road

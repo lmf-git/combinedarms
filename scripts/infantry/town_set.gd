@@ -199,15 +199,16 @@ func _car_nodes() -> Dictionary:
 func _smash(id: int, push: Vector3) -> void:
 	scarred = true
 	var entry: Array = _breaks[id]
-	var mi: MeshInstance3D = entry[0]
+	var mv: Variant = entry[0]
 	var kind: String = entry[1]
 	# every box that belongs to the same thing goes with it
 	for other in _breaks.keys():
-		if (_breaks[other] as Array)[0] == mi:
+		if is_same((_breaks[other] as Array)[0], mv):
 			Obstacles.remove(other)
 			_breaks.erase(other)
-	if not is_instance_valid(mi):
+	if not is_instance_valid(mv):
 		return
+	var mi: MeshInstance3D = mv
 	var world := get_tree().current_scene
 	var at: Vector3 = mi.global_position
 	mi.set_meta("flat", true)            # crushed: not to be brought down again
@@ -1132,9 +1133,10 @@ static func _shatter(i: int, loud := true) -> void:
 	panes.remove_at(i)
 	if p.size() > 1 and p[1] is Vector3:
 		scar_at(p[1])
-	var mi: Node3D = p[0]
-	if not is_instance_valid(mi) or not mi.is_inside_tree():
+	var mv: Variant = p[0]
+	if not is_instance_valid(mv) or not (mv as Node).is_inside_tree():
 		return
+	var mi: Node3D = mv
 	var world: Node = mi.get_tree().current_scene
 	var c: Vector3 = p[1]
 	var up: Vector3 = p[6] if p.size() > 6 else Vector3.UP
@@ -1491,9 +1493,10 @@ func _fall_crane(world: Node) -> void:
 	for id in c["boxes"]:
 		Obstacles.remove(int(id))
 	var along: Vector3 = c["along"]
-	var mi: MeshInstance3D = c["mesh"]
+	var mv: Variant = c["mesh"]
 	# (pressed flat where it stood by something very large: left as it is)
-	if is_instance_valid(mi) and not mi.has_meta("flat"):
+	if is_instance_valid(mv) and not (mv as Node).has_meta("flat"):
+		var mi: MeshInstance3D = mv
 		var o: Vector3 = mi.global_position
 		_take_apart(mi, c["mast"], along * 0.4, 3.0, world, 1.0, 0.85)
 		_take_apart(mi, c["jib"], along, 4.0, world, 2.2)
@@ -1502,8 +1505,9 @@ func _fall_crane(world: Node) -> void:
 		Sfx.play_at(world, "thump", o, 4.0, 0.5, 1500.0)
 		Sfx.play_at(world, "thump", o + along * 20.0, 2.0, 0.6, 1500.0)
 		mi.queue_free()
-	var cm: MeshInstance3D = c["weight"]
-	if is_instance_valid(cm) and not cm.has_meta("flat"):
+	var cv: Variant = c["weight"]
+	if is_instance_valid(cv) and not (cv as Node).has_meta("flat"):
+		var cm: MeshInstance3D = cv
 		_take_apart(cm, c["weight_parts"], -along * 0.3, 1.3, world, 0.6)
 		cm.queue_free()
 

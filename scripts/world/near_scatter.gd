@@ -56,13 +56,14 @@ func _centre() -> Variant:
 	if w == null:
 		return null
 	if bool(w.get("on_foot")):
-		var wk: Node3D = w.get("walker")
-		if is_instance_valid(wk) and wk.get("frame") == null:
-			return wk.global_position
+		# untyped first: a freed node put in a typed var is an error, not a null
+		var wk: Variant = w.get("walker")
+		if is_instance_valid(wk) and (wk as Node3D).get("frame") == null:
+			return (wk as Node3D).global_position
 		return null
-	var t: Node3D = w.get("tank")
-	if is_instance_valid(t) and t.get("hold") == null:
-		return t.global_position
+	var t: Variant = w.get("tank")
+	if is_instance_valid(t) and (t as Node3D).get("hold") == null:
+		return (t as Node3D).global_position
 	return null
 
 func refresh(c: Vector3) -> void:

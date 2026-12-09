@@ -237,9 +237,11 @@ func _box(size: Vector3, mid: Vector3, yaw: float) -> int:
 ## Draw one storey from what is left of it.
 func _draw(k: int) -> void:
 	var s: Dictionary = storeys[k]
-	var mi: MeshInstance3D = s["mesh"]
-	if not is_instance_valid(mi):
+	# untyped first: a freed node put in a typed var is an error, not a null
+	var mv: Variant = s["mesh"]
+	if not is_instance_valid(mv):
 		return
+	var mi: MeshInstance3D = mv
 	var st := MeshKit.begin()
 	var any := false
 	for p in s["parts"]:
@@ -500,7 +502,7 @@ func _fall_now(k: int) -> float:
 			keep.append(p)
 	if true:
 		# the storey's glass goes with its walls
-		var gm: MeshInstance3D = s["mesh"]
+		var gm: Variant = s["mesh"]
 		if is_instance_valid(gm):
 			for ch in gm.get_children():
 				if ch.name.begins_with("Pane"):
@@ -526,7 +528,7 @@ func _fall_now(k: int) -> float:
 			if bool(p[3]) and int(p[2]) >= 0:
 				Obstacles.move_y(int(p[2]), -h)
 			(under["parts"] as Array).append(p)
-		var mi: MeshInstance3D = s["mesh"]
+		var mi: Variant = s["mesh"]
 		storeys.remove_at(k)
 		if is_instance_valid(mi):
 			mi.queue_free()
@@ -557,7 +559,7 @@ func _fall_now(k: int) -> float:
 		keep.append(p)
 	s["parts"] = keep
 	s["h"] = above["h"]
-	var gone_mi: MeshInstance3D = above["mesh"]
+	var gone_mi: Variant = above["mesh"]
 	storeys.remove_at(k + 1)
 	if is_instance_valid(gone_mi):
 		gone_mi.queue_free()
@@ -617,9 +619,10 @@ func _land(k: int, n: int) -> void:
 ## Storey `k`'s drawing falls the last `h` into place over `t` seconds, as a
 ## thing dropped does: it was there one frame and a storey lower the next.
 func _drop(k: int, h: float, t: float) -> void:
-	var mi: MeshInstance3D = (storeys[k] as Dictionary)["mesh"]
-	if not is_instance_valid(mi) or mi.mesh == null:
+	var mv: Variant = (storeys[k] as Dictionary)["mesh"]
+	if not is_instance_valid(mv) or (mv as MeshInstance3D).mesh == null:
 		return
+	var mi: MeshInstance3D = mv
 	var rest: Transform3D = mi.global_transform
 	var up: Vector3 = frame.basis.y.normalized() * h
 	mi.global_transform = Transform3D(rest.basis, rest.origin + up)
@@ -1450,9 +1453,10 @@ func _break_core() -> void:
 ## The glass of storey `k`'s windows near a blast (its frame) goes. All of a
 ## storey's panes are one mesh: they go together.
 func _unglaze(k: int, lp: Vector3, r: float) -> void:
-	var mi: MeshInstance3D = (storeys[k] as Dictionary)["mesh"]
-	if not is_instance_valid(mi):
+	var mv: Variant = (storeys[k] as Dictionary)["mesh"]
+	if not is_instance_valid(mv):
 		return
+	var mi: MeshInstance3D = mv
 	var lo: float = _floor_y(k)
 	if lp.y < lo - r or lp.y > lo + float((storeys[k] as Dictionary)["h"]) + r:
 		return

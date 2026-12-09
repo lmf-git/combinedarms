@@ -39,6 +39,8 @@ func begin(w: World, mine: Tank) -> void:
 	world = w
 	me = mine
 	name = "PoliceEscape"
+	# one road out of the field, not the race's run through the towns
+	tour = false
 	_lay_course()
 	_plan_speeds()
 	_build_rings()
