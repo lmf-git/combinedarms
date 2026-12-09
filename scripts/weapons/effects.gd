@@ -1004,6 +1004,21 @@ static func ribbon(colour: Color, width: float, life: float, section := 6.0,
 		ribbons[pool] = maxi(int(ribbons[pool]) - 1, 0), CONNECT_ONE_SHOT)
 	return r
 
+## What a round was trailing stays in the air where it was when the round
+## ends: put into the world as it is, no longer drawn out, and taken away
+## once the last of it has had `life` seconds to fade. As children of the
+## round they went with it, and a missile's smoke vanished down its whole
+## length the moment the warhead went off.
+static func leave_smoke(n: Node, life: float) -> void:
+	if n == null or not is_instance_valid(n) or not n.is_inside_tree():
+		return
+	var world: Node = n.get_tree().current_scene
+	if world == null or n.get_parent() == world:
+		return
+	n.reparent(world, true)
+	n.set(&"emitting", false)
+	world.get_tree().create_timer(life + 0.5, false).timeout.connect(n.queue_free)
+
 static func smoke_slot() -> bool:
 	if _smoking >= SMOKE_BUDGET:
 		return false

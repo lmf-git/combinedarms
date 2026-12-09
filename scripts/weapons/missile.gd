@@ -92,6 +92,8 @@ const AXIS_HOLD := 45.0
 ## own seeker has to have it.
 const LOAL_FOR := 2.0
 var _trail: GPUParticles3D
+## How long the thread behind the round lasts (`Effects.ribbon`).
+const RIBBON_LIFE := 5.0
 var _ribbon: GeometryInstance3D = null
 var _flame: MeshInstance3D
 var _glow: OmniLight3D
@@ -300,10 +302,29 @@ static func decoy_chance(bait: float, ir: bool, mpos: Vector3, mvel: Vector3,
 	else:
 		var beam: float = 1.0 - absf(fwd.dot(los))
 		geo = lerpf(0.30, 1.0, beam * beam)
-	var closing: float = maxf((mvel - tvel).dot(-los), 50.0)
-	var to_go: float = dist / closing
-	var timing: float = clampf(1.0 - (to_go - 2.5) / 6.0, 0.2, 1.0)
-	return clampf(bait * DECOY_GAIN * geo * timing * wary, 0.0, 0.95)
+	return clampf(bait * DECOY_GAIN * geo * decoy_timing(mpos, mvel, tpos, tvel) * wary, 0.0, 0.95)
+
+## How well timed a salvo is against a round at `mpos`: 1 in its last couple of
+## seconds, falling to nothing eight and a half seconds out, where a seeker has
+## all the time it needs to see the decoy drift away from the target and stay
+## on the target. (It was never below a fifth, so a salvo every half second
+## from launch added up to a fair chance on its own.)
+static func decoy_timing(mpos: Vector3, mvel: Vector3, tpos: Vector3, tvel: Vector3) -> float:
+	var to_m: Vector3 = mpos - tpos
+	var dist: float = to_m.length()
+	if dist < 1.0:
+		return 1.0
+	var closing: float = maxf((mvel - tvel).dot(to_m / -dist), 50.0)
+	return clampf(1.0 - (dist / closing - 2.5) / 6.0, 0.0, 1.0)
+
+## What a salvo the seeker saw through costs every later one. Only a salvo it
+## had to make up its mind about teaches it anything: dropped while the round
+## was still far out it was never a choice, and it was counted the same as a
+## last-second one -- so holding the button down from launch taught the seeker
+## to ignore decoys before they could ever have worked, and no amount of chaff
+## shook a round off.
+func _learn_decoys(tpos: Vector3, tvel: Vector3) -> void:
+	_decoy_wary *= lerpf(1.0, DECOY_WARY, decoy_timing(global_position, vel, tpos, tvel))
 
 ## The whole load this round came off a bus with, itself included: the one
 ## Array, shared by every warhead from the same opening, so the map and the
@@ -427,7 +448,7 @@ func _ready() -> void:
 	# ...and the unbroken thread behind the puffs: see `Effects.ribbon`.
 	var smoke_col: Color = ws["trail"]
 	_ribbon = Effects.ribbon(Color(smoke_col.r, smoke_col.g, smoke_col.b, 0.42),
-		clampf(0.5 + bore * 3.5, 0.5, 2.4), 5.0, 8.0)
+		clampf(0.5 + bore * 3.5, 0.5, 2.4), RIBBON_LIFE, 8.0)
 	if _ribbon != null:
 		_ribbon.set(&"emitting", false)
 		_ribbon.position = Vector3(0.0, 0.0, float(ws.get("len", 3.0)) * 0.5)
@@ -961,13 +982,17 @@ func _guide(delta: float) -> void:
 	# and each one the seeker has already seen through makes the next less
 	# convincing.
 	var bait: float = float(ws.get("flare_bait", 0.0)) if seeker() == "ir" else 0.0
+	# against a target that runs cool there is less real heat for a flare to
+	# be compared with (`Sim.heat_of`)
+	if bait > 0.0 and is_instance_valid(target):
+		bait /= Sim.heat_of(target)
 	if bait > 0.0 and ("flare_salvo" in target) and target.flare_active():
 		var fs: int = int(target.get("flare_salvo"))
 		if fs != _flare_judged:
 			_flare_judged = fs
 			var pf: float = decoy_chance(bait, true, global_position, vel, tpos, tvel,
 				_decoy_wary)
-			_decoy_wary *= DECOY_WARY
+			_learn_decoys(tpos, tvel)
 			if randf() < pf:
 				if Sim.debug_weapons:
 					print("[msl] %s decoyed by flares at age %.1f (%.0f%%)" % [wid, age, pf * 100.0])
@@ -1039,7 +1064,7 @@ func _guide(delta: float) -> void:
 			_chaff_judged = cs
 			var pc: float = decoy_chance(cb, false, global_position, vel, tpos, tvel,
 				_decoy_wary)
-			_decoy_wary *= DECOY_WARY
+			_learn_decoys(tpos, tvel)
 			if randf() < pc:
 				if Sim.debug_weapons:
 					print("[msl] %s decoyed by chaff at age %.1f (%.0f%%)" % [wid, age, pc * 100.0])
@@ -1552,6 +1577,9 @@ func _die(big: bool) -> void:
 	Effects.mute_blast = was_mute
 
 func _die_body(big: bool) -> void:
+	# its smoke hangs where it was, not gone with it
+	Effects.leave_smoke(_trail, _trail.lifetime if is_instance_valid(_trail) else 0.0)
+	Effects.leave_smoke(_ribbon, RIBBON_LIFE)
 	Effects.explosion(get_tree().current_scene, global_position, 9.0 if big else 4.0)
 	if ws["kind"] != "bomb" and Sim.debug_weapons:
 		var near := 9999.0

@@ -187,6 +187,8 @@ func _breach() -> float:
 	return breach if breach >= 0.0 else blast * 0.25
 
 func _burst(at: Vector3) -> void:
+	# the line it flew stays in the air after it, as the smoke does
+	Effects.leave_smoke(_ribbon, 4.0 if rocket else 0.7)
 	if Sim.debug_weapons and has_meta("aim"):
 		var aim: Vector3 = get_meta("aim")
 		var org: Vector3 = get_meta("origin", at)

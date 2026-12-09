@@ -1877,6 +1877,22 @@ func radar_reach(base: float, tgt: Object) -> float:
 	var rcs: float = maxf(float(tgt.call("radar_cross_section")), 0.0001)
 	return base * clampf(pow(rcs, 0.25), 0.3, 1.25)
 
+## How much heat `tgt` shows a heat seeker, against an ordinary jet's 1. The
+## low-observable designs bury and shield their engines and cool what comes
+## out, so they run cooler as well as small on radar: a B-2 (0.04) shows
+## about seven tenths of the heat, an F-22 (0.12) a little over eight. Read
+## from the radar cross-section because the designs that do one do the other.
+func heat_of(tgt: Object) -> float:
+	if tgt == null or not is_instance_valid(tgt) or not tgt.has_method("radar_cross_section"):
+		return 1.0
+	var rcs: float = maxf(float(tgt.call("radar_cross_section")), 0.0001)
+	return clampf(0.55 + 0.45 * sqrt(rcs / 0.3), 0.55, 1.0)
+
+## How far a heat seeker can be sent at `tgt` from, given `base` against an
+## ordinary target: it has to see the heat before it can be fired.
+func ir_reach(base: float, tgt: Object) -> float:
+	return base * heat_of(tgt)
+
 func strength(action: StringName) -> float:
 	if typing or menu_open or spectating or (menu_keys and MENU_ACTIONS.has(action)):
 		return 0.0

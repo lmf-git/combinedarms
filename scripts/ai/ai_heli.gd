@@ -360,7 +360,7 @@ func _shoot(foe: Node3D, delta: float) -> void:
 	var want := ""
 	if d < Sim.radar_reach(5200.0, foe) and count_remaining("aim120") > 0:
 		want = "aim120"
-	elif d < 3200.0 and count_remaining("aim9") > 0:
+	elif d < Sim.ir_reach(3200.0, foe) and count_remaining("aim9") > 0:
 		want = "aim9"
 	if want == "":
 		return

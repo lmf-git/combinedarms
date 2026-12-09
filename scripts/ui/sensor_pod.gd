@@ -260,6 +260,10 @@ func place_now() -> void:
 	var view: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
 	if view != null and view != _cam and not view.has_meta(&"ride_planes"):
 		_cam.far = maxf(FAR_MIN, view.far)
+	# ...and the near plane out with it, as the view's own is: far over near
+	# past what the renderer's light culler can take and it gives up on the
+	# frame ("create_frustum_points"; see `Planet.FAR_OVER_NEAR`)
+	_cam.near = maxf(0.5, _cam.far / Planet.FAR_OVER_NEAR)
 	var up := Vector3.UP if absf(dir.y) < 0.985 \
 		else _mount_xf(platform).basis.y
 	_cam.look_at(origin + dir * 1000.0, up)

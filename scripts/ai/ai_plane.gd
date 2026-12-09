@@ -567,7 +567,7 @@ func _try_shoot(p: Node3D, delta: float) -> void:
 	if ang > 25.0:
 		return
 	var want := ""
-	if d < 7000.0 and count_remaining("aim9") > 0:
+	if d < Sim.ir_reach(7000.0, p) and count_remaining("aim9") > 0:
 		want = "aim9"
 	elif d < Sim.radar_reach(15000.0, p) and count_remaining("aim120") > 0:
 		want = "aim120"

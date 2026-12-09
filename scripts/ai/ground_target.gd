@@ -205,7 +205,7 @@ func _manpads(delta: float) -> void:
 		if not (n is Aircraft) or n.team == team or not n.is_alive():
 			continue
 		var d: float = global_position.distance_to(n.global_position)
-		if d > MANPADS_REACH:
+		if d > Sim.ir_reach(MANPADS_REACH, n):
 			continue
 		# It cannot reach anything high. Climbing out of its envelope is the
 		# answer to it, exactly as going low is the answer to a battery.
