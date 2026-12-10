@@ -18,7 +18,7 @@ signal start_changed()
 
 const MISSIONS := [
 	["campaign", "CAMPAIGN", "The story. Five scripted missions over three days — on foot with a squad, in the lead tank, on the gunship's guns, in a jet — played in order, each one opening the next."],
-	["free", "FREE FLIGHT", "No threats. Pick where you start under START: airborne short of the field with a full tank, cold on any runway on the map — firewall it, rotate around 150 kt, gear up with G — or, in something that drives, in any town or city."],
+	["free", "FREE FLIGHT", "No threats. Pick where you start under START: airborne short of the field with a full tank, cold on any runway on the map — firewall it, rotate around 150 kt, gear up with G — on the carrier's catapult in anything that fits her deck, or, in something that drives, in any town or city."],
 	["landing", "APPROACH", "No threats. Twelve km final at 3000 ft — fly the PAPI down and grease it on."],
 	["ramp", "RAMP WALK", "No threats. Start on foot beside the flight line — walk over and press E to climb into any jet."],
 	["sandbox", "SANDBOX", "Everything at once. The vehicle park, the flight line, hostile aircraft and the satellites, with nothing trying to score. Somewhere to try things out."],
@@ -680,6 +680,10 @@ func _fill_start() -> void:
 		_start_opts.append({"where": "air", "label": "In the air, short of the home field"})
 	for r in StartSpot.runway_choices():
 		_start_opts.append({"where": "runway", "field": int(r[1]), "end": int(r[2]), "label": String(r[0])})
+	# on the boat's catapult, for anything that fits her deck
+	if not drives and JetSpec.deck_launch(jet_id):
+		for r in StartSpot.carrier_choices():
+			_start_opts.append({"where": "carrier", "cat": int(r[1]), "label": String(r[0])})
 	if _start_opts.is_empty():
 		# nothing sited yet: the field's vehicle park, as it always was
 		_start_opts.append({"where": "air", "label": "The field's vehicle park"})
@@ -690,7 +694,8 @@ func _fill_start() -> void:
 		if String(o["where"]) == StartSpot.where \
 				and (StartSpot.where != "town" or int(o["town"]) == StartSpot.town) \
 				and (StartSpot.where != "runway" or (int(o["field"]) == StartSpot.field
-					and int(o["end"]) == StartSpot.end)):
+					and int(o["end"]) == StartSpot.end)) \
+				and (StartSpot.where != "carrier" or int(o["cat"]) == StartSpot.cat):
 			pick = i
 	# What was picked before may not be on this list -- a town, for an
 	# aeroplane -- and then it is the first that is. Not while the world is
@@ -711,6 +716,8 @@ func _use_start(i: int) -> void:
 		StartSpot.end = int(o["end"])
 	if o.has("town"):
 		StartSpot.town = int(o["town"])
+	if o.has("cat"):
+		StartSpot.cat = int(o["cat"])
 
 ## The campaign list as far as it has been played, the next one picked.
 func sync_campaign() -> void:
@@ -807,7 +814,8 @@ func set_paused(p: bool) -> void:
 ## kit is chosen inside the match, and the mode.
 ##
 ## FREE FLIGHT with a runway picked, in something that flies, is the runway
-## start ("takeoff"). In something that drives it stays "free", and the pick is
+## start ("takeoff"); with the carrier picked, in something that fits her
+## deck, it is "deck", on her catapult. In something that drives it stays "free", and the pick is
 ## handed on through `StartSpot.pending` for the start to put it there.
 func launch_args() -> Array:
 	var id: String = "foot" if mode_takes(mission_id) == "none" else jet_id
@@ -818,6 +826,8 @@ func launch_args() -> Array:
 			StartSpot.pending = StartSpot.where != "air"
 		elif StartSpot.where == "runway" and not id.begins_with("sea:") and id != "foot":
 			m = "takeoff"
+		elif StartSpot.where == "carrier" and JetSpec.deck_launch(id):
+			m = "deck"
 	return [id, m]
 
 func _select(id: String) -> void:
@@ -1160,6 +1170,9 @@ func _select_mission(id: String) -> void:
 	if id == "takeoff":
 		id = "free"
 		StartSpot.where = "runway"
+	elif id == "deck":
+		id = "free"
+		StartSpot.where = "carrier"
 	mission_id = id
 	_apply_mode()
 	if net_role == "host":

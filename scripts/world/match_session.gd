@@ -161,6 +161,14 @@ func place_at_start(mission: String) -> void:
 		world.player.flaps = 1.0
 		world.player.flap_anim = 1.0
 		world.player.set_canopy(false, true)
+	elif mission == "deck" and is_instance_valid(world.carrier) \
+			and JetSpec.deck_launch(Sim.selected_jet):
+		world.player.gear_down = true
+		world.player.gear_anim = 1.0
+		world.player.flaps = 1.0
+		world.player.flap_anim = 1.0
+		world.player.set_canopy(false, true)
+		world.player.seat_on_catapult(world.carrier, StartSpot.cat)
 	elif mission == "landing":
 		var z := Airbase.AIM_Z + 12000.0
 		world.player.global_transform = Transform3D(Basis(), Vector3(140.0, world._apron_y(140.0, z) + 640.0, z))
@@ -211,6 +219,17 @@ func offset_for_peer() -> void:
 	var slot: int = world.net.spawn_slot()
 	var off: Vector3 = world.net.spawn_offset()
 	if off == Vector3.ZERO:
+		return
+	# On the carrier the shuttle holds the aeroplane wherever it is put
+	# (`Aircraft._catapult`): joiners take the catapults in turn instead.
+	if Sim.mission == "deck" and is_instance_valid(world.carrier) \
+			and world.player.cat_state == "hooked":
+		world.player.seat_on_catapult(world.carrier,
+			(StartSpot.cat + slot) % Carrier.CATS.size())
+		world._reset_interp(world.player)
+		if slot != world._slot_said:
+			world._slot_said = slot
+			Sim.report("spawn slot %d" % slot, Sim.Ev.INFO)
 		return
 	# On the ground by where it is, not by `on_ground`: an aeroplane made this
 	# frame says it is on the ground until its first physics step, so every

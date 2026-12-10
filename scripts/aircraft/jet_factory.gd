@@ -1300,6 +1300,11 @@ void fragment() {
 		root.add_child(f)
 	out["crew"] = crew
 	_hang_on_wings(root, out, sh)
+	# what only this airframe has, drawn by its own model file
+	# (`scripts/aircraft/models/`, `JetSpec.details_of`)
+	var dt: GDScript = JetSpec.details_of(String(spec.get("id", "")))
+	if dt != null:
+		dt.call("details", root, out, {"paint": mat_paint, "dark": mat_dark, "glass": mat_glass})
 	return out
 
 ## A leg that stows in a well: oleo, a bogie of one or two wheels (child 1, so

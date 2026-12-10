@@ -621,11 +621,15 @@ static func report(world: Node, g: Dictionary, at: Vector3, own := false) -> voi
 	# and the far one has its own slap off the buildings in it, so a single
 	# round from across the street came as two and three bangs: an echo on
 	# every shot.
+	# each weapon its own voice (`GunVoices`), where it has one
+	var id := String(g.get("id", ""))
+	var voiced: bool = GunVoices.has(id)
 	if far < 85.0:
-		Sfx.play_at(world, String(g["sound"]), at, db, randf_range(0.95, 1.06), 320.0)
+		Sfx.play_at(world, GunVoices.clip_for(id) if voiced else String(g["sound"]), at, db,
+			randf_range(0.97, 1.03), 320.0)
 	else:
 		Sfx.play_at(world, "shot_far", at, db + 5.0 + clampf((far - 60.0) / 50.0, 0.0, 1.0) * 3.0 - 3.0,
-			randf_range(0.85, 1.1), 900.0)
+			randf_range(0.92, 1.08) * GunVoices.far_pitch(id), 900.0)
 
 # -------------------------------------------------------------------- grenade
 ## A fragmentation grenade. Thrown, it bounces off the road and the walls and

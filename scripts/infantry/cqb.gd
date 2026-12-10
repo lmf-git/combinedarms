@@ -152,6 +152,7 @@ func setup(at: Vector2, game: GameMode, owner_world: Node, town_set: TownSet) ->
 		if p != Vector3.INF:
 			_spots.append(p)
 	Sfx.warm(Firearm.SOUNDS)
+	Sfx.warm(GunVoices.all_clips())
 	if range_mode:
 		return
 	# In a session the host runs both squads; this end is sent pictures of

@@ -470,7 +470,8 @@ func shell_input(e: InputEvent) -> void:
 		elif k == KEY_BRACKETRIGHT and world.running:
 			Sim.panel_right = (Sim.panel_right + 1) % 4
 			Sim.report("right panel: %s" % HUD.PANEL_NAMES[Sim.panel_right], Sim.Ev.INFO)
-		elif k == KEY_H and world.running and not world.on_foot and is_instance_valid(world.player) and not world.crew.hull_crewed() \
+		elif e.is_action(&"stovl") and world.running and not world.on_foot and not Sim.typing \
+				and is_instance_valid(world.player) and not world.crew.hull_crewed() \
 				and bool(world.player.spec.get("stovl", false)):
 			world.player.hover_cmd = not world.player.hover_cmd
 			Sim.report("STOVL: %s" % ("converting to jetborne" if world.player.hover_cmd
@@ -684,6 +685,15 @@ func mission_target(mission: String) -> Vector3:
 		return Vector3(c.x, 0.0, c.y)
 	if mission == "carrier" and is_instance_valid(world.carrier):
 		return world.carrier.global_position
+	# FREE FLIGHT from the carrier: where the fleet lies
+	if (mission == "deck" or (mission == "free" and StartSpot.where == "carrier")) \
+			and JetSpec.deck_launch(picked):
+		if is_instance_valid(world.carrier):
+			return world.carrier.global_position
+		var fy2: FleetYard = world.fleet_yard
+		if fy2.fleet_anchor.x == INF:
+			fy2.fleet_anchor = fy2.deep_water(Vector3(24000.0, 0.0, 1200.0))
+		return fy2.fleet_anchor
 	# FREE FLIGHT from a runway or a town: over the one picked
 	if mission in ["free", "takeoff"] and not picked.begins_with("sea:"):
 		var at: Vector3 = StartSpot.target()

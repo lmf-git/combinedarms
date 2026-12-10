@@ -10,8 +10,10 @@ extends RefCounted
 ## (`World._start` turns a runway pick into it), so everything that asks
 ## whether this is a runway start still gets its answer.
 
-## "air", "runway" or "town"
+## "air", "runway", "carrier" or "town"
 static var where := "air"
+## Which of the carrier's bow catapults, into `Carrier.CATS`.
+static var cat := 0
 ## Into `Sim.fields`.
 static var field := 0
 ## 36: the take-off rolled toward the field's local -z; 18 the other way.
@@ -42,6 +44,13 @@ static func runway_choices() -> Array:
 			else String(JetSpec.FACTIONS.get(who, {}).get("name", who.to_upper()))
 		for e in [36, 18]:
 			out.append(["%s — runway %02d" % [nm, runway_number(fd, e)], i, e])
+	return out
+
+## What the hangar offers on the carrier: [label, catapult].
+static func carrier_choices() -> Array:
+	var out: Array = []
+	for i in Carrier.CATS.size():
+		out.append(["FLEET CARRIER — catapult %d" % (i + 1), i])
 	return out
 
 ## The aerodrome standing on field `i`: the nearest one to its pavement.

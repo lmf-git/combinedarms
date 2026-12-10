@@ -79,6 +79,9 @@ static func _harmonics(n: int, cycles: Array, amps: Array) -> PackedFloat32Array
 	return out
 
 static func _bake(id: String) -> AudioStreamWAV:
+	# each small arm's own report (`GunVoices`)
+	if id.begins_with("gun:"):
+		return _wav(GunVoices.bake(id), false)
 	match id:
 		"siren":
 			# the wail: up and down between two notes, four seconds round,

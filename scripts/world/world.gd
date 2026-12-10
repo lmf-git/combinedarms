@@ -571,6 +571,7 @@ func _ready() -> void:
 		# frame it started, three quarters of a tenth of a second of it
 		await _paint("Loading the armoury", 0.995)
 		Sfx.warm(Firearm.SOUNDS)
+		Sfx.warm(GunVoices.all_clips())
 	await _paint("Ready", 1.0)
 	booting = false
 	# The world first, behind the screen that is still up. No turntable and no
@@ -1358,6 +1359,15 @@ func _start(id: String, mission: String) -> void:
 			campaign.begin(self, Campaign.pick)
 		"carrier":
 			missions.setup_carrier_approach()
+		"deck":
+			# set up the free-flight air start first, so a missing carrier
+			# still leaves the aeroplane somewhere sensible
+			player.global_transform = Transform3D(Basis(), Vector3(-600.0, 2400.0, 7000.0))
+			player.linear_velocity = -player.global_transform.basis.z * _entry_speed(230.0)
+			player.gear_down = false
+			player.throttle = 0.7
+			player.power = 0.7
+			missions.setup_deck_start()
 		"launch":
 			missions.setup_launch("orbital")
 		"moon":

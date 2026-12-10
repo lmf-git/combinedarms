@@ -17,10 +17,17 @@ func _init(w: Tank) -> void:
 	tank = w
 
 # --------------------------------------------------------------------------
+## The model for this vehicle's class, then whatever its own file
+## (`scripts/vehicles/models/`) draws on top of it.
 func build() -> void:
 	var body := MeshKit.panelled(VehicleSpec.KINDS[tank.kind]["hull"], 0.92, 0.10, 1.1)
 	var dark := MeshKit.mat(Color(0.11, 0.11, 0.12), 0.85, 0.2)
+	_build_class(body, dark)
+	var dt: GDScript = VehicleSpec.details_of(tank.kind)
+	if dt != null:
+		dt.call("details", tank, body, dark)
 
+func _build_class(body: Material, dark: Material) -> void:
 	var st := MeshKit.begin()
 	if tank.vclass() == "tel" or tank.vclass() == "asat":
 		_build_tel_chassis(st, body, dark)

@@ -229,7 +229,7 @@ func _air_keys() -> Array:
 			[";", "mouse as stick  ( ALT + mouse: look around )"],
 		]
 		if bool(sp.get("stovl", false)):
-			fly.append(["H", "jetborne / wingborne  ( STOVL )"])
+			fly.append(["R", "jetborne / wingborne  ( STOVL )"])
 	var ground: Array = [["G", "landing gear up / down"],
 		["X", "wheel brakes" + ("" if heli else " / airbrake")]]
 	if not heli:

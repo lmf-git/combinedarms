@@ -230,6 +230,30 @@ func setup_carrier_approach() -> void:
 	Sim.report("Carrier three miles. Hook is down, aim for the two wire.", Sim.Ev.INFO)
 	Sim.report("TAB opens aircraft actions if you need to reset anything.", Sim.Ev.INFO)
 
+## FREE FLIGHT from the carrier: on the catapult picked in the hangar
+## (`StartSpot.cat`), hooked up, flaps down, waiting for full power.
+func setup_deck_start() -> void:
+	var cv: Carrier = world.carrier
+	if not is_instance_valid(cv):
+		Sim.report("No carrier at sea — starting in the air.", Sim.Ev.BAD)
+		return
+	# a joiner in something the deck will not take, when the host started
+	# here: the free-flight air start instead
+	if not JetSpec.deck_launch(Sim.selected_jet):
+		Sim.report("Too big for the carrier's deck — starting in the air.", Sim.Ev.INFO)
+		return
+	# the chart as it is for the carrier approach, which flies to her
+	# without moving it
+	world.player.gear_down = true
+	world.player.gear_anim = 1.0
+	world.player.flaps = 1.0
+	world.player.flap_anim = 1.0
+	world.player.power = 0.0
+	world.player.seat_on_catapult(cv, StartSpot.cat)
+	world._reset_interp(world.player)
+	Sim.report("On catapult %d. Full power and hold it to launch." % (StartSpot.cat + 1), Sim.Ev.INFO)
+	Sim.report("Gear up with G once you are climbing away.", Sim.Ev.INFO)
+
 ## `quiet` is the race: the flight line and the car, and nothing else -- no
 ## vehicle park (whose ASAT launcher put a constellation up) and nobody's kit
 ## abroad (which stood a hostile SAM site in range of the course).

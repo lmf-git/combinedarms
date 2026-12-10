@@ -26,11 +26,12 @@ var world: World
 const DEEP_ENOUGH := 80.0
 ## The missions that have a sea in them: the strike range hunts shipping, the
 ## sandbox is everything at once, and the boat does not sail alone.
-const FLEET_MISSIONS := ["strike", "sandbox", "carrier"]
+## "deck" is FREE FLIGHT started on her catapult (`StartSpot`).
+const FLEET_MISSIONS := ["strike", "sandbox", "carrier", "deck"]
 ## Fleet missions that say there are no threats: the carrier's own squadron
 ## and the merchantmen are at sea, the other side's warships are not. They
 ## shot the approach down with their missiles from fifteen kilometres.
-const QUIET_MISSIONS := ["carrier"]
+const QUIET_MISSIONS := ["carrier", "deck"]
 ## The other side's hulls were struck for a quiet mission: the next one that
 ## wants them musters the fleet again.
 var _hostiles_struck := false

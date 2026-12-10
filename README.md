@@ -2063,11 +2063,14 @@ scripts/core/       sim.gd           autoload: the planet and chart, terrain que
                     key_bindings.gd  the input map and key names (Sim.keys)
                     meshkit.gd       procedural mesh helpers (lofts, prisms, boxes, globes, batches)
                     chase_camera.gd  cockpit / chase / orbit
-scripts/aircraft/   jet_spec.gd      the airframe database (all tuning lives here)
+                    gun_voices.gd    each small arm's own report, synthesised
+scripts/aircraft/   jet_spec.gd      the airframe table, gathered from models/
+                    models/<id>.gd   one airframe a file: its tuning, its shape, its own details()
                     jet_factory.gd   builds an airframe + its moving parts
                     aircraft.gd      flight model, gear, bays, stores, damage
                     player_jet.gd    human pilot + the scripted test pilot
-scripts/vehicles/   vehicle_spec.gd  the ground vehicle database (VehicleSpec.KINDS)
+scripts/vehicles/   vehicle_spec.gd  the ground vehicle table (VehicleSpec.KINDS), gathered from models/
+                    models/<id>.gd   one vehicle a file: its numbers and its own details()
                     tank_model.gd    builds a vehicle's hull, chassis and turret
                     tank.gd          driving, gunnery, the AI crew, damage
 scripts/weapons/    weapon_spec.gd   store database and store meshes
@@ -2097,6 +2100,8 @@ scripts/infantry/   street_fight.gd  the CQB match and firing range as the world
                     cqb.gd           the street fight itself: ground, routes, men, armour, plans
                     killstreaks.gd   streaks: earned, picked on the map, called in, pictured
                     streaks/         one file per streak's actor (gun run, mortar round, drone...)
+                    gun_model.gd     the parts kit and drawing helpers every small arm is built with
+                    guns/<id>.gd     one weapon a file: its finish and its shape (handgun_model.gd: what the pistols share)
 scripts/net/        net_link.gd      the session: peers, roster, sides, ghosts, the match
                     net_ships.gd     the fleet over the wire (NetLink.ships)
                     net_units.gd     the host's men, armour and shipping (NetLink.units)

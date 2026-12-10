@@ -158,6 +158,10 @@ func install() -> void:
 	_add(&"surface",      [_key(KEY_R)])
 	_add(&"pause_menu",   [_key(KEY_ESCAPE), _btn(JOY_BUTTON_START)])
 	_add(&"assist",       [_key(KEY_H)])
+	# STOVL conversion. It was on H as well, so on the F-35B one press flipped
+	# the fly-by-wire and the nozzle together. R is free in a cockpit: it only
+	# reloads on foot and surfaces a submarine, and neither has a lift fan.
+	_add(&"stovl",        [_key(KEY_R)])
 	# on foot: back to the nearest wall or down behind low cover (`WalkerCover`)
 	_add(&"cover",        [_key(KEY_H)])
 	# Countermeasures together under the left hand. Chaff was on B, which is

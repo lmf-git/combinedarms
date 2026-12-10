@@ -1466,6 +1466,28 @@ func hook_catapult() -> bool:
 		Sim.report("on catapult %d — full power to launch" % (best + 1), Sim.Ev.INFO)
 	return true
 
+## Put on catapult `i` of `cv` as a match starts there: what `hook_catapult`
+## does, without waiting to be stood on her deck first -- an aeroplane made
+## this frame has not touched anything yet (`on_ground` comes with the first
+## physics step), and `_catapult` holds it on the shuttle from here.
+func seat_on_catapult(cv: Carrier, i: int) -> void:
+	var gear_h := 0.0
+	for g in spec["gear"]:
+		gear_h = maxf(gear_h, absf((g["pos"] as Vector3).y) + float(g["r"]))
+	var c: Array = Carrier.CATS[clampi(i, 0, Carrier.CATS.size() - 1)]
+	global_transform = Transform3D(cv.frame.basis,
+		cv.frame * Vector3(float(c[0]), Carrier.DECK_Y + gear_h + 0.02, float(c[1])))
+	linear_velocity = cv.velocity()
+	angular_velocity = Vector3.ZERO
+	_cat_cv = cv
+	_cat_i = clampi(i, 0, Carrier.CATS.size() - 1)
+	_cat_t = 0.0
+	_cat_s = 0.0
+	_cat_v = 0.0
+	cat_state = "hooked"
+	throttle = 0.0
+	wheel_brake = false
+
 func unhook_catapult() -> void:
 	if cat_state == "hooked":
 		cat_state = ""
