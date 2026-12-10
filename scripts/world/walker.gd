@@ -2059,6 +2059,13 @@ func prompt() -> String:
 	if frame == null and not near_ladder.is_empty() and _wall < 0:
 		return "U   climb the ladder   (or SPACE while walking into it)"
 	if frame == null and is_instance_valid(_near_drop) and _grab_t < 0.0:
+		# A box of rounds or a first aid kit is helped from, not carried
+		# (`_take`), and has no weapon to name: reading one as a weapon was
+		# `String(null)`, an error every frame spent standing beside it.
+		if _near_drop.has_method("resupply"):
+			var what: String = String(_near_drop.call("label")) if _near_drop.has_method("label") \
+				else "supplies"
+			return "F   take the %s" % what.to_lower()
 		var id: int = Firearm.index_of(String(_near_drop.get("kit")))
 		if slots.has(id):
 			return "F   take the rounds from the %s" % String(Firearm.KIT[id]["name"])
