@@ -47,6 +47,12 @@ func _open_spot(from: Vector3, r: float, ang: float) -> Vector3:
 		return p
 	return Vector3.INF
 
+## Somewhere free in the middle of town `i`, where it is on the chart now.
+func _town_point(land: ZombieLand, i: int) -> Vector3:
+	var c: Vector2 = Scenery.current.sites[i]["c"]
+	var at: Vector3 = land.free_near(Vector3(c.x, Sim.height_at(c.x, c.y), c.y))
+	return at if at != Vector3.INF else Vector3(c.x, Sim.height_at(c.x, c.y), c.y)
+
 ## Stand him there, facing `face`.
 func _put(w: Walker, at: Vector3, face := 0.0) -> void:
 	w.global_position = Vector3(at.x, Firearm.floor_for(at + Vector3(0, 1.0, 0)), at.z)
@@ -361,14 +367,15 @@ func _run() -> void:
 	w.health = 1e6
 	w.regen = false
 	var sites: Array = Scenery.current.sites
-	var town: Dictionary = sites[0]
-	for st in sites:
-		if float(st.get("r", 0.0)) > float(town.get("r", 0.0)):
-			town = st
-	var tc: Vector2 = town["c"]
-	var in_town: Vector3 = land.free_near(Vector3(tc.x, Sim.height_at(tc.x, tc.y), tc.y))
-	if in_town == Vector3.INF:
-		in_town = Vector3(tc.x, Sim.height_at(tc.x, tc.y), tc.y)
+	var ti := 0
+	for k in sites.size():
+		if float(sites[k].get("r", 0.0)) > float(sites[ti].get("r", 0.0)):
+			ti = k
+	var town: Dictionary = sites[ti]
+	# Read again every time it is wanted: the biggest town can be a couple of
+	# hundred kilometres from where the car started, and going there moves the
+	# chart, which renumbers the world but not a position kept in here.
+	var in_town: Vector3 = _town_point(land, ti)
 	await _clear_dead(land)
 	_put(w, in_town)
 	var near_spawn := 0
@@ -397,9 +404,11 @@ func _run() -> void:
 	_check(town_n > field_n * 2 and town_n >= 12, "a town has far more of them about than the fields")
 	_check(land.zombies.size() <= ZombieLand.MAX_ALIVE, "never more than %d at once" % ZombieLand.MAX_ALIVE)
 	# back to town, then away: the ones left behind are taken away
+	in_town = _town_point(land, ti)
 	_put(w, in_town)
 	await _secs(8.0)
 	var before: int = land.despawned
+	in_town = _town_point(land, ti)
 	var far_away: Vector3 = _open_spot(in_town, 1500.0, 0.3)
 	_put(w, far_away)
 	await _secs(3.0)
@@ -411,6 +420,7 @@ func _run() -> void:
 	_check(land.despawned > before and left_far == 0, "a kilometre and a half on, the ones behind are gone (%d taken away)" % [
 		land.despawned - before])
 	# the dead you killed stay dead there
+	in_town = _town_point(land, ti)
 	var tinfo: Dictionary = land.cell_info(land.cell_of(in_town))
 	tinfo["dead"] = int(tinfo["cap"])
 	var refill := 0
@@ -424,6 +434,7 @@ func _run() -> void:
 	tinfo["dead"] = 0
 
 	# ---------------------------------------------------- loot
+	in_town = _town_point(land, ti)
 	var stocked := false
 	var stock_why := ""
 	for i in 120 * 90:
@@ -543,6 +554,7 @@ func _run() -> void:
 	# ---------------------------------------------------- dying, and again
 	var lives0: int = land.lives
 	# the next life near here, so this town and what is in it stays standing
+	in_town = _town_point(land, ti)
 	land.start_at = _open_spot(in_town, 420.0, 2.0)
 	var loot_n: int = world.get_tree().get_nodes_in_group("pickups").size()
 	w.health = 10.0

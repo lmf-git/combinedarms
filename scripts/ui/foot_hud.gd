@@ -326,7 +326,12 @@ func draw() -> void:
 	if w.stamina < 0.995:
 		h.draw_rect(Rect2(27, vp.y - 59.0, (hb - 2.0) * w.stamina, 3),
 			h.AMBER if w._winded else Color(0.85, 0.92, 1.0, 0.8))
-	if w.arena != null and is_instance_valid(w.arena) and w.arena.has_method("hud_state"):
+	var street_map: bool = w.arena != null and is_instance_valid(w.arena) \
+		and w.arena.has_method("hud_state")
+	if not street_map:
+		# no street fight's map to show: the ground map, in its place
+		h._draw_ground_map(vp)
+	if street_map:
 		var cs: Dictionary = w.arena.hud_state()
 		# A campaign mission is a story, not a scoreboard: the map, and nothing
 		# about kills, streaks or keys.

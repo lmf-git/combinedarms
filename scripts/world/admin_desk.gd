@@ -83,8 +83,8 @@ func populate(what: String) -> void:
 				if is_instance_valid(h0) and h0 is AIHeli:
 					up_h += 1
 			var rotary := ["mi28", "z10"]
-			var org_h: Vector3 = world.player.global_position if is_instance_valid(world.player) \
-				else Vector3.ZERO
+			var me_h: Node3D = world.controlled()
+			var org_h: Vector3 = me_h.global_position if me_h != null else Vector3.ZERO
 			var add_h := 0
 			for i in maxi(want_h - up_h, 0):
 				var h := AIHeli.new()
@@ -125,8 +125,8 @@ func populate(what: String) -> void:
 			var up: int = Sim.census("bandits")
 			var added := 0
 			var pick := ["su57", "su35", "mig29", "j20"]
-			var org: Vector3 = world.player.global_position if is_instance_valid(world.player) \
-				else Vector3.ZERO
+			var me_b: Node3D = world.controlled()
+			var org: Vector3 = me_b.global_position if me_b != null else Vector3.ZERO
 			for i in maxi(want_up - up, 0):
 				var b2 := AIPlane.new()
 				b2.setup(pick[i % pick.size()])

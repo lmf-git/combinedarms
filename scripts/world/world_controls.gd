@@ -453,6 +453,11 @@ func shell_input(e: InputEvent) -> void:
 		elif k == KEY_MINUS and world.running:
 			Sim.radar_range_idx = maxi(Sim.radar_range_idx - 1, 0)
 			Sim.report("radar range %d km" % int(Sim.radar_range() * 0.001), Sim.Ev.INFO)
+		elif (k == KEY_BRACKETLEFT or k == KEY_BRACKETRIGHT) and world.running \
+				and (world.on_foot or is_instance_valid(world.tank)):
+			# on the ground there is one panel, the map, and either key turns it
+			Sim.ground_map = not Sim.ground_map
+			Sim.report("map %s" % ("on" if Sim.ground_map else "off"), Sim.Ev.INFO)
 		elif k == KEY_BRACKETLEFT and world.running:
 			Sim.panel_left = (Sim.panel_left + 1) % 4
 			Sim.report("left panel: %s" % HUD.PANEL_NAMES[Sim.panel_left], Sim.Ev.INFO)
@@ -602,22 +607,16 @@ func match_intro() -> void:
 		return
 	var target: Vector3 = cam.global_position - cam.global_basis.z * 60.0
 	var follow: Node3D = null
+	# Down to whatever you are in (`World.controlled`): the ship or the
+	# carrier you have the conn of, the car, the man -- never the aeroplane
+	# left parked at the field first and then across to where you are.
+	var me: Node3D = world.controlled()
 	if is_instance_valid(world.cqb) and world.on_foot:
 		target = Vector3(world.cqb.centre.x, Sim.height_at(world.cqb.centre.x, world.cqb.centre.y),
 			world.cqb.centre.y)
-	elif is_instance_valid(world.tank) and world.tank.is_inside_tree():
-		target = world.tank.global_position
-		follow = world.tank
-	elif is_instance_valid(world.ship) and world.ship.is_inside_tree():
-		# down to the ship you have the conn of, not the aeroplane left on
-		# the ramp at the field
-		target = world.ship.global_position
-		follow = world.ship
-	elif is_instance_valid(world.conn) and world.conn.occupied:
-		# the carrier or the assault ship's bridge: down to her, not to the
-		# aeroplane left parked at the field first and then across to her
-		target = world.conn.global_position
-		follow = world.conn
+	elif me != null and me != world.player and me.is_inside_tree():
+		target = me.global_position
+		follow = me
 	elif is_instance_valid(world.player):
 		target = world.player.global_position
 		# in the air it goes on flying while the view comes down to it

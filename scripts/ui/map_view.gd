@@ -576,6 +576,8 @@ func _gui_input(e: InputEvent) -> void:
 			# Slower the closer in you are, or a zoomed globe spins away under
 			# the pointer.
 			var g: float = 0.006 / maxf(sqrt(globe_zoom), 1.0)
+			# turned by hand: it stops following, as the chart does when dragged
+			follow = false
 			globe_spin = wrapf(globe_spin - rel.x * g, -PI, PI)
 			globe_tilt = clampf(globe_tilt - rel.y * g, -PI * 0.49, PI * 0.49)
 		return
@@ -693,6 +695,12 @@ func _process(d: float) -> void:
 	var me0: Node3D = _me()
 	if follow and me0 != null:
 		centre = Vector2(me0.global_position.x, me0.global_position.z)
+		# The planet the same: it faced the chart's origin, which is the home
+		# field, and the chart is only moved under you every hundred and fifty
+		# kilometres -- so starting a zombie survival in a car two towns over,
+		# the map opened on the airfield.
+		if globe and visible:
+			_aim_globe(centre)
 	# Twice a second is plenty for a picture, and working out who can see what
 	# is a line of sight march per pair.
 	_contact_t -= d

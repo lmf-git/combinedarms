@@ -1262,11 +1262,19 @@ func _start(id: String, mission: String) -> void:
 	if net != null and net.active and net.is_host:
 		net.announce_match(kept_mission)
 
-	_make_player(id)
+	# A mode with no aeroplane in it builds none. Zombie survival built the
+	# one picked in the hangar and hid it under the airfield, and everything
+	# that asks where the player is -- the map, the intro, the chart -- found
+	# it there.
+	if mission in JETLESS:
+		_no_player()
+	else:
+		_make_player(id)
 
 	var gear_h := 0.0
-	for g in player.spec["gear"]:
-		gear_h = maxf(gear_h, absf(g["pos"].y) + g["r"])
+	if is_instance_valid(player):
+		for g in player.spec["gear"]:
+			gear_h = maxf(gear_h, absf(g["pos"].y) + g["r"])
 
 	match mission:
 		"takeoff":
@@ -1436,6 +1444,33 @@ func _make_player(id: String) -> void:
 	player.debug_forces = _dump > 0
 	show_player()
 	_reset_interp.call_deferred(player)
+
+## The modes that are played without an aeroplane: no `player` is built for
+## them, and `player` stays null for the match (`controlled` says what you
+## are in instead).
+const JETLESS := ["zombies"]
+
+## A match with no aeroplane: the camera there for anything that wants one,
+## and nothing on any page pointing at an aircraft.
+func _no_player() -> void:
+	player = null
+	if cam == null:
+		cam = ChaseCamera.new()
+		add_child(cam)
+		Effects.round_watch = _offer_round
+	cam.subject = null
+	hud.aircraft = null
+	hud.cam = cam
+	veil.aircraft = null
+	pod.platform = null
+	map.aircraft = null
+	if is_instance_valid(audio):
+		audio.aircraft = null
+	for ab in bases:
+		if is_instance_valid(ab):
+			(ab as Airbase).watcher = null
+	if is_instance_valid(base):
+		base.watcher = null
 
 ## The sensor page shut, full screen off, and let go of whatever it was on.
 func stow_pod() -> void:

@@ -309,18 +309,10 @@ func _chart_subject() -> Node3D:
 	# kilometres away; the chart stayed under the aeroplane, so it was never
 	# moved under her and the ground and sea she was on were built for a
 	# point she was nowhere near. A man on foot or a tank went the same way.
-	if is_instance_valid(world.ship) and world.ship.is_inside_tree():
-		return world.ship
-	if is_instance_valid(world.conn) and world.conn.occupied:
-		return world.conn
-	if is_instance_valid(world.landing_craft) and world.landing_craft.occupied:
-		return world.landing_craft
-	if world.on_foot and is_instance_valid(world.walker) and world.walker.is_inside_tree():
-		return world.walker
-	if is_instance_valid(world.tank) and world.tank.is_inside_tree():
-		return world.tank
-	if is_instance_valid(world.player):
-		return world.player
+	# One answer for that, `World.controlled`, which everything else asks too.
+	var me: Node3D = world.controlled()
+	if me != null and me.is_inside_tree():
+		return me
 	return null
 
 

@@ -251,6 +251,9 @@ func _draw_all() -> void:
 		# outside the aeroplane: no glass in front of you, no symbology on it,
 		# but warnings and the event log still belong on screen
 		var vpo := get_viewport_rect().size
+		# the corner panels as well: the sensor, the scope and the map are
+		# the aircraft's, not the cockpit's, and are wanted from outside too
+		_draw_panels(vpo)
 		_draw_log(vpo)
 		if ("msg_t" in aircraft) and aircraft.msg_t > 0.0:
 			_txt(Vector2(0, vpo.y - 176.0), String(aircraft.msg).to_upper(), 19, WHITE,
@@ -750,6 +753,7 @@ func _draw_driver() -> void:
 	_txt(Vector2(26, vp.y - 48.0),
 		"W/S drive   A/D steer   X brake   SPACE fire   K coax   O sight   U out   F2 keys", 14,
 		Color(0.85, 0.92, 1.0))
+	_draw_ground_map(vp)
 	_draw_log(vp)
 
 ## The street map in the corner of a street fight.
@@ -1362,14 +1366,26 @@ func _draw_panels(vp: Vector2) -> void:
 				_draw_sensor_panel(slot[1], 82.0)
 
 ## Compass rose minimap: contacts and the runway, oriented to your nose.
-func _draw_minimap_at(c: Vector2, r: float) -> void:
-	var rng: float = Sim.radar_range() * 0.35
+##
+## Of the aeroplane, unless `who` says otherwise: a car, or a man on foot,
+## with `rng_in` metres to the edge, `fwd` the way that is up the panel, and
+## `contacts` off -- on the ground every target on the map is not something
+## you can see, and in a zombie survival it would be every one of the dead.
+func _draw_minimap_at(c: Vector2, r: float, who: Node3D = null, rng_in := -1.0,
+		fwd := Vector3.ZERO, contacts := true) -> void:
+	if who == null:
+		who = aircraft
+	if who == null or not is_instance_valid(who):
+		return
+	var rng: float = rng_in if rng_in > 0.0 else Sim.radar_range() * 0.35
 	var box := Rect2(c - Vector2(r, r), Vector2(r, r) * 2.0)
 	draw_rect(box, Color(0.02, 0.05, 0.04, 0.5), true)
 	_box(box, DIM, 1.2)
-	var b := aircraft.global_transform.basis
+	var b := who.global_transform.basis
 	var hdg := atan2(-b.z.x, b.z.z)
-	var here := Vector2(aircraft.global_position.x, aircraft.global_position.z)
+	if fwd != Vector3.ZERO:
+		hdg = atan2(fwd.x, -fwd.z)
+	var here := Vector2(who.global_position.x, who.global_position.z)
 	# Heading up: screen right is the starboard vector, screen up is ahead.
 	# With forward at (sin h, -cos h) and starboard at (cos h, sin h) that is a
 	# rotation by *minus* the heading. Both sine terms were the other way round,
@@ -1396,7 +1412,8 @@ func _draw_minimap_at(c: Vector2, r: float) -> void:
 			to_screen.call(at + along), box.grow(-1.5))
 		if seg.size() == 2:
 			draw_line(seg[0], seg[1], Color(0.85, 0.9, 0.95, 0.9), 2.4)
-	_minimap_autoland(box, to_screen)
+	if who == aircraft:
+		_minimap_autoland(box, to_screen)
 	for z in _seen_zones:
 		if not is_instance_valid(z):
 			continue
@@ -1408,25 +1425,25 @@ func _draw_minimap_at(c: Vector2, r: float) -> void:
 		if not box.grow(-3.0).has_point(zp):
 			continue
 		draw_circle(zp, 3.0, col)
-	for k in _seen.size():
+	for k in (_seen.size() if contacts else 0):
 		var seen_k: Variant = _seen[k]
 		if not is_instance_valid(seen_k):
 			continue
 		var n: Node3D = seen_k
-		if not is_instance_valid(n) or n == aircraft:
+		if not is_instance_valid(n) or n == who:
 			continue
 		if _seen_what[k] & SEEN_MORTAL != 0 and not n.is_alive():
 			continue
 		var p: Vector2 = to_screen.call(Vector2(n.global_position.x, n.global_position.z))
 		if not box.grow(-2.5).has_point(p):
 			continue
-		var hostile: bool = ("team" in n) and n.team != aircraft.team
+		var hostile: bool = ("team" in n) and ("team" in who) and n.team != who.team
 		draw_circle(p, 2.5, RED if hostile else Color(0.4, 0.85, 1.0))
 	# What has a radar on you: a yellow ring round it if it is on the map, and
 	# a lock cone in from its bearing either way, so a battery off the edge of
 	# the panel still says which way it is.
 	var lock_col := Color(1.0, 0.86, 0.15)
-	for sp in aircraft.spiking_nodes():
+	for sp in (who.spiking_nodes() if contacts and who.has_method("spiking_nodes") else []):
 		var sn: Node3D = sp
 		var spt: Vector2 = to_screen.call(Vector2(sn.global_position.x, sn.global_position.z))
 		if box.grow(-6.0).has_point(spt):
@@ -1444,7 +1461,30 @@ func _draw_minimap_at(c: Vector2, r: float) -> void:
 		draw_line(c + dirv * 9.0, outer, Color(lock_col.r, lock_col.g, lock_col.b, 0.8), 1.2)
 	draw_colored_polygon(PackedVector2Array([c + Vector2(0, -7), c + Vector2(-5, 5),
 		c + Vector2(5, 5)]), GREEN)
-	_txt(c + Vector2(-r + 4, r - 6), "MAP %d km" % int(rng * 0.001), 12, DIM)
+	_txt(c + Vector2(-r + 4, r - 6), ("MAP %d km" % int(rng * 0.001)) if rng >= 1000.0
+		else ("MAP %d m" % int(rng)), 12, DIM)
+
+## The map in the corner on the ground: in a driver's seat and on foot, in the
+## same place the street fight's own map goes. `[` or `]` turns it off and on.
+func _draw_ground_map(vp: Vector2) -> void:
+	if not Sim.ground_map:
+		return
+	var who: Node3D = null
+	var rng := 1500.0
+	var fwd := Vector3.ZERO
+	if tank != null and is_instance_valid(tank):
+		who = tank
+	elif walker != null and is_instance_valid(walker):
+		who = walker as Node3D
+		rng = 600.0
+		# heading up the way he is looking: his body turns with his feet
+		var eye: Camera3D = get_viewport().get_camera_3d()
+		if eye != null:
+			fwd = -eye.global_transform.basis.z
+			fwd.y = 0.0
+	if who == null:
+		return
+	_draw_minimap_at(Vector2(118.0, vp.y - 220.0), 92.0, who, rng, fwd, false)
 
 ## The autoland's approach on the minimap, the same as on the map: the runway,
 ## the centreline out to the fix, and the way there -- cut to the square, so a

@@ -698,6 +698,8 @@ const RADAR_RANGES := [10000.0, 20000.0, 40000.0, 80000.0]
 var radar_range_idx := 2
 var panel_left := 0               # 0 off, 1 sensor, 2 radar, 3 minimap
 var panel_right := 2
+## The map in the corner in a driver's seat and on foot (`HUD._draw_ground_map`).
+var ground_map := true
 
 func radar_range() -> float:
 	return RADAR_RANGES[clampi(radar_range_idx, 0, RADAR_RANGES.size() - 1)]

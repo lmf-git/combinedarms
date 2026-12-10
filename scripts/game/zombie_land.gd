@@ -70,13 +70,8 @@ func begin(w: World) -> void:
 	world = w
 	_rng.randomize()
 	seed_v = _rng.randi()
-	# the aeroplane picked in the hangar has no part in this
-	if is_instance_valid(world.player):
-		world.player.make_ghost()
-		world.player.visible = false
-		world.player.active = false
-		world.player.global_position = Vector3(0.0, -2000.0, 0.0)
-		world.parked = [world.player]
+	# no aeroplane: the mode is started without one (`World.JETLESS`)
+	world.parked = []
 	mode = GameMode.new()
 	mode.name = "GameMode"
 	world.add_child(mode)
@@ -138,10 +133,14 @@ func _start_spot() -> Array:
 	if start_at != Vector3.INF:
 		return [Vector3(start_at.x, Sim.height_at(start_at.x, start_at.z), start_at.z), 0.0]
 	var sites: Array = Scenery.current.sites if Scenery.current != null else []
-	var lines: Array = Sim.roads.road_lines() if Sim.roads != null else []
-	start_why = {"sites": sites.size(), "lines": lines.size()}
+	# The stretches on the ground. `road_lines` is every line whole, bridges and
+	# tunnels included, and a start picked on one of those put the car on the
+	# valley floor under the deck or on the hill over the bore -- ninety metres
+	# from any road it could drive on.
+	var legs: Array = Sim.roads.ROADS if Sim.roads != null else []
+	start_why = {"sites": sites.size(), "legs": legs.size()}
 	for k in 40:
-		if sites.is_empty() or lines.is_empty():
+		if sites.is_empty() or legs.is_empty():
 			break
 		var st: Dictionary = sites[_rng.randi() % sites.size()]
 		var c: Vector2 = st["c"]
@@ -151,21 +150,19 @@ func _start_spot() -> Array:
 		var best := Vector2.INF
 		var best_dir := Vector2.ZERO
 		var best_e := 40.0
-		for l in lines:
-			var pl: PackedVector2Array = l
-			for i in range(pl.size() - 1):
-				var a: Vector2 = pl[i]
-				var b: Vector2 = pl[i + 1]
-				if minf(a.distance_to(c), b.distance_to(c)) > want + a.distance_to(b) + 40.0:
-					continue
-				var n: int = maxi(int(a.distance_to(b) / 15.0), 1)
-				for j in n + 1:
-					var q: Vector2 = a.lerp(b, float(j) / float(n))
-					var e: float = absf(q.distance_to(c) - want)
-					if e < best_e:
-						best_e = e
-						best = q
-						best_dir = b - a
+		for leg in legs:
+			var a: Vector2 = leg[0]
+			var b: Vector2 = leg[1]
+			if minf(a.distance_to(c), b.distance_to(c)) > want + a.distance_to(b) + 40.0:
+				continue
+			var n: int = maxi(int(a.distance_to(b) / 15.0), 1)
+			for j in n + 1:
+				var q: Vector2 = a.lerp(b, float(j) / float(n))
+				var e: float = absf(q.distance_to(c) - want)
+				if e < best_e:
+					best_e = e
+					best = q
+					best_dir = b - a
 		if best == Vector2.INF:
 			start_why["far"] = int(start_why.get("far", 0)) + 1
 			continue
