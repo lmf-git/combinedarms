@@ -558,7 +558,7 @@ func _ground_patch(at: Vector3, under := INF) -> void:
 	# above the lowest part of him. A crouching man's knee is below where his
 	# feet were sampled on a slope, and a floor that started above it pushed
 	# him out of it upwards, off the ground.
-	var top: float = maxf(Sim.height_at(at.x, at.z), Sim.sea_at(at.x, at.z))
+	var top: float = maxf(Sim.height_under(at.x, at.y, at.z), Sim.sea_at(at.x, at.z))
 	if under < INF:
 		top = maxf(top, Obstacles.floor_under(at.x, at.z, at.y + 0.3))
 		top = minf(top, under)
@@ -723,7 +723,7 @@ func _physics_process(delta: float) -> void:
 ## What he would lie on at `x`, `z`: the ground, the sea, or the floor of a
 ## building under `y`.
 static func _under(x: float, z: float, y: float) -> float:
-	return maxf(maxf(Sim.height_at(x, z), Sim.sea_at(x, z)), Obstacles.floor_under(x, z, y))
+	return maxf(maxf(Sim.height_under(x, y, z), Sim.sea_at(x, z)), Obstacles.floor_under(x, z, y))
 
 ## His floor, kept under him as he goes. It was a slab put down where he
 ## fell and left there, flat: thrown up a slope he sank into the hillside,
@@ -744,7 +744,7 @@ func _refloor() -> void:
 			lowest = minf(lowest, o.global_position.y - 0.14)
 	var top: float = _under(p.x, p.z, p.y + 0.3)
 	var nrm := Vector3.UP
-	if top <= maxf(Sim.height_at(p.x, p.z), Sim.sea_at(p.x, p.z)) + 0.05:
+	if top <= maxf(Sim.height_under(p.x, p.y, p.z), Sim.sea_at(p.x, p.z)) + 0.05:
 		# on the ground: its slope, from either side of him
 		var e := 0.8
 		var hx: float = Sim.height_at(p.x + e, p.z) - Sim.height_at(p.x - e, p.z)

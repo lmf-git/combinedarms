@@ -108,6 +108,14 @@ var pod: SensorPod
 var actions: ActionMenu
 var map: MapView
 var carrier: Carrier
+## The amphibious ship (`AmphibShip`), when the fleet is at sea.
+var amphib: AmphibShip = null
+## Whichever walkable ship (`Vessel`) has the player at her conn: the carrier
+## or the amphibious ship.
+var conn: Vessel = null
+## The landing craft being driven (`LandingCraft`), out of the amphibious
+## ship's well.
+var landing_craft: LandingCraft = null
 var obstacles: Obstacles
 var weapon_cam_on := false
 var _cam_was_ship := false
@@ -118,6 +126,9 @@ var _cam_was_walker := false
 var chat: ChatBox = null
 var ship: Ship = null
 var _ship_kind := ""
+## The match was started from FREE FLIGHT, so what it starts in is put where
+## `StartSpot` says.
+var _free_start := false
 var admin: AdminMenu
 var mode: GameMode
 var veil: GVeil
@@ -146,7 +157,7 @@ func _ease_hull_zoom(delta: float) -> void:
 	if is_instance_valid(ship):
 		c = ship.cam
 	elif crew.at_conn():
-		c = carrier.cam
+		c = conn.cam
 	else:
 		_hull_zoom = false
 	if c == null or not is_instance_valid(c):
@@ -347,6 +358,7 @@ func _ready() -> void:
 	if _fleet_always:
 		# a harness may look at the sea before it has started anything
 		fleet_yard.build_carrier()
+		fleet_yard.build_amphib()
 		fleet_yard.build_fleet()
 
 	menu_cam = Camera3D.new()
@@ -471,6 +483,7 @@ func _ready() -> void:
 	menu.mission_changed.connect(func(_m: String) -> void: controls.menu_refocus())
 	menu.jet_changed.connect(func(_id: String) -> void: controls.menu_pick_moved())
 	menu.town_changed.connect(func(_i: int) -> void: controls.menu_refocus())
+	menu.start_changed.connect(func() -> void: controls.menu_refocus())
 	menu.join_requested.connect(session.join_game)
 	menu.side_changed.connect(func(sd: int) -> void:
 		if net != null:
@@ -768,6 +781,13 @@ func _set_preview(id: String) -> void:
 		preview.add_child(cv)
 		cv.position = Vector3(0.0, -Carrier.DECK_Y * 0.55, 0.0)
 		preview.scale = Vector3.ONE * (16.0 / Carrier.LEN)
+		return
+	if id == "sea:amphib":
+		var am := AmphibShip.new()
+		am.build_preview()
+		preview.add_child(am)
+		am.position = Vector3(0.0, -AmphibShip.DECK_Y * 0.55, 0.0)
+		preview.scale = Vector3.ONE * (16.0 / AmphibShip.LEN)
 		return
 	if id.begins_with("sea:"):
 		# a ship on the turntable, scaled right down: they are enormous
@@ -1155,6 +1175,9 @@ func _start(id: String, mission: String) -> void:
 	# Off the hangar's backdrop; the way down from it is `WorldControls.match_intro`.
 	if is_instance_valid(sat_view) and sat_view.in_menu():
 		sat_view.end_menu(true)
+	# a chart move the hangar's view made and left owing is paid before
+	# anything is put anywhere by the towns
+	chart_follow.settle_now()
 	# a "veh:" selection means the player starts in the driver's seat instead
 	var drive_kind := ""
 	var ship_kind := ""
@@ -1167,6 +1190,11 @@ func _start(id: String, mission: String) -> void:
 	# hangar has picked.
 	if mission == "campaign":
 		id = Campaign.vehicle_of(Campaign.pick)
+	# Something that drives, launched from FREE FLIGHT with a town or a runway
+	# picked for it: `MissionSetup.setup_ramp` puts it there. Only from the
+	# hangar (`Menu.launch_args`); a bare "free" is the vehicle park.
+	_free_start = mission == "free" and StartSpot.pending
+	StartSpot.pending = false
 	var keep := mission == "strike" or mission in ["ground", "arms", "campaign", "race", "police"]
 	# a race is run in something with wheels: a car, unless one was picked
 	if mission in ["race", "police"] and not id.begins_with("veh:"):
@@ -1175,7 +1203,7 @@ func _start(id: String, mission: String) -> void:
 	_cqb_on_foot = id == "foot" or mission in ["cqb", "range"]
 	# ON FOOT in a mode flown from the field: on the flight line beside the
 	# aeroplane, the way the ramp walk starts. It was not on offer at all.
-	var foot_at_field: bool = id == "foot" and mission not in ["cqb", "ground", "arms", "range", "ramp", "campaign"]
+	var foot_at_field: bool = id == "foot" and mission not in ["cqb", "ground", "arms", "range", "ramp", "campaign", "zombies"]
 	if id == "foot":
 		# whatever aeroplane was last looked at in the hangar says whose side
 		# this is, which is what the deploy screen offers vehicles from
@@ -1242,15 +1270,19 @@ func _start(id: String, mission: String) -> void:
 
 	match mission:
 		"takeoff":
-			player.global_transform = Transform3D(Basis(),
-				Vector3(0, _apron_y(0.0, 1380.0) + gear_h + 0.02, 1380.0))
+			# on the runway picked in the hangar, at the end it is rolled from
+			player.global_transform = StartSpot.runway_frame(self) \
+				* Transform3D(Basis(), Vector3(0.0, gear_h + 0.02, 0.0))
+			_reset_interp(player)
 			crew.begin_boarding()
 			player.gear_down = true
 			player.gear_anim = 1.0
 			player.throttle = 0.0
 			player.flaps = 1.0
 			player.flap_anim = 1.0
-			Sim.report("Cleared for takeoff, runway 36. Wheel brakes with X.", Sim.Ev.INFO)
+			Sim.report("Cleared for takeoff, runway %02d. Wheel brakes with X." % (
+				StartSpot.runway_number(Sim.fields[clampi(StartSpot.field, 0, Sim.fields.size() - 1)],
+					StartSpot.end) if not Sim.fields.is_empty() else 36), Sim.Ev.INFO)
 			Sim.report("Rotate around 150 kt, gear up with G.", Sim.Ev.INFO)
 		"landing":
 			var z := Airbase.AIM_Z + 12000.0
@@ -1299,6 +1331,12 @@ func _start(id: String, mission: String) -> void:
 			race = Race.new()
 			add_child(race)
 			race.begin(self, tank)
+		"zombies":
+			# the open country, a car and a pistol: see `ZombieLand`
+			zombie_land = ZombieLand.new()
+			zombie_land.name = "ZombieLand"
+			add_child(zombie_land)
+			zombie_land.begin(self)
 		"police":
 			# the race's road, with the police on it
 			missions.setup_ramp(true)
@@ -1451,6 +1489,8 @@ var cqb: CqbMatch = null
 var campaign: Campaign = null
 ## The race being run, in RACE.
 var race: Race = null
+## ZOMBIE SURVIVAL's country and the dead in it, while it is being played.
+var zombie_land: ZombieLand = null
 var called_gunship: Aircraft = null
 var cqb_gun_t := 0.0
 var cqb_parked: Aircraft = null
@@ -1491,8 +1531,10 @@ func _entry_speed(want: float) -> float:
 func controlled() -> Node3D:
 	if missions.in_rocket():
 		return rocket
-	if is_instance_valid(carrier) and carrier.occupied:
-		return carrier
+	if is_instance_valid(conn) and conn.occupied:
+		return conn
+	if is_instance_valid(landing_craft) and landing_craft.occupied:
+		return landing_craft
 	if is_instance_valid(ship) and ship.occupied:
 		return ship
 	if is_instance_valid(tank) and tank.occupied:
@@ -1582,8 +1624,8 @@ func _audit_spawns() -> void:
 		for n in get_tree().get_nodes_in_group(grp):
 			if not is_instance_valid(n) or not (n is Node3D):
 				continue
-			if n.is_in_group("ships") or n.is_in_group("carrier") \
-					or n.is_queued_for_deletion() or seen.has(n.get_instance_id()):
+			if n.is_in_group("ships") or n.is_in_group("carrier") or n.is_in_group("amphibs") \
+					or n.is_in_group("landing_craft") or n.is_queued_for_deletion() or seen.has(n.get_instance_id()):
 				continue
 			seen[n.get_instance_id()] = true
 			var box := _footprint(n as Node3D)

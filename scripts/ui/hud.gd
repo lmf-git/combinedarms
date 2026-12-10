@@ -24,7 +24,7 @@ var _ccip_p := Vector3.INF
 var _ccip_t := 0
 var flight_page := true          # false from an outside camera: see world.gd
 var walker: Node = null
-var carrier: Carrier = null
+var carrier: Vessel = null
 ## The launch vehicle, while it is crewed.
 var rocket: LaunchVehicle = null
 ## The targeting pod, for the mark on the main view where it is looking.
@@ -1731,14 +1731,17 @@ func _draw_landing(vp: Vector2) -> void:
 	# to lie north-south at the origin: at any other field -- and the home one
 	# is turned as well now -- the needles answered for somewhere else and sat
 	# pinned at the stops whatever you did.
-	var ap := Airbase.approach_for(get_tree(), aircraft.global_position)
+	var ap := Airbase.approach_for(get_tree(), aircraft.global_position, aircraft.carrier_ok())
 	if ap.is_empty():
 		return
-	var ab: Airbase = ap["base"]
+	var ab: Node3D = ap["base"]
 	var end: int = int(ap["end"])
-	var s := 1.0 if end == 36 else -1.0
-	var l: Vector3 = ab.to_local(aircraft.global_position)
-	var aim := Airbase.aim_for(end)
+	# in the approach's own frame (`Airbase.landing_frame`): landing toward
+	# -z, the aiming point at +AIM_Z -- a runway end's or a carrier's deck
+	var lf: Transform3D = Airbase.landing_frame(ab, end)
+	var s := 1.0
+	var l: Vector3 = lf.affine_inverse() * aircraft.global_position
+	var aim := Vector3(0.0, 0.0, Airbase.AIM_Z)
 	var d := Vector2(l.x - aim.x, l.z - aim.z).length()
 	if not (aircraft.gear_down and d < Airbase.AID_REACH and aircraft.agl < 3000.0):
 		return
@@ -1747,7 +1750,7 @@ func _draw_landing(vp: Vector2) -> void:
 	var gs_ang := rad_to_deg(atan2(maxf(l.y, 0.0), maxf(d, 1.0)))
 	# How far off you are: positive high, positive right of the centreline as
 	# seen flying the approach.
-	var dev_gs := clampf((gs_ang - Airbase.GLIDE) / 1.6, -1.0, 1.0)
+	var dev_gs := clampf((gs_ang - Airbase.glide_of(ab)) / 1.6, -1.0, 1.0)
 	var dev_loc := clampf(l.x * s / maxf(d * 0.06, 40.0), -1.0, 1.0)
 	# Fly-to, as a real ILS is: each needle shows where the beam is, so you
 	# steer toward it. They were drawn fly-from -- high put the bar above the
@@ -1781,12 +1784,15 @@ func _draw_landing(vp: Vector2) -> void:
 	if absf(dev_loc) >= 0.15:
 		cue.append("FLY LEFT" if loc_bar < 0.0 else "FLY RIGHT")
 	var picked := "" if Airbase.pick.is_empty() else "  [SET]"
-	var txt := "RWY %s%s   %.1f km   GS %.1f deg" % [Airbase.end_label(ab, end), picked,
+	var txt := "%s %s%s   %.1f km   GS %.1f deg" % ["CV" if ab is Carrier else "RWY",
+		Airbase.end_label(ab, end), picked,
 		d * 0.001, gs_ang]
 	_txt(Vector2(cx - 170, cy + half + 26), txt, 14, Color(0.5, 0.9, 1.0))
 	if not cue.is_empty() and not aircraft.on_ground:
 		_txt(Vector2(cx - 170, cy + half + 46), "   ".join(cue), 14, Color(0.5, 0.9, 1.0))
-	if aircraft.on_ground and Sim.on_runway(aircraft.global_position.x, aircraft.global_position.z):
+	if ab is Airbase and aircraft.on_ground and Sim.on_runway(aircraft.global_position.x, aircraft.global_position.z):
+		l = ab.to_local(aircraft.global_position)
+		s = 1.0 if end == 36 else -1.0
 		var fwd_l: Vector3 = ab.global_transform.basis.inverse() * (-aircraft.global_transform.basis.z)
 		var rem: float = (l.z + Airbase.HALF) if fwd_l.z < 0.0 else (Airbase.HALF - l.z)
 		_txt(Vector2(cx - 60, cy + half + 46), "REMAINING %d m" % int(rem), 15,
@@ -2006,13 +2012,26 @@ func _draw_mode(vp: Vector2) -> void:
 	var name_map := {"conquest": "CONQUEST", "rush": "RUSH", "warlords": "WARLORDS",
 		"tdm": "TEAM DEATHMATCH", "ffa": "FREE FOR ALL", "strike": "STRIKE",
 		"cqb": "CLOSE QUARTERS", "ground": "GROUND COMBAT", "arms": "COMBAT",
-		"range": "FIRING RANGE"}
+		"range": "FIRING RANGE", "zombies": "ZOMBIE SURVIVAL"}
 	_txt(Vector2(0, y), str(name_map.get(st["mode"], st["mode"])).to_upper(), 15,
 		Color(0.7, 0.85, 1.0), HORIZONTAL_ALIGNMENT_CENTER, vp.x)
 	y += 22.0
 	if st["mode"] == "range":
 		# no score to keep: the boards keep their own
 		pass
+	elif st["mode"] == "zombies":
+		if st.has("alive_t") and not bool(st.get("dead", false)):
+			_txt(Vector2(0, y), "ALIVE %s    %d PUT DOWN    %d CLOSE" % [
+				ZombieLand.clock(float(st["alive_t"])), int(st["killed"]), int(st["near"])],
+				18, WHITE, HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+			y += 24.0
+			if int(st["chasing"]) > 0:
+				_txt(Vector2(0, y), "%d AFTER YOU" % int(st["chasing"]), 15, RED,
+					HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+				y += 20.0
+			elif bool(st.get("horde", false)):
+				_txt(Vector2(0, y), "A HORDE NEARBY", 15, AMBER, HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+				y += 20.0
 	elif st["mode"] == "strike":
 		_txt(Vector2(0, y), "WAVE %d    %d LEFT    %d DESTROYED" % [int(st["wave"]),
 			int(st["left"]), int(st["destroyed"])], 18, WHITE, HORIZONTAL_ALIGNMENT_CENTER, vp.x)

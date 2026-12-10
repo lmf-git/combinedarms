@@ -165,7 +165,72 @@ const KIT := [
 		"len": 0.78, "stock": 0.20, "mag_len": 0.0, "sight": 0.07, "dot": false,
 		"flame": true, "foregrip": Vector3(0.0, -0.016, -0.34),
 		"grip_l": Vector3(0.0, -0.063, -0.34), "move": 0.86, "reach": 15.0},
+	# The sidearms. Every class carries one in the third slot and picks which
+	# on the deploy screen (`DeployMenu`); each can be given a red dot on the
+	# slide, a suppressor and a longer magazine on the gunsmith.
+	# Seven rounds of .45: slow, heavy, and it puts a man down.
+	{"id": "m1911", "name": "M1911A1 .45", "mag": 7, "spare": 4, "cd": 0.16,
+		"auto": false, "dmg": 30.0, "muzzle": 253.0, "pellets": 1,
+		"hip": 0.020, "ads": 0.0055, "fov": 60.0, "reload": 1.5, "kick": 0.026,
+		"side": 0.010, "sound": "pistol", "db": -4.0, "work": "bolt",
+		"len": 0.15, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"hand": true,
+		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
+	# Half an inch of magnum out of a hand gun: two hands, a long pause between
+	# shots, and it goes through a door and the man behind it.
+	{"id": "deagle", "name": "DESERT EAGLE .50", "mag": 7, "spare": 3, "cd": 0.30,
+		"auto": false, "dmg": 52.0, "muzzle": 470.0, "pellets": 1,
+		"hip": 0.026, "ads": 0.0050, "fov": 58.0, "reload": 1.8, "kick": 0.052,
+		"side": 0.018, "sound": "pistol", "db": -1.0, "work": "bolt",
+		"len": 0.20, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"hand": true,
+		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.06, "reach": 20.0},
+	# Six in the cylinder, loaded six at a time from a speed loader. No can
+	# goes on a revolver: the gap at the cylinder lets the noise out anyway.
+	{"id": "revolver", "name": ".357 REVOLVER", "mag": 6, "spare": 4, "cd": 0.26,
+		"auto": false, "dmg": 40.0, "muzzle": 440.0, "pellets": 1,
+		"hip": 0.022, "ads": 0.0045, "fov": 60.0, "reload": 2.4, "kick": 0.036,
+		"side": 0.012, "sound": "pistol", "db": -2.0, "work": "bolt",
+		"revolver": true,
+		"len": 0.17, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"hand": true,
+		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 18.0},
+	# Small, light, eight rounds of 9x18: what an officer on the other side
+	# carries.
+	{"id": "makarov", "name": "PM MAKAROV", "mag": 8, "spare": 4, "cd": 0.13,
+		"auto": false, "dmg": 18.0, "muzzle": 315.0, "pellets": 1,
+		"hip": 0.017, "ads": 0.0055, "fov": 60.0, "reload": 1.3, "kick": 0.015,
+		"side": 0.008, "sound": "pistol", "db": -6.0, "work": "bolt",
+		"len": 0.12, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"hand": true,
+		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.12, "reach": 12.0},
+	# Twenty small fast rounds that go through soft armour and a car door.
+	{"id": "fiveseven", "name": "FIVE-SEVEN", "mag": 20, "spare": 3, "cd": 0.11,
+		"auto": false, "dmg": 19.0, "muzzle": 650.0, "pellets": 1,
+		"hip": 0.017, "ads": 0.0045, "fov": 60.0, "reload": 1.5, "kick": 0.012,
+		"side": 0.007, "sound": "pistol", "db": -5.0, "work": "bolt",
+		"len": 0.15, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"hand": true,
+		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 18.0},
+	{"id": "qsz92", "name": "QSZ-92", "mag": 15, "spare": 3, "cd": 0.13,
+		"auto": false, "dmg": 20.0, "muzzle": 350.0, "pellets": 1,
+		"hip": 0.018, "ads": 0.0050, "fov": 60.0, "reload": 1.4, "kick": 0.017,
+		"side": 0.008, "sound": "pistol", "db": -5.0, "work": "bolt",
+		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"hand": true,
+		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
 ]
+
+## Every hand gun on the table, for the sidearm slot.
+const SIDEARMS := ["pistol", "glock", "m1911", "deagle", "revolver", "makarov", "fiveseven", "qsz92"]
+
+## A hand gun's sights: the slide's own, or a red dot sat on it.
+const HAND_SIGHTS := ["irons", "dot"]
+
+## The sidearm a class carries: the M17 unless it has been changed.
+static func sidearm_of(c: Dictionary) -> String:
+	var id := String(c.get("side", "pistol"))
+	return id if SIDEARMS.has(id) else "pistol"
 
 ## The loadouts a man can deploy with. Each is a starting point: the gunsmith
 ## on the deploy screen changes any of it, and what it is changed to is what
@@ -224,8 +289,11 @@ static func setup_for(c: Dictionary, id: String, make := false) -> Dictionary:
 	var fit: Dictionary = c.get("fit", {})
 	if fit.has(id):
 		return fit[id]
-	var s := {"sight": String(c.get("sight", "dot")), "quiet": bool(c.get("quiet", false)),
-		"grip": bool(c.get("grip", false)), "mag": bool(c.get("mag", false)),
+	var hand: bool = bool(spec(id).get("hand", false))
+	var s := {"sight": "irons" if hand else String(c.get("sight", "dot")),
+		"quiet": false if hand else bool(c.get("quiet", false)),
+		"grip": false if hand else bool(c.get("grip", false)),
+		"mag": false if hand else bool(c.get("mag", false)),
 		"choke": "none", "slug": false}
 	if make:
 		fit[id] = s
@@ -236,7 +304,8 @@ static func setup_for(c: Dictionary, id: String, make := false) -> Dictionary:
 ## `Tracer.pen`. A pistol round stops in a plank; a rifle round goes
 ## through a partition or one man; the long rifles through a house wall; and
 ## the .50 through most of what a street is made of.
-const PEN := {"pistol": 0.10, "glock": 0.10, "smg": 0.14, "vector": 0.12, "shotgun": 0.05,
+const PEN := {"pistol": 0.10, "glock": 0.10, "m1911": 0.12, "deagle": 0.30, "revolver": 0.20,
+	"makarov": 0.08, "fiveseven": 0.24, "qsz92": 0.10, "smg": 0.14, "vector": 0.12, "shotgun": 0.05,
 	"carbine": 0.34, "ak": 0.36, "lmg": 0.34, "scar": 0.50, "dmr": 0.55, "sniper": 0.85,
 	"fifty": 1.7, "aa20": 0.05}
 
@@ -292,7 +361,10 @@ const PALM_UNDER := 0.012
 static func fitted(id: String, c: Dictionary) -> Dictionary:
 	var g: Dictionary = spec(id).duplicate()
 	g["quiet"] = bool(c.get("quiet", false)) and can_suppress(g)
-	if g.has("launcher") or g.get("hand", false):
+	if g.has("launcher"):
+		return g
+	if g.get("hand", false):
+		_fit_hand(g, c)
 		return g
 	# only the long scope is variable; the table's is for the rifle as issued
 	g.erase("zoom_max")
@@ -354,6 +426,21 @@ static func fitted(id: String, c: Dictionary) -> Dictionary:
 		_fit_shotgun(g, String(c.get("choke", "none")), bool(c.get("slug", false)))
 	return g
 
+## A hand gun on the bench: a red dot on the slide, a longer magazine
+## standing out of the grip. A grip and a magnified glass are not for it.
+static func _fit_hand(g: Dictionary, c: Dictionary) -> void:
+	if String(c.get("sight", "irons")) == "dot":
+		g["dot"] = true
+		# over the slide on its plate, and a little closer to the eye
+		g["sight"] = 0.066
+		g["fov"] = minf(float(g["fov"]), 56.0)
+		g["ads"] = float(g["ads"]) * 0.8
+	if c.get("mag", false) and not g.get("revolver", false):
+		g["mag"] = int(ceil(float(g["mag"]) * 1.5))
+		g["reload"] = float(g["reload"]) * 1.1
+		g["move"] = float(g["move"]) * 0.99
+		g["ext_mag"] = true
+
 ## The muzzle device and the load. A choke squeezes the cone; a duckbill
 ## flattens it into a fan, wide across and thin up and down, so one shot
 ## sweeps a doorway or a corridor; a slug is one heavy lead round instead of
@@ -389,7 +476,8 @@ static func _fit_shotgun(g: Dictionary, choke: String, slug: bool) -> void:
 ## shotgun pellet is a ball and stops in a couple of hundred metres.
 const DRAG := {"carbine": 0.0011, "ak": 0.0012, "scar": 0.0008, "smg": 0.0018,
 	"vector": 0.0022, "shotgun": 0.006, "dmr": 0.0008, "sniper": 0.0005,
-	"pistol": 0.0022, "glock": 0.0022, "lmg": 0.0011, "gl": 0.0006, "fifty": 0.0004,
+	"pistol": 0.0022, "glock": 0.0022, "m1911": 0.0026, "deagle": 0.0016, "revolver": 0.0018,
+	"makarov": 0.0026, "fiveseven": 0.0014, "qsz92": 0.0022, "lmg": 0.0011, "gl": 0.0006, "fifty": 0.0004,
 	"aa20": 0.006}
 
 ## What each weapon fires, for the range's ballistics page and the round the
@@ -406,6 +494,12 @@ const CAL := {
 	"fifty": {"name": ".50 BMG M33", "d": 0.0130, "len": 0.058, "gr": 661.0, "col": Color(0.78, 0.52, 0.28)},
 	"pistol": {"name": "9x19 mm", "d": 0.0090, "len": 0.016, "gr": 124.0, "col": Color(0.78, 0.52, 0.28)},
 	"glock": {"name": "9x19 mm", "d": 0.0090, "len": 0.016, "gr": 124.0, "col": Color(0.78, 0.52, 0.28)},
+	"m1911": {"name": ".45 ACP", "d": 0.0115, "len": 0.017, "gr": 230.0, "col": Color(0.78, 0.52, 0.28)},
+	"deagle": {"name": ".50 Action Express", "d": 0.0127, "len": 0.020, "gr": 300.0, "col": Color(0.80, 0.55, 0.30)},
+	"revolver": {"name": ".357 Magnum", "d": 0.0091, "len": 0.018, "gr": 158.0, "col": Color(0.72, 0.62, 0.40)},
+	"makarov": {"name": "9x18 mm Makarov", "d": 0.0092, "len": 0.014, "gr": 95.0, "col": Color(0.55, 0.62, 0.40)},
+	"fiveseven": {"name": "5.7x28 mm", "d": 0.0057, "len": 0.021, "gr": 31.0, "col": Color(0.70, 0.70, 0.66)},
+	"qsz92": {"name": "9x19 mm DAP92", "d": 0.0090, "len": 0.016, "gr": 124.0, "col": Color(0.55, 0.62, 0.40)},
 	"vector": {"name": ".45 ACP", "d": 0.0115, "len": 0.017, "gr": 230.0, "col": Color(0.78, 0.52, 0.28)},
 	"shotgun": {"name": "12 ga 00 buck pellet", "d": 0.0084, "len": 0.0084, "gr": 53.8, "col": Color(0.42, 0.42, 0.44), "ball": true},
 	"aa20": {"name": "12 ga 00 buck pellet", "d": 0.0084, "len": 0.0084, "gr": 53.8, "col": Color(0.42, 0.42, 0.44), "ball": true},
@@ -442,7 +536,8 @@ static func index_of(id: String) -> int:
 const CAN_LEN := 0.16
 ## Everything but the shotguns takes a suppressor.
 static func can_suppress(g: Dictionary) -> bool:
-	return not g.get("shells", false) and not g.has("launcher") and int(g["pellets"]) == 1
+	return not g.get("shells", false) and not g.has("launcher") and int(g["pellets"]) == 1 \
+		and not g.get("revolver", false)
 
 ## How far forward of the origin the muzzle is.
 static func muzzle_z(g: Dictionary) -> float:
@@ -727,7 +822,7 @@ class Frag extends Node3D:
 					vel.z *= 0.7
 				to = was.lerp(to, maxf(t_wall - 0.05, 0.0)) + n * 0.02
 				_clink()
-		var floor_y: float = maxf(Sim.height_at(to.x, to.z), Obstacles.floor_under(to.x, to.z, to.y + 0.3)) + 0.05
+		var floor_y: float = maxf(Sim.height_under(to.x, to.y, to.z), Obstacles.floor_under(to.x, to.z, to.y + 0.3)) + 0.05
 		if to.y <= floor_y:
 			to.y = floor_y
 			if vel.y < -1.5:
@@ -901,12 +996,12 @@ static func sight_range(from: Vector3, dir: Vector3, limit: float) -> float:
 	var s := step
 	while s < d:
 		var p: Vector3 = from + dir * s
-		if p.y < Sim.height_at(p.x, p.z):
+		if p.y < Sim.height_under(p.x, p.y, p.z):
 			var hi: float = s
 			for k in 8:
 				var m: float = (lo + hi) * 0.5
 				var q: Vector3 = from + dir * m
-				if q.y < Sim.height_at(q.x, q.z):
+				if q.y < Sim.height_under(q.x, q.y, q.z):
 					hi = m
 				else:
 					lo = m
@@ -984,7 +1079,7 @@ class Drop extends Node3D:
 ## What something lying at `p` comes to rest on: the ground, as dug, or a
 ## floor, a heap or a deck under it -- never the height it was let go at.
 static func floor_for(p: Vector3) -> float:
-	return maxf(Sim.height_at(p.x, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
+	return maxf(Sim.height_under(p.x, p.y, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
 
 static func drop(world: Node, kit_id: String, rounds: int, at: Vector3) -> void:
 	if world == null or not world.is_inside_tree():
@@ -1106,7 +1201,7 @@ class Rocket extends Node3D:
 		if struck != null:
 			_burst(from.lerp(to, clampf(best, 0.0, 1.0)), struck)
 			return
-		if wall < 1.0 or to.y < Sim.height_at(to.x, to.z) or life <= 0.0:
+		if wall < 1.0 or to.y < Sim.height_under(to.x, to.y, to.z) or life <= 0.0:
 			_burst(to, null)
 			return
 		global_position = to

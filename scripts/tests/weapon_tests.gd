@@ -333,13 +333,17 @@ func _run_weapon_test(delta: float) -> void:
 					_wtest = ""
 		"trap":
 			if _wt_stage == 0 and _wt_t > 1.0:
-				var deck: Vector3 = world.carrier.global_position
-				var hdg: float = world.carrier.rotation.y + Carrier.ANGLE
-				var back := Vector3(sin(hdg), 0, cos(hdg))
-				world.player.global_transform = Transform3D(Basis(Vector3.UP, hdg),
-					deck + back * 260.0 + Vector3(0, Carrier.DECK_Y + 16.0, 0))
-				world.player.linear_velocity = (-world.player.global_transform.basis.z * 66.0
-					+ Vector3(0, -3.4, 0))
+				# on her landing area's line, 260 m short of the aim, on the slope
+				var lf: Transform3D = world.carrier.landing_frame()
+				var aim: Vector3 = world.carrier.aim_point()
+				var out := 260.0
+				# in the attitude it would be in coming down the slope, nose up:
+				# put there level it had no lift and fell out from under it
+				world.player.global_transform = Transform3D(lf.basis * Basis(Vector3.RIGHT,
+					deg_to_rad(PlayerJet.APPROACH_PITCH)), aim + lf.basis.z * out
+					+ lf.basis.y * (out * tan(deg_to_rad(Carrier.GLIDE)) + 2.0))
+				world.player.linear_velocity = (-lf.basis.z * 66.0 + Vector3(0, -4.0, 0)
+					+ world.carrier.velocity())
 				world.player.gear_down = true
 				world.player.gear_anim = 1.0
 				world.player.hook_down = true
@@ -348,21 +352,32 @@ func _run_weapon_test(delta: float) -> void:
 				world.player.throttle = 0.45
 				world.player.power = 0.45
 				world._reset_interp.call_deferred(world.player)
-				print("[wt] carrier approach: 260 m out, 16 m above the deck, hook down")
+				# flown down the last of it, as a pilot would: left to itself on a
+				# part throttle it sank under the slope into her round-down
+				Airbase.pick = {}
+				world.player.set_autopilot("land")
+				print("[wt] carrier approach: 260 m out on the slope, hook down, flown on the ball")
 				_wt_stage = 1
 			elif _wt_stage == 1:
 				if world.player.trapped:
-					print("[wt] RESULT: TRAPPED at t=%.1f, speed %.1f m/s" % [
-						_wt_t, world.player.linear_velocity.length()])
+					print("[wt] TRAPPED, %d wire, at t=%.1f, speed %.1f m/s" % [
+						world.player.last_trap_wire, _wt_t, world.player.linear_velocity.length()])
 					_wt_stage = 2
 				elif _wt_t > 25.0:
 					print("[wt] RESULT: no trap. on ground=%s alt=%.1f speed=%.1f" % [
 						str(world.player.on_ground), world.player.global_position.y,
 						world.player.linear_velocity.length()])
 					_wtest = ""
-			elif _wt_stage == 2 and world.player.linear_velocity.length() < 2.0:
-				print("[wt] stopped on deck at %.1f m, %.1f s after touchdown" % [
-					world.player.global_position.y, _wt_t])
+			elif _wt_stage == 2 and (world.player.linear_velocity - world.carrier.velocity()).length() < 2.0:
+				var q: Vector3 = world.carrier.on_strip(world.player.global_position)
+				var ok: bool = world.player.alive and absf(q.x) < Carrier.STRIP_HALF + 4.0 \
+					and q.y > -0.5 and q.y < 4.0 and q.z < Carrier.STRIP_LEN
+				print("[wt] stopped on deck %.0f m up the landing area, %.1f m off its line, %.1f m over the deck, health %.0f" % [
+					q.z, q.x, q.y, world.player.health])
+				print("[wt] RESULT: %s" % ("ok" if ok else "FAILED"))
+				_wtest = ""
+			elif _wt_stage == 2 and _wt_t > 40.0:
+				print("[wt] RESULT: FAILED -- on the wire but never stopped")
 				_wtest = ""
 #endregion
 

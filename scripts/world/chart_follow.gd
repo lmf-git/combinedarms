@@ -45,6 +45,14 @@ func rechart(dir: Vector3) -> void:
 	if not Sim.globe:
 		return
 	_rechart_n += 1
+	# The towns' sets are laid in the chart they were built in and nothing
+	# carries them: a car, a crane and the opened-up buildings left at the old
+	# numbers while the blocks they stand among went to the new ones. Taken
+	# down now, while the chart is still the one they were built in (they put
+	# the blocks they hollowed back by position), and stood up again where the
+	# town now is on the next look round (`StreetFight.tick_town_sets`).
+	if world.get("street_fight") != null:
+		world.street_fight.drop_town_sets()
 	# Timed, because it all happens in one frame and it is the largest single
 	# thing the game ever does while you are flying: every position in the world
 	# renumbered, every terrain chunk rebuilt, and two sheets rasterised.
@@ -67,10 +75,18 @@ func rechart(dir: Vector3) -> void:
 				_bases_laid.append([ab, (ab as Node3D).transform])
 		_mask_laid = world._mask_spots.duplicate()
 	# Read everything in the old chart before the chart moves.
+	# Each with the way its own axes lie there: the chart's east and south at
+	# a point a hundred and fifty kilometres out are not the new chart's
+	# there, and carried by position alone everything came out turned a
+	# degree or two against where it now stood -- a carrier's deck and the
+	# aeroplane lined up on it three kilometres astern a hundred metres apart
+	# across the line.
 	var was: Array = []
 	for m in movers:
 		var p: Vector3 = (m as Node3D).global_position
-		was.append([Sim.chart_to_dir(p.x, p.z), p.y - Sim.sea_shell(p.x, p.z)])
+		was.append([Sim.chart_to_dir(p.x, p.z), p.y - Sim.sea_shell(p.x, p.z),
+			Sim.chart_to_dir(p.x + AXIS_STEP, p.z), Sim.chart_to_dir(p.x, p.z + AXIS_STEP),
+			_axes_at(p.x, p.z)])
 	# and the fleet's berth, which the next muster builds the carrier on
 	var fy: Variant = world.get("fleet_yard")
 	var berth_dir := Vector3.ZERO
@@ -99,9 +115,15 @@ func rechart(dir: Vector3) -> void:
 		var m2: Node3D = movers[i]
 		var rec: Array = was[i]
 		var q: Vector2 = Sim.dir_to_chart(rec[0])
-		m2.global_position = Vector3(q.x,
-			Sim.sea_shell(q.x, q.y) + float(rec[1]), q.y)
+		var qx: Vector2 = Sim.dir_to_chart(rec[2])
+		var qz: Vector2 = Sim.dir_to_chart(rec[3])
+		var turn: Basis = _axes_from(q, qx, qz) * (rec[4] as Basis).inverse()
+		m2.global_transform = Transform3D(turn * m2.global_transform.basis, Vector3(q.x,
+			Sim.sea_shell(q.x, q.y) + float(rec[1]), q.y))
 		if m2 is RigidBody3D:
+			var rb := m2 as RigidBody3D
+			rb.linear_velocity = turn * rb.linear_velocity
+			rb.angular_velocity = turn * rb.angular_velocity
 			world._reset_interp.call_deferred(m2)
 	# From above the air there is no ground to rebuild and no chart sheet
 	# anybody can be looking at the country on: the planet is one sphere with a
@@ -153,6 +175,32 @@ func rechart(dir: Vector3) -> void:
 	print("[rechart] %d ms: renumbering and the ground %d (the built works %d), the map sheet %d, the climate %d — the last two are asked for, not waited on" % [
 		Time.get_ticks_msec() - _rc, _rc_ground - _rc, _rc_fixed, _rc_sheet, _rc_clim])
 
+
+## How far along each axis the way they lie is read: far enough that the
+## chart's rounding does not show, near enough to be the axes at the point.
+const AXIS_STEP := 50.0
+
+## The chart's own axes at (x, z), as they lie on the sea there: east, up and
+## south, each a unit vector in the chart's coordinates.
+static func _axes_at(x: float, z: float) -> Basis:
+	var o := Vector3(x, Sim.sea_shell(x, z), z)
+	var ex := Vector3(x + AXIS_STEP, Sim.sea_shell(x + AXIS_STEP, z), z) - o
+	var ez := Vector3(x, Sim.sea_shell(x, z + AXIS_STEP), z + AXIS_STEP) - o
+	return _frame_of(ex, ez)
+
+## The same axes in the new chart, from where the point and its two
+## neighbours along the old axes have come out.
+static func _axes_from(q: Vector2, qx: Vector2, qz: Vector2) -> Basis:
+	var o := Vector3(q.x, Sim.sea_shell(q.x, q.y), q.y)
+	var ex := Vector3(qx.x, Sim.sea_shell(qx.x, qx.y), qx.y) - o
+	var ez := Vector3(qz.x, Sim.sea_shell(qz.x, qz.y), qz.y) - o
+	return _frame_of(ex, ez)
+
+static func _frame_of(ex: Vector3, ez: Vector3) -> Basis:
+	var x: Vector3 = ex.normalized()
+	var y: Vector3 = ez.cross(ex).normalized()
+	var z: Vector3 = x.cross(y)
+	return Basis(x, y, z)
 
 ## Carry everything built once into the chart there is now.
 ##
@@ -216,7 +264,20 @@ func follow_chart() -> void:
 func _settle_chart() -> void:
 	if not _chart_owed or (is_instance_valid(world.planet) and world.planet.dormant):
 		return
+	settle_now()
+
+## Pay it now, whatever the eye is doing. A match starting is placing things
+## by the towns, and while the hangar's satellite view has moved the chart and
+## not yet paid for it, the roads are at the new numbers and the towns at the
+## old: zombie survival put its car and the town's props where the town had
+## been, and the buildings were carried away from them once the view came down.
+func settle_now() -> void:
+	if not _chart_owed:
+		return
 	_chart_owed = false
+	# any set stood up meanwhile was put at a town's old numbers
+	if world.get("street_fight") != null:
+		world.street_fight.drop_town_sets()
 	_carry_fixed()
 	if is_instance_valid(world.terrain):
 		world.terrain.forget()
@@ -250,8 +311,10 @@ func _chart_subject() -> Node3D:
 	# point she was nowhere near. A man on foot or a tank went the same way.
 	if is_instance_valid(world.ship) and world.ship.is_inside_tree():
 		return world.ship
-	if is_instance_valid(world.carrier) and world.carrier.occupied:
-		return world.carrier
+	if is_instance_valid(world.conn) and world.conn.occupied:
+		return world.conn
+	if is_instance_valid(world.landing_craft) and world.landing_craft.occupied:
+		return world.landing_craft
 	if world.on_foot and is_instance_valid(world.walker) and world.walker.is_inside_tree():
 		return world.walker
 	if is_instance_valid(world.tank) and world.tank.is_inside_tree():

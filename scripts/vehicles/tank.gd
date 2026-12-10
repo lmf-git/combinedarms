@@ -1739,9 +1739,12 @@ func _bump_man(state: PhysicsDirectBodyState3D, m: Node3D, r_hull: float) -> voi
 				m.set("vel", (m.get("vel") as Vector3) + Vector3(out.x, 0.3, out.y) * hit * 0.6)
 		if hit > 4.0 and m.has_method("take_hit") and not m.has_meta("bumped"):
 			m.set_meta("bumped", true)
+			# held weakly: whoever was hit may be gone before the timer is
+			var who: WeakRef = weakref(m)
 			get_tree().create_timer(0.6).timeout.connect(func() -> void:
-				if is_instance_valid(m):
-					m.remove_meta("bumped"))
+				var still: Object = who.get_ref()
+				if still != null:
+					still.remove_meta("bumped"))
 			KillFeed.cause = "roadkill"
 			m.take_hit((hit - 3.0) * 14.0, self)
 			KillFeed.cause = ""

@@ -41,6 +41,15 @@ var gun: Dictionary = {}
 ## A can on whatever he carries that takes one: his shots are heard in the
 ## same yard and no further, as the player's are.
 var quiet := false
+## Teeth and hands, no rifle (`Zombie`): he closes on his man at `pace` and
+## never stands off to shoot, drops nothing when he falls, and reaches out
+## with both arms rather than carrying a weapon.
+var melee_only := false
+var pace := JOG
+
+## His colours: the side's uniform, as `UNIFORM`.
+func _uniform() -> Array:
+	return UNIFORM.get(team, UNIFORM[1])
 
 func _quiet_shot() -> bool:
 	return quiet and Firearm.can_suppress(gun)
@@ -171,13 +180,19 @@ var shots := 0
 
 var laser: IrLaser = null
 
-func _ready() -> void:
-	var u: Array = UNIFORM.get(team, UNIFORM[1])
-	body = Pilot.new()
+## His body, as he is drawn: the side's uniform and kit.
+func _dress() -> void:
+	var u: Array = _uniform()
 	body.build(u[0], u[1], u[2])
+
+func _ready() -> void:
+	body = Pilot.new()
+	_dress()
 	add_child(body)
 	gun = Firearm.spec(kit)
-	body.equip(gun)
+	# nothing in the hands of a man who has no weapon: no rifle to hold
+	if not melee_only:
+		body.equip(gun)
 	_rounds = int(gun["mag"])
 	add_to_group("infantry")
 	# Ours carry an IR laser, seen through night vision; theirs do not, which
@@ -319,10 +334,11 @@ func take_hit(amount: float, from: Node = null) -> void:
 func _die(killer: Node) -> void:
 	alive = false
 	remove_from_group("infantry")
-	var u: Array = UNIFORM.get(team, UNIFORM[1])
+	var u: Array = _uniform()
 	var world := get_parent()
-	Firearm.drop(world, kit, maxi(_rounds, int(float(gun["mag"]) * 0.5)),
-		global_position + Vector3(randf_range(-0.5, 0.5), 0.0, randf_range(-0.5, 0.5)))
+	if not melee_only:
+		Firearm.drop(world, kit, maxi(_rounds, int(float(gun["mag"]) * 0.5)),
+			global_position + Vector3(randf_range(-0.5, 0.5), 0.0, randf_range(-0.5, 0.5)))
 	var from_dir := Vector3.ZERO
 	if is_instance_valid(killer) and killer is Node3D:
 		from_dir = (global_position - (killer as Node3D).global_position).normalized()
@@ -355,7 +371,7 @@ func _process(delta: float) -> void:
 		if laser != null:
 			laser.visible = false
 		return
-	if laser != null:
+	if laser != null and body.has_gun():
 		# down the barrel, wherever the barrel is pointing: a man running with
 		# his rifle across his chest does not have his laser on his target
 		var ldir: Vector3 = Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Vector3.FORWARD
@@ -886,7 +902,22 @@ func _move(delta: float) -> void:
 		var reach: float = float(gun["reach"])
 		speed = WALK
 		_close_block = maxf(_close_block - delta, 0.0)
-		if d > reach * 1.15 and _close_block <= 0.0:
+		if melee_only:
+			# Straight at him when there is nothing in the way, along the
+			# streets when there is; and on him, not standing off.
+			speed = pace
+			if d < 1.1:
+				wish = Vector3.ZERO
+			elif d < 14.0 and absf(to.y) < 1.5 and Obstacles.segment(
+					global_position + Vector3(0, 1.0, 0), target.global_position + Vector3(0, 1.0, 0)) >= 1.0:
+				wish = Vector3(to.x, 0.0, to.z).normalized()
+			else:
+				if _repath <= 0.0 or _goal == Vector3.INF \
+						or _goal.distance_to(target.global_position) > 3.0:
+					_set_goal(target.global_position)
+				wish = _along_path()
+			_kneel = false
+		elif d > reach * 1.15 and _close_block <= 0.0:
 			# close the distance, along the streets rather than at the wall
 			if _repath <= 0.0 or _goal == Vector3.INF:
 				_set_goal(target.global_position)
@@ -922,6 +953,8 @@ func _move(delta: float) -> void:
 					_set_goal(_goal)
 			wish = _along_path()
 		speed = RUN if state == COVER else (WALK + 0.8 if (state == HUNT and _at_goal(14.0)) else JOG)
+		if melee_only:
+			speed = pace
 		if wish.length() > 0.1:
 			face = atan2(-wish.x, -wish.z)
 		elif state == HUNT:
@@ -1370,7 +1403,7 @@ func ghost_die(head: bool) -> void:
 		return
 	alive = false
 	remove_from_group("infantry")
-	var u: Array = UNIFORM.get(team, UNIFORM[1])
+	var u: Array = _uniform()
 	if is_instance_valid(arena) and arena.has_method("forget_ghost"):
 		arena.forget_ghost(self)
 	Ragdoll.fall(get_tree().current_scene, global_transform, Vector3.ZERO, u[0], u[1],

@@ -4838,19 +4838,49 @@ func _run_knife_test() -> void:
 		print("[knife] RESULT: SKIPPED -- %d of the other side" % foes.size())
 		world.get_tree().quit()
 		return
-	# 1: from behind
+	# 1: from behind, in first person: the knife has to be on the screen
+	# while it goes in, and the head out of the view but in the shadow
+	w.third = false
 	var a: Soldier = foes[0]
 	_kn_place(a, 1.3, true)
 	a.set_process(false)
 	await world.get_tree().physics_frame
 	w._melee_t = 0.0
 	w.melee_landed = false
+	var knife_seen := 0
+	var knife_out := 0
+	var knife_low := 1.0
 	for k in 40:
 		await world.get_tree().physics_frame
+		var kn: MeshInstance3D = w.body._knife
+		# from the thrust to the pull back (drawn from the hip below the frame)
+		if w._melee_t >= 0.38 and w._melee_t <= 0.60 and kn != null and kn.visible:
+			knife_out += 1
+			# the blade's point, and the grip: both in the frame
+			var tip: Vector3 = kn.global_transform * Vector3(0, -0.25, 0)
+			var vs: Vector2 = w.cam.get_viewport().get_visible_rect().size
+			if w.cam.is_position_in_frustum(tip) and w.cam.is_position_in_frustum(kn.global_position):
+				var sp: Vector2 = w.cam.unproject_position(tip)
+				knife_low = minf(knife_low, 1.0 - sp.y / vs.y)
+				knife_seen += 1
 		if k == 12 and _fl_shot != "":
 			await _fl_photo("knife_back", w.global_position + Vector3(0, 1.6, 0)
 				+ Basis(Vector3.UP, w.yaw) * Vector3(2.6, 0.2, -0.8), w.global_position + Vector3(0, 1.1, 0)
 				+ Basis(Vector3.UP, w.yaw) * Vector3(0, 0, -0.8))
+	print("[knife] first person: the knife on the screen %d of %d frames it was out, at least %.0f%% up from the bottom" % [
+		knife_seen, knife_out, knife_low * 100.0])
+	if knife_out == 0 or knife_seen < knife_out:
+		bad.append("the knife was not on the screen in first person")
+	elif knife_low < 0.3:
+		bad.append("the knife went in down at the bottom edge of the screen")
+	var head_ok := true
+	for m in w.body._head_meshes:
+		var g := m as GeometryInstance3D
+		if g != null and (not g.visible or g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY):
+			head_ok = false
+	print("[knife] first person: the head drawn into the shadow only: %s" % head_ok)
+	if not head_ok:
+		bad.append("in first person the head casts no shadow, or is drawn")
 	var a_dead: bool = not is_instance_valid(a) or not a.is_alive()
 	print("[knife] the player, from behind at 1.3 m: %s" % ("killed him" if a_dead else "he has %.0f left" % a.health))
 	if not a_dead:

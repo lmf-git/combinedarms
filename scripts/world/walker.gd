@@ -292,7 +292,12 @@ func apply_class(c: Dictionary) -> void:
 	var fit_a: Dictionary = Firearm.setup_for(c, String(c["primary"]))
 	_mods = {a: Firearm.fitted(String(c["primary"]), fit_a),
 		b: Firearm.fitted(String(c["second"]), Firearm.setup_for(c, String(c["second"])))}
-	slots = [a, b, Firearm.index_of("pistol")]
+	# and the sidearm the class carries, as it was left on the bench
+	var side_id: String = Firearm.sidearm_of(c)
+	var sd: int = Firearm.index_of(side_id)
+	if sd != a and sd != b:
+		_mods[sd] = Firearm.fitted(side_id, Firearm.setup_for(c, side_id))
+	slots = [a, b, sd]
 	suppressed = bool(fit_a.get("quiet", false))
 	slot = 0
 	rearm()
@@ -993,7 +998,7 @@ func _tick_walk_p(delta: float) -> void:
 	# over him, because nothing knew water was anything but a picture.
 	var sea_y: float = Sim.sea_surface(global_position.x, global_position.z)
 	var float_y: float = sea_y - SWIM_FEET
-	swimming = not chute and float_y > Sim.height_at(global_position.x, global_position.z) \
+	swimming = not chute and float_y > Sim.height_under(global_position.x, global_position.y, global_position.z) \
 		and global_position.y < float_y + 0.6
 	if swimming:
 		stance = 0
@@ -1523,15 +1528,25 @@ func _take(item: Node3D) -> void:
 		# a sidearm goes where the sidearm is, a long gun where a long gun is
 		var into: int = slot
 		if bool(g.get("hand", false)) != bool(Firearm.KIT[int(slots[into])].get("hand", false)):
+			into = -1
 			for i in slots.size():
 				if bool(Firearm.KIT[int(slots[i])].get("hand", false)) == bool(g.get("hand", false)):
 					into = i
 					break
-		var old: int = int(slots[into])
-		Firearm.drop(world, String(Firearm.KIT[old]["id"]), int(_rounds[old]),
-			global_position + Vector3(-sin(yaw), 0, -cos(yaw)) * 0.9)
-		_spare[old] = 0
-		_rounds[old] = 0
+			# Nothing of its kind carried and a hand free -- a man who set
+			# out with only a sidearm: it goes on his back beside it.
+			if into < 0:
+				if slots.size() < 3:
+					slots.append(id)
+					into = slots.size() - 1
+				else:
+					into = slot
+		if int(slots[into]) != id:
+			var old: int = int(slots[into])
+			Firearm.drop(world, String(Firearm.KIT[old]["id"]), int(_rounds[old]),
+				global_position + Vector3(-sin(yaw), 0, -cos(yaw)) * 0.9)
+			_spare[old] = 0
+			_rounds[old] = 0
 		slots[into] = id
 		slot = into
 		_rounds[id] = mini(got, int(g["mag"]))
@@ -1856,7 +1871,7 @@ func _boom_end(pivot: Vector3, arm: Vector3) -> Vector3:
 	if clear < 1.0:
 		want = pivot.lerp(want, maxf(clear - 0.12, 0.08))
 	if frame == null:
-		want.y = maxf(want.y, Sim.height_at(want.x, want.z) + 0.25)
+		want.y = maxf(want.y, Sim.height_under(want.x, global_position.y, want.z) + 0.25)
 	elif frame.has_meta("walk"):
 		# Inside an aircraft the boom stops at its walls. Two and a half
 		# metres back over the shoulder went through the cockpit bulkhead
@@ -2056,6 +2071,10 @@ func prompt() -> String:
 	if frame != null and is_instance_valid(target_jet):
 		return "U   climb into %s" % (target_jet.display_name() if target_jet.has_method("display_name")
 			else "it")
+	if target_jet is Vessel:
+		return "U   take the conn of the %s" % String(target_jet.display_name()).to_lower()
+	if target_jet is LandingCraft:
+		return "U   take the %s" % String(target_jet.display_name()).to_lower()
 	# up on a flight deck, the way down to the hold: only by the stairs,
 	# through a doorway in the bulkhead to one side, which is easy to miss
 	if frame != null and frame.has_meta("treads") and not frame.has_meta("exit") \

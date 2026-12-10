@@ -337,6 +337,14 @@ func _thin(k: int) -> bool:
 	var a: Array = areas[k]
 	if _is_flight(k):
 		return false
+	# a landing a flight comes up onto and the next goes on from is narrow,
+	# but it is walked along, not through: square into it and out again, or
+	# he cuts from the head of one flight to the foot of the next across the
+	# well between them
+	for pi in (_by_area[k] as Array):
+		var p: Array = portals[pi]
+		if _is_flight(int(p[0])) or _is_flight(int(p[1])):
+			return false
 	return minf(float(a[2]) - float(a[0]), float(a[3]) - float(a[1])) < STEP * 2.0 + 0.2
 
 ## Somewhere near `from`, on his own level or the next one over, that a round

@@ -41,7 +41,7 @@ func _keeps(n: Node) -> bool:
 	# A strike wave's shipping is the match's; the standing fleet is not.
 	if n.is_in_group(&"ships") and not n.has_meta("strike"):
 		return true
-	for g in [&"remote", &"carrier", &"persistent"]:
+	for g in [&"remote", &"carrier", &"amphibs", &"landing_craft", &"persistent"]:
 		if n.is_in_group(g):
 			return true
 	if world.net != null and n == world.net:
@@ -104,6 +104,10 @@ func clear_mission() -> void:
 		world.race.shut()
 		world.race.queue_free()
 	world.race = null
+	if is_instance_valid(world.zombie_land):
+		world.zombie_land.shut()
+		world.zombie_land.queue_free()
+	world.zombie_land = null
 	CqbMatch.scripted = false
 	CqbMatch.campaign_kit = []
 	CqbMatch.campaign_quiet = false
@@ -168,7 +172,8 @@ func clear_mission() -> void:
 		# Shipping and the carrier are world furniture -- built once, outliving
 		# the mission, so not the mission's to delete.
 		if is_instance_valid(n) and not n.is_in_group("remote") \
-				and not n.is_in_group("ships") and not n.is_in_group("carrier"):
+				and not n.is_in_group("ships") and not n.is_in_group("carrier") \
+				and not n.is_in_group("amphibs") and not n.is_in_group("landing_craft"):
 			n.queue_free()
 	# The fleet is furniture, but it is not *state*: a hull you sank stayed on
 	# the bottom across a restart, so starting again handed you a sea already

@@ -31,7 +31,8 @@ static func build(spec: Dictionary) -> Dictionary:
 	# ---------------------------------------------------------------- body
 	var st := MeshKit.begin()
 	var rings := []
-	var sections: Array = sh["sections"]
+	# the body between its stations along a curve, not in straight cones
+	var sections: Array = MeshKit.smooth_sections(sh["sections"])
 	var cp0: Dictionary = sh["canopy"]
 	var cz_a: float = minf(float(cp0["z0"]), float(cp0["z1"])) - 0.5
 	var cz_b: float = maxf(float(cp0["z0"]), float(cp0["z1"])) + 0.3
@@ -95,7 +96,7 @@ static func build(spec: Dictionary) -> Dictionary:
 					mid.append(lerpf(float(stations[i][c]), float(stations[i + 1][c]), f))
 				stations.insert(i + 1, mid)
 				break
-	var ring_n: int = FlightDeck.RING if not zones.is_empty() else 12
+	var ring_n: int = FlightDeck.RING if not zones.is_empty() else 20
 	for s in stations:
 		rings.append(MeshKit.ring(s[1], s[2], s[3], s[0], s[4], ring_n))
 	var unmanned: bool = bool(spec.get("unmanned", false))
@@ -124,7 +125,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		(tail_cut[k] as Array).append([a, b, c, d, n])
 		return true
 	MeshKit.loft(st, rings, Vector3(0, 0, sections[int(sections.size() * 0.5)][0]),
-		true, true, false, cut_out)
+		true, true, false, cut_out, true)
 	var deck_parts: Array = []
 	if deck:
 		FlightDeck.build_glass(root, zones, zone_quads, FlightDeck.clear_glass(sh["glass"]),
@@ -395,16 +396,23 @@ static func build(spec: Dictionary) -> Dictionary:
 	var nozzles: Array = sh["nozzles"]
 	var round_nozzle: bool = sh["nozzle_kind"] == "round"
 	var nr := 0.62 if round_nozzle else 0.55
+	# The STOVL aeroplane's one nozzle is on the end of a duct in three
+	# bearing sections (`_stovl_swivel`): drawn round its own last section.
+	var stovl: bool = bool(spec.get("stovl", false)) and nozzles.size() == 1 and round_nozzle
 	for n_i in nozzles.size():
 		var n: Vector3 = nozzles[n_i] if not vector_nozzles else Vector3.ZERO
 		var nst_local := MeshKit.begin() if vector_nozzles else nst
+		if stovl:
+			n = Vector3(0, 0, SWIVEL_SEG + 0.55)
+			nst_local = MeshKit.begin()
 		if round_nozzle:
 			# convergent-divergent can: shroud, feathered petals, then the throat
 			# capped: the shroud was a tube open at both ends, so between the
 			# petals and the burner cone there was a ring you saw straight
 			# through the aeroplane by. Both caps are hidden, one in the
 			# fuselage and one behind the burner.
-			MeshKit.cone(nst_local, nr * 1.16, nr * 1.10, -1.7, -0.55, n, 14, true)
+			if not stovl:
+				MeshKit.cone(nst_local, nr * 1.16, nr * 1.10, -1.7, -0.55, n, 14, true)
 			var petals := 12
 			for i in petals:
 				var a0 := TAU * float(i) / float(petals)
@@ -438,7 +446,9 @@ static func build(spec: Dictionary) -> Dictionary:
 					Vector2(nr * 0.66, 0.75), Vector2(-nr * 0.66, 0.75)])
 				MeshKit.prism(nst_local, side, Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(1, 0, 0),
 					PackedFloat32Array([0.06, 0.06, 0.05, 0.05]), n + Vector3(sx * hw, 0, 0))
-		if vector_nozzles:
+		if stovl:
+			_stovl_swivel(root, out, nozzles[n_i], nst_local, nr, mat_dark)
+		elif vector_nozzles:
 			var pivot := Node3D.new()
 			pivot.name = "Nozzle%d" % n_i
 			pivot.position = nozzles[n_i]
@@ -524,6 +534,18 @@ void fragment() {
 		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(fmi)
 		out["ab"].append(fmi)
+	# what glows in the nozzle and what comes out of it go where it goes
+	if stovl:
+		var tip: Node3D = out["swivel"][out["swivel"].size() - 1]
+		var at_n: Vector3 = Vector3(0, 0, SWIVEL_SEG + 0.55)
+		for c in root.get_children():
+			if (c.name == "Burner" or c.name == "AB") and c is Node3D:
+				var keep: Vector3 = (c as Node3D).position - nozzles[0]
+				root.remove_child(c)
+				tip.add_child(c)
+				(c as Node3D).position = at_n + keep
+	if bool(spec.get("stovl", false)):
+		_lift_fan(root, out, stations, sh, mat_paint, mat_dark)
 
 	# ------------------------------------------------------------- cargo hold
 	# A walkable interior carried as a child of the airframe. Occupants are
@@ -1209,19 +1231,43 @@ void fragment() {
 		out.erase("bow")
 		_add_sensor_ball(root, sh, mat_dark, mat_glass)
 
-	# tailhook, stowed under the aft fuselage
-	var tail_z: float = sections[sections.size() - 1][0] - 1.2
-	var hook := Node3D.new()
-	hook.name = "HookPivot"
-	hook.position = Vector3(0, sections[sections.size() - 1][3] - 0.45, tail_z - 1.6)
-	var hst := MeshKit.begin()
-	MeshKit.box(hst, Vector3(0.13, 0.13, 2.5), Vector3(0, 0, 1.25))
-	MeshKit.box(hst, Vector3(0.42, 0.26, 0.34), Vector3(0, -0.06, 2.5))
-	hook.add_child(MeshKit.mi(MeshKit.finish(hst, MeshKit.mat(Color(0.16, 0.16, 0.17), 0.7, 0.4)), "Hook"))
-	root.add_child(hook)
-	hook.visible = not unmanned
-	out["hook"] = hook
-	out["hook_tip"] = hook.position + Vector3(0, 0, 2.5)
+	# The tailhook: under the tail, stowed up flat along the underside with its
+	# striped shank and hook point showing, and swung down on its pivot to
+	# trail behind for a wire (`Aircraft.hook_tip`). It hung from the middle
+	# of the fuselage's depth, inside the skin, and was swung *up* when it was
+	# lowered: nobody ever saw one.
+	if bool(spec.get("hook", false)) and not unmanned:
+		var tail_z: float = sections[sections.size() - 1][0]
+		var body_l: float = tail_z - float(sections[0][0])
+		var hl: float = clampf(body_l * 0.15, 1.8, 3.1)
+		var pz: float = tail_z - hl - 0.7
+		var sec: Array = _section_at(stations, pz)
+		var hook := Node3D.new()
+		hook.name = "HookPivot"
+		hook.position = Vector3(0, float(sec[3]) - float(sec[2]) * 0.97 - 0.07, pz)
+		var mat_steel := MeshKit.mat(Color(0.22, 0.22, 0.23), 0.45, 0.7)
+		var mat_w := MeshKit.mat(Color(0.88, 0.88, 0.86), 0.6, 0.1)
+		var mat_k := MeshKit.mat(Color(0.06, 0.06, 0.07), 0.6, 0.1)
+		var sw := MeshKit.begin()
+		var sk := MeshKit.begin()
+		# the shank in bands, black and white, tapering toward the point
+		var bands := 7
+		for k in bands:
+			var z0: float = hl * 0.86 * float(k) / float(bands)
+			var z1: float = hl * 0.86 * float(k + 1) / float(bands)
+			var wd: float = lerpf(0.16, 0.10, float(k) / float(bands))
+			MeshKit.box(sw if k % 2 == 0 else sk, Vector3(wd, wd * 0.8, z1 - z0), Vector3(0, 0, (z0 + z1) * 0.5))
+		# the pivot fitting, and the hook point: a heavy shoe turned down
+		var hst := MeshKit.begin()
+		MeshKit.box(hst, Vector3(0.34, 0.16, 0.28), Vector3(0, 0.02, 0.0))
+		MeshKit.box(hst, Vector3(0.22, 0.14, hl * 0.16), Vector3(0, -0.02, hl * 0.92))
+		MeshKit.box(hst, Vector3(0.20, 0.14, 0.12), Vector3(0, -0.10, hl - 0.05))
+		hook.add_child(MeshKit.mi(MeshKit.finish(sw, mat_w), "HookShankW"))
+		hook.add_child(MeshKit.mi(MeshKit.finish(sk, mat_k), "HookShankK"))
+		hook.add_child(MeshKit.mi(MeshKit.finish(hst, mat_steel), "Hook"))
+		root.add_child(hook)
+		out["hook"] = hook
+		out["hook_len"] = hl
 
 	# The tip vortex leaves the trailing edge of the tip, not a point abeam it.
 	out["tips"] = [Vector3(tip_x, float(wing["y"]), lerpf(tip_c.x, tip_c.y, 0.92)),
@@ -1411,6 +1457,145 @@ static func _tail_piece(c: Vector3, n: Vector3, ramp_z: Vector2, top: float) -> 
 
 ## The fuselage's section [z, half width, half height, centre height, power]
 ## at `z`, between the stations either side.
+## How long each of the three bearing sections of a swivel nozzle is: the
+## length of the shroud they replace, in three.
+const SWIVEL_SEG := 0.385
+
+## The F-35B's three bearing swivel duct: the engine's exhaust in three
+## sections on bearings cut at an angle, each turned against the next, so the
+## nozzle on the end of them comes round from straight aft to pointing at the
+## ground -- ninety-five degrees, the duct bending as it goes. Here each
+## section is on a pivot on the end of the last and turns a third of the way
+## (`Aircraft._animate`, `out["swivel"]`); the nozzle, its glow and its
+## plume are on the last.
+static func _stovl_swivel(root: Node3D, out: Dictionary, at: Vector3, nozzle: SurfaceTool,
+		nr: float, mat_dark: Material) -> void:
+	var mat_duct := MeshKit.mat(Color(0.30, 0.29, 0.28), 0.45, 0.65)
+	var host: Node3D = root
+	out["swivel"] = []
+	for k in 3:
+		var pv := Node3D.new()
+		pv.name = "Swivel%d" % k
+		pv.position = at + Vector3(0, 0, -1.7) if k == 0 else Vector3(0, 0, SWIVEL_SEG)
+		var r0: float = nr * (1.16 - 0.02 * k)
+		var st := MeshKit.begin()
+		MeshKit.cone(st, r0, r0 - nr * 0.02, 0.0, SWIVEL_SEG, Vector3.ZERO, 16, k == 0)
+		# the bearing between this section and the next, a raised ring
+		MeshKit.cone(st, r0 * 1.05, r0 * 1.05, SWIVEL_SEG - 0.07, SWIVEL_SEG, Vector3.ZERO, 16, false)
+		pv.add_child(MeshKit.mi(MeshKit.finish(st, mat_duct), "Duct"))
+		host.add_child(pv)
+		host = pv
+		out["swivel"].append(pv)
+	host.add_child(MeshKit.mi(MeshKit.finish(nozzle, mat_dark), "Can"))
+
+## The lift fan behind the cockpit, under its big door hinged at the back --
+## it stands up almost on end to feed the fan -- with the auxiliary inlet's
+## pair of doors behind it, the fan's lower doors under the belly, and the
+## roll posts' doors under each wing root. All shut and flush in wingborne
+## flight; open for the hover (`Aircraft._animate`, `out["stovl_doors"]`).
+static func _lift_fan(root: Node3D, out: Dictionary, stations: Array, sh: Dictionary,
+		mat_paint: Material, mat_dark: Material) -> void:
+	var cp: Dictionary = sh["canopy"]
+	var z_front: float = maxf(float(cp["z0"]), float(cp["z1"])) + 0.15
+	var z_hinge: float = z_front + 2.05
+	var sec: Array = _section_at(stations, (z_front + z_hinge) * 0.5)
+	var top: float = float(sec[3]) + _top_at(sec, 0.0)
+	var half_w := 0.62
+	var mat_fan := MeshKit.mat(Color(0.20, 0.20, 0.21), 0.4, 0.7)
+	var mat_well := MeshKit.mat(Color(0.05, 0.05, 0.06), 0.9, 0.0)
+	var doors: Array = []
+	# the well, drawn over the skin -- seen only with the door up -- and the
+	# fan in it, its blades round a hub
+	var well := Node3D.new()
+	well.name = "LiftFanWell"
+	well.position = Vector3(0, top + 0.012, (z_front + z_hinge) * 0.5)
+	var wst := MeshKit.begin()
+	MeshKit.box(wst, Vector3(half_w * 2.0, 0.01, z_hinge - z_front - 0.1), Vector3.ZERO)
+	well.add_child(MeshKit.mi(MeshKit.finish(wst, mat_well), "Well"))
+	var fst := MeshKit.begin()
+	var fr: float = minf(half_w, (z_hinge - z_front) * 0.5) - 0.06
+	MeshKit.cone(fst, 0.18, 0.12, -0.03, 0.03, Vector3.ZERO, 12, true)
+	for b in 22:
+		var a: float = TAU * float(b) / 22.0
+		var d := Vector3(cos(a), 0.0, sin(a))
+		var side := Vector3(-d.z, 0.0, d.x)
+		var p0: Vector3 = d * 0.16
+		var p1: Vector3 = d * fr
+		MeshKit.quad_n(fst, p0 - side * 0.04 + Vector3(0, 0.012, 0), p1 - side * 0.07 + Vector3(0, 0.018, 0),
+			p1 + side * 0.07 + Vector3(0, 0.006, 0), p0 + side * 0.04, Vector3.UP)
+	var fan := MeshKit.mi(MeshKit.finish(fst, mat_fan), "LiftFan")
+	well.add_child(fan)
+	well.visible = false
+	root.add_child(well)
+	out["lift_fan"] = fan
+	out["lift_well"] = well
+	# the big door: its back edge the hinge, its front edge lifting
+	var door := Node3D.new()
+	door.name = "LiftFanDoor"
+	door.position = Vector3(0, top + 0.03, z_hinge)
+	var dst := MeshKit.begin()
+	var dl: float = z_hinge - z_front
+	var poly := PackedVector2Array([Vector2(-half_w, -dl), Vector2(half_w, -dl),
+		Vector2(half_w + 0.06, -0.1), Vector2(0.0, 0.0), Vector2(-half_w - 0.06, -0.1)])
+	MeshKit.prism(dst, poly, Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0),
+		PackedFloat32Array([0.035, 0.035, 0.035, 0.035, 0.035]), Vector3.ZERO)
+	door.add_child(MeshKit.mi(MeshKit.finish(dst, mat_paint), "Door"))
+	var ist := MeshKit.begin()
+	MeshKit.box(ist, Vector3(half_w * 1.7, 0.02, dl * 0.85), Vector3(0, -0.045, -dl * 0.5))
+	door.add_child(MeshKit.mi(MeshKit.finish(ist, mat_dark), "DoorInside"))
+	root.add_child(door)
+	doors.append([door, Vector3(deg_to_rad(68.0), 0, 0)])
+	# the auxiliary inlet behind it: two doors hinged at their outer edges
+	var aux_z: float = z_hinge + 0.55
+	var asec: Array = _section_at(stations, aux_z)
+	var atop: float = float(asec[3]) + _top_at(asec, 0.0)
+	for sx in [-1.0, 1.0]:
+		var ad := Node3D.new()
+		ad.name = "AuxInletDoor"
+		ad.position = Vector3(sx * 0.42, atop + 0.02, aux_z)
+		var ast := MeshKit.begin()
+		MeshKit.box(ast, Vector3(0.40, 0.05, 0.85), Vector3(-sx * 0.20, 0, 0))
+		ad.add_child(MeshKit.mi(MeshKit.finish(ast, mat_paint), "Door"))
+		root.add_child(ad)
+		doors.append([ad, Vector3(0, 0, sx * deg_to_rad(-60.0))])
+		var aw := MeshKit.begin()
+		MeshKit.box(aw, Vector3(0.38, 0.01, 0.8), Vector3(sx * 0.21, atop + 0.012, aux_z))
+		var awm := MeshKit.mi(MeshKit.finish(aw, mat_well), "AuxWell")
+		awm.visible = false
+		root.add_child(awm)
+		out.get_or_add("stovl_wells", []).append(awm)
+	out["stovl_wells"].append(well)
+	# under the fan, two long doors hinged at the sides, dropping open
+	var bot: float = float(sec[3]) - float(sec[2]) * 0.92
+	for sx in [-1.0, 1.0]:
+		var ld := Node3D.new()
+		ld.name = "LiftFanLowerDoor"
+		ld.position = Vector3(sx * half_w * 0.9, bot - 0.03, (z_front + z_hinge) * 0.5)
+		var lst := MeshKit.begin()
+		MeshKit.box(lst, Vector3(half_w * 0.9, 0.04, dl * 0.9), Vector3(-sx * half_w * 0.45, 0, 0))
+		ld.add_child(MeshKit.mi(MeshKit.finish(lst, mat_paint), "Door"))
+		root.add_child(ld)
+		doors.append([ld, Vector3(0, 0, sx * deg_to_rad(80.0))])
+	# the roll posts' doors, under each wing root
+	var wing: Dictionary = sh.get("wing", {})
+	if not wing.is_empty():
+		var wy: float = float(wing.get("y", 0.0))
+		for sx in [-1.0, 1.0]:
+			var rp := Node3D.new()
+			rp.name = "RollPostDoor"
+			rp.position = Vector3(sx * 2.9, wy - float(wing.get("t_root", 0.3)) * 0.5 - 0.02, 2.2)
+			var rst := MeshKit.begin()
+			MeshKit.box(rst, Vector3(0.36, 0.03, 0.5), Vector3(0, 0, 0.25))
+			rp.add_child(MeshKit.mi(MeshKit.finish(rst, mat_paint), "Door"))
+			root.add_child(rp)
+			doors.append([rp, Vector3(deg_to_rad(-70.0), 0, 0)])
+	out["stovl_doors"] = doors
+
+## Half the height of a section at its middle: how far over its centre line
+## the top of the fuselage is.
+static func _top_at(sec: Array, _x: float) -> float:
+	return float(sec[2])
+
 static func _section_at(stations: Array, z: float) -> Array:
 	for i in stations.size() - 1:
 		var a: Array = stations[i]
@@ -1546,40 +1731,150 @@ static func _hinged(poly: PackedVector3Array, p0: Vector3, axis: Vector3, n: Vec
 	return node
 
 static func _add_planform(st: SurfaceTool, w: Dictionary, side: float, off := Vector3.ZERO) -> void:
-	var poly := PackedVector2Array()
-	var raw: Array = w["poly"]
-	var xmax := 0.0
-	for p in raw:
-		xmax = maxf(xmax, p.x)
-	var xmin := 1e9
-	for p in raw:
-		xmin = minf(xmin, p.x)
-	var thick := PackedFloat32Array()
-	for i in raw.size():
-		var p: Vector2 = raw[i]
-		poly.append(p)
-		var t := inverse_lerp(xmin, maxf(xmax, xmin + 0.01), p.x)
-		thick.append(lerpf(w["t_root"], w["t_tip"], clampf(t, 0.0, 1.0)))
-	MeshKit.prism(st, poly, Vector3(side, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0),
-		thick, off + Vector3(0, w["y"], 0))
+	_foil(st, w["poly"], float(w["t_root"]), float(w["t_tip"]), Vector3(side, 0, 0),
+		Vector3(0, 0, 1), Vector3(0, 1, 0), off + Vector3(0, w["y"], 0),
+		float(w.get("blunt", 0.012)), float(w.get("camber", 0.10)))
 
 static func _add_fin(st: SurfaceTool, f: Dictionary, side: float) -> void:
 	var raw: Array = f["poly"]
-	var poly := PackedVector2Array()
-	for p in raw:
-		poly.append(p)
-	var thick := PackedFloat32Array()
-	var ymax := 0.0
-	for p in raw:
-		ymax = maxf(ymax, absf(p.y))
-	for p in raw:
-		thick.append(lerpf(f["t"], f["t"] * 0.42, clampf(absf(p.y) / maxf(ymax, 0.01), 0.0, 1.0)))
 	var cant := deg_to_rad(f["cant"]) * side
 	# poly is (z, height): up axis is tilted outboard by the cant angle
 	var up := Vector3(sin(cant), cos(cant), 0.0)
 	var fwd := Vector3(0, 0, 1)
-	MeshKit.prism(st, poly, fwd, up, up.cross(fwd).normalized(), thick,
-		Vector3(f["x"] * side, 0, 0))
+	# as a planform: (height out from the root, z); a ventral fin hangs down,
+	# so it is measured the other way
+	var down := true
+	for p in raw:
+		if float((p as Vector2).y) > 0.001:
+			down = false
+	var plan: Array = []
+	for p in raw:
+		plan.append(Vector2(absf(float((p as Vector2).y)), float((p as Vector2).x)))
+	_foil(st, plan, float(f["t"]), float(f["t"]) * 0.42, -up if down else up, fwd,
+		up.cross(fwd).normalized(), Vector3(f["x"] * side, 0, 0), 0.01, 0.0)
+
+## Something with an aerofoil section, lofted over its planform: a wing, a
+## tailplane, a fin. `plan` is its outline as (span, chord) -- out from the
+## root along the leading edge to the tip and back along the trailing edge --
+## laid out in 3D along `span_ax` and `chord_ax` from `origin`, its thickness
+## along `up_ax`: `t_root` and `t_tip` half the depth at the thickest, root to
+## tip, `blunt` the half depth left at a trailing edge (where a flap hangs off
+## it), `camber` how much more of the depth is above the chord line than below.
+##
+## It was a flat slab -- the outline extruded, its top and bottom flat, its
+## edges square -- which is what made the B-2 a sheet of plywood and every
+## other wing a plank. This is a section that is round at the nose, thickest
+## a third of the way back and fine at the tail, shaded smooth.
+static func _foil(st: SurfaceTool, plan: Array, t_root: float, t_tip: float, span_ax: Vector3,
+		chord_ax: Vector3, up_ax: Vector3, origin: Vector3, blunt := 0.012, camber := 0.10) -> void:
+	if plan.size() < 3:
+		return
+	var xmin := INF
+	var xmax := -INF
+	for p in plan:
+		xmin = minf(xmin, float((p as Vector2).x))
+		xmax = maxf(xmax, float((p as Vector2).x))
+	if xmax - xmin < 0.01:
+		return
+	# spanwise stations: at every corner of the outline, and between
+	var xs: Array = []
+	for p in plan:
+		xs.append(float((p as Vector2).x))
+	xs.sort()
+	var stations: Array = [xs[0]]
+	var gap: float = (xmax - xmin) / 7.0
+	for i in range(1, xs.size()):
+		var a: float = stations[stations.size() - 1]
+		var b: float = xs[i]
+		if b - a < 0.002:
+			continue
+		var n: int = maxi(1, ceili((b - a) / gap))
+		for k in range(1, n + 1):
+			stations.append(lerpf(a, b, float(k) / float(n)))
+	const NC := 14
+	var grid_u: Array = []    # upper surface, station by station, root to tip
+	var grid_l: Array = []
+	for x in stations:
+		var ch: Vector2 = _chord_at(plan, x)
+		var tf: float = clampf(inverse_lerp(xmin, xmax, x), 0.0, 1.0)
+		var t: float = lerpf(t_root, t_tip, tf)
+		var cl: float = absf(ch.y - ch.x)
+		# no deeper than a fifth of the chord there, so the tip's sliver is not
+		# a knob
+		t = minf(t, cl * 0.2 + blunt)
+		var up_row := PackedVector3Array()
+		var lo_row := PackedVector3Array()
+		for k in NC + 1:
+			var u: float = 0.5 - 0.5 * cos(PI * float(k) / float(NC))
+			var h: float = t * _thickness(u) + blunt * u
+			var c: float = lerpf(ch.x, ch.y, u)
+			var base: Vector3 = origin + span_ax * float(x) + chord_ax * c
+			up_row.append(base + up_ax * h * (1.0 + camber))
+			lo_row.append(base - up_ax * h * (1.0 - camber))
+		grid_u.append(up_row)
+		grid_l.append(lo_row)
+	_foil_skin(st, grid_u, up_ax)
+	_foil_skin(st, grid_l, -up_ax)
+	# the tip, closed: its upper and lower curves
+	var last: int = stations.size() - 1
+	var tu: PackedVector3Array = grid_u[last]
+	var tl: PackedVector3Array = grid_l[last]
+	var tip_n: Vector3 = span_ax.normalized()
+	for k in NC:
+		MeshKit.tri_n(st, tu[k], tu[k + 1], tl[k + 1], tip_n)
+		MeshKit.tri_n(st, tu[k], tl[k + 1], tl[k], tip_n)
+	# and the root, in the fuselage mostly, closed so it is not a hole
+	var ru: PackedVector3Array = grid_u[0]
+	var rl: PackedVector3Array = grid_l[0]
+	for k in NC:
+		MeshKit.tri_n(st, ru[k], ru[k + 1], rl[k + 1], -tip_n)
+		MeshKit.tri_n(st, ru[k], rl[k + 1], rl[k], -tip_n)
+	# the blunt trailing edge
+	for j in last:
+		var a0: Vector3 = (grid_u[j] as PackedVector3Array)[NC]
+		var a1: Vector3 = (grid_u[j + 1] as PackedVector3Array)[NC]
+		var b0: Vector3 = (grid_l[j] as PackedVector3Array)[NC]
+		var b1: Vector3 = (grid_l[j + 1] as PackedVector3Array)[NC]
+		MeshKit.quad_n(st, a0, a1, b1, b0, chord_ax.normalized())
+
+## The aerofoil's half depth along its chord (0 the nose, 1 the tail) as a
+## fraction of the thickest: NACA's four-digit thickness, scaled to one.
+static func _thickness(u: float) -> float:
+	u = clampf(u, 0.0, 1.0)
+	return maxf(10.0 * (0.2969 * sqrt(u) - 0.126 * u - 0.3516 * u * u + 0.2843 * u * u * u
+		- 0.1036 * u * u * u * u), 0.0)
+
+## One surface of a foil from its grid of points, each corner with the normal
+## the grid has there, turned to face `out`.
+static func _foil_skin(st: SurfaceTool, grid: Array, out: Vector3) -> void:
+	var ns: int = grid.size()
+	var nc: int = (grid[0] as PackedVector3Array).size()
+	var norms: Array = []
+	for j in ns:
+		var row := PackedVector3Array()
+		var g: PackedVector3Array = grid[j]
+		var ga: PackedVector3Array = grid[maxi(j - 1, 0)]
+		var gb: PackedVector3Array = grid[mini(j + 1, ns - 1)]
+		for k in nc:
+			var along: Vector3 = g[mini(k + 1, nc - 1)] - g[maxi(k - 1, 0)]
+			var across: Vector3 = gb[k] - ga[k]
+			var n: Vector3 = along.cross(across)
+			if n.length_squared() < 1e-14:
+				n = out
+			n = n.normalized()
+			# at the nose the surface faces forward; it is still this side's
+			if n.dot(out) < 0.0:
+				n = -n
+			row.append(n)
+		norms.append(row)
+	for j in ns - 1:
+		var a: PackedVector3Array = grid[j]
+		var b: PackedVector3Array = grid[j + 1]
+		var na: PackedVector3Array = norms[j]
+		var nb: PackedVector3Array = norms[j + 1]
+		for k in nc - 1:
+			MeshKit.tri_smooth(st, a[k], a[k + 1], b[k + 1], na[k], na[k + 1], nb[k + 1])
+			MeshKit.tri_smooth(st, a[k], b[k + 1], b[k], na[k], nb[k + 1], nb[k])
 
 # --------------------------------------------------------------------------
 # Wing planform queries. `poly` is the wing outline in (half-span, z): it runs

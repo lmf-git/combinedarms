@@ -13,11 +13,12 @@ signal settings_requested()
 signal side_changed(side: int)
 ## A town picked for a street fight: the hangar's satellite view goes to it.
 signal town_changed(i: int)
+## Where FREE FLIGHT starts has been changed (`StartSpot`).
+signal start_changed()
 
 const MISSIONS := [
 	["campaign", "CAMPAIGN", "The story. Five scripted missions over three days — on foot with a squad, in the lead tank, on the gunship's guns, in a jet — played in order, each one opening the next."],
-	["takeoff", "RUNWAY START", "No threats. Cold on runway 36 — firewall it, rotate around 150 kt, gear up with G."],
-	["free", "FREE FLIGHT", "No threats. Airborne over the valley with a full tank. Roam, then come back and land."],
+	["free", "FREE FLIGHT", "No threats. Pick where you start under START: airborne short of the field with a full tank, cold on any runway on the map — firewall it, rotate around 150 kt, gear up with G — or, in something that drives, in any town or city."],
 	["landing", "APPROACH", "No threats. Twelve km final at 3000 ft — fly the PAPI down and grease it on."],
 	["ramp", "RAMP WALK", "No threats. Start on foot beside the flight line — walk over and press E to climb into any jet."],
 	["sandbox", "SANDBOX", "Everything at once. The vehicle park, the flight line, hostile aircraft and the satellites, with nothing trying to score. Somewhere to try things out."],
@@ -27,6 +28,7 @@ const MISSIONS := [
 	["cqb", "CQB", "Hostile, and on foot. Two squads in the streets of a town, as many a side as you choose — no vehicles, no air. Rifles, corners and whatever is lying in the road to get behind. First side to the kills you set."],
 	["ground", "GROUND COMBAT", "Hostile. The same streets with armour in them: two squads and two vehicles a side. Take a tank, a fighting vehicle or anything else off the ground list — or go on foot and stay out of their way. First side to the kills you set."],
 	["arms", "COMBAT", "Hostile. Everything over one town: infantry in the streets, armour among them and both sides' aircraft overhead. Take an aeroplane, a helicopter, a vehicle, or go on foot. First side to the kills you set."],
+	["zombies", "ZOMBIE SURVIVAL", "Hostile. The whole country, overrun. You start on a road with a car and a pistol: the towns are thick with the dead, the roads have a few, and somewhere out there are hordes. Search the buildings for weapons, ammunition and first aid — the police station and the army's trucks have the best of it. Noise brings them. Die and you start again somewhere else."],
 	["tdm", "TEAM DEATHMATCH", "Hostile. Two sides, first to twenty kills."],
 	["ffa", "FREE FOR ALL", "Hostile. Everyone shoots everyone; twelve kills wins."],
 	["launch", "SPACE LAUNCH", "No threats. On the pad in a three stage rocket with a capsule on top. Newton's gravity and nothing else: fly it to orbit by hand, come round the planet, and bring the capsule home under its parachute."],
@@ -40,7 +42,7 @@ const MISSIONS := [
 ]
 
 var jet_id := "f22"
-var mission_id := "takeoff"
+var mission_id := "free"
 var paused := false
 var _cards := {}
 var _faction_btns := {}
@@ -239,6 +241,26 @@ func _ready() -> void:
 	to_win.select(maxi(CqbMatch.GOALS.find(CqbMatch.kill_goal), 0))
 	to_win.item_selected.connect(func(i: int): CqbMatch.kill_goal = int(CqbMatch.GOALS[i]))
 
+	# FREE FLIGHT's own row: where it starts. In the air or on a runway for
+	# an aeroplane, on a runway or in a town for anything that drives. This
+	# was a separate RUNWAY START mode with one runway it could use.
+	_start_row = HBoxContainer.new()
+	_start_row.add_theme_constant_override("separation", 8)
+	_start_row.visible = false
+	_mode_box.add_child(_start_row)
+	var stl := Label.new()
+	stl.text = "START"
+	stl.add_theme_font_size_override("font_size", 12)
+	stl.add_theme_color_override("font_color", Color(0.6, 0.7, 0.8))
+	_start_row.add_child(stl)
+	_start_pick = OptionButton.new()
+	_start_pick.add_theme_font_size_override("font_size", 12)
+	_start_pick.custom_minimum_size = Vector2(360, 30)
+	_start_pick.item_selected.connect(func(i: int) -> void:
+		_use_start(_start_pick.get_item_id(i))
+		start_changed.emit())
+	_start_row.add_child(_start_pick)
+
 	# The campaign's own row: which mission (only the ones reached so far) and
 	# how hard.
 	_camp_row = HBoxContainer.new()
@@ -383,6 +405,13 @@ func _ready() -> void:
 	help.add_theme_color_override("font_color", Color(0.55, 0.62, 0.7))
 	root.add_child(help)
 
+	# Free flight opens on the runway, as the hangar always has.
+	StartSpot.where = "runway"
+	# The fields and the towns are sited after this screen is built: the list
+	# is filled again whenever it comes up.
+	visibility_changed.connect(func() -> void:
+		if visible:
+			_fill_start())
 	_select_faction("")
 	_select(jet_id)
 	_select_mission(mission_id)
@@ -432,6 +461,17 @@ func _fill_sea(kind: String) -> void:
 			["TOP SPEED", clampf(Carrier.TOP_SPEED / 20.0, 0.05, 1.0),
 				"%.0f kts" % (Carrier.TOP_SPEED * 1.94384)],
 			["ARRESTOR WIRES", 1.0, "%d" % Carrier.WIRES.size()],
+			["ARMAMENT", 0.05, "none"],
+		]
+	elif kind == "amphib":
+		_blurb.text = "Amphibious assault ship\n\nA flight deck over a hangar, a vehicle deck, and a dock in her stern with two air cushion craft and two assault boats in it. Walk down to the well and take one out.\n\nW/S engine order, A/D helm, TAB ballasts her down to flood the well, %s lowers the stern gate, U to hand over." % Sim.keys.label(&"bay")
+		rows = [
+			["ROLE", 1.0, "amphibious assault"],
+			["LENGTH", clampf(AmphibShip.LEN / 340.0, 0.05, 1.0), "%d m" % int(AmphibShip.LEN)],
+			["BEAM", clampf(AmphibShip.BEAM / 45.0, 0.05, 1.0), "%d m" % int(AmphibShip.BEAM)],
+			["TOP SPEED", clampf(AmphibShip.TOP_SPEED / 20.0, 0.05, 1.0),
+				"%.0f kts" % (AmphibShip.TOP_SPEED * 1.94384)],
+			["LANDING CRAFT", 1.0, "2 LCAC, 2 boats"],
 			["ARMAMENT", 0.05, "none"],
 		]
 	else:
@@ -490,6 +530,14 @@ func _rebuild_cards() -> void:
 			cb.pressed.connect(_select.bind("sea:carrier"))
 			_grid.add_child(cb)
 			_cards["sea:carrier"] = cb
+			var ab := Button.new()
+			ab.custom_minimum_size = Vector2(152, 62)
+			ab.text = "Amphibious assault ship\n%.0f m, %.0f kts" % [AmphibShip.LEN,
+				AmphibShip.TOP_SPEED * 1.94384]
+			ab.add_theme_font_size_override("font_size", 12)
+			ab.pressed.connect(_select.bind("sea:amphib"))
+			_grid.add_child(ab)
+			_cards["sea:amphib"] = ab
 		for k in sea_ids:
 			var sd: Dictionary = Ship.KINDS[k]
 			var sb := Button.new()
@@ -548,7 +596,7 @@ func mode_takes(id: String) -> String:
 	# The three fought over a town take nothing from here at all: class,
 	# weapons and vehicle are chosen on the deploy screen inside the match,
 	# where they can be changed between lives.
-	if id in ["cqb", "ground", "arms", "range", "campaign"]:
+	if id in ["cqb", "ground", "arms", "range", "campaign", "zombies"]:
 		return "none"
 	# a race takes something to drive, and nothing else
 	if id == "race" or id == "police":
@@ -558,7 +606,7 @@ func mode_takes(id: String) -> String:
 ## Make the list of things to take agree with the mode that was picked.
 func _apply_mode() -> void:
 	var takes := mode_takes(mission_id)
-	var town_fight: bool = takes == "none"
+	var town_fight: bool = takes == "none" and mission_id != "zombies"
 	var story: bool = mission_id == "campaign"
 	if _cqb_row != null:
 		_cqb_row.visible = town_fight and not story
@@ -574,10 +622,14 @@ func _apply_mode() -> void:
 	_grid.visible = takes != "none"
 	_veh_head.text = "2   WHAT YOU TAKE" if takes != "none" \
 		else "2   WHAT YOU TAKE — chosen on the deploy screen when the match starts: class, gunsmith, vehicle"
+	if mission_id == "zombies":
+		_veh_head.text = "2   WHAT YOU TAKE — a car and a pistol; the rest you find"
 	if is_instance_valid(_stats):
 		_stats.visible = takes != "none"
 	if is_instance_valid(_blurb) and story:
 		_blurb.text = _campaign_blurb()
+	elif is_instance_valid(_blurb) and mission_id == "zombies":
+		_blurb.text = "You start on a road outside a town, in a car, with a pistol and two magazines.\n\nWeapons, ammunition and first aid are on the ground floors of the buildings: pistols and shotguns in houses, sub-machine guns in shops, rifles at the police station, military weapons round the army trucks.\n\nThey see you in front of them and hear you close by; a shot carries a long way. F picks things up. Die and you start again elsewhere."
 	elif is_instance_valid(_blurb) and takes == "none":
 		_blurb.text = "Pick the town above and launch.\n\nThe deploy screen comes up when the match starts and every time you go down: choose a class, set its weapons up on the gunsmith, and in the modes with vehicles choose what to go in as."
 	if takes == "ground":
@@ -585,6 +637,7 @@ func _apply_mode() -> void:
 	elif faction == "ground" and takes == "air":
 		faction = ""
 	_rebuild_cards()
+	_fill_start()
 	for k in _faction_btns:
 		_faction_btns[k].modulate = Color(1, 1, 1) if k != faction else Color(0.55, 1.0, 0.75)
 	# whatever was selected may not be on the list any more
@@ -597,6 +650,67 @@ func _apply_mode() -> void:
 
 var _camp_row: HBoxContainer = null
 var _camp_pick: OptionButton = null
+var _start_row: HBoxContainer = null
+var _start_pick: OptionButton = null
+## What each item on the START list means: {"where", "field", "end", "town"}.
+var _start_opts: Array = []
+
+## Fill the START row for what is picked now, and show it in FREE FLIGHT for
+## anything that starts on land. A ship starts at sea and on foot starts on
+## the flight line, so neither has anywhere to choose.
+func _fill_start() -> void:
+	if _start_row == null:
+		return
+	var drives: bool = jet_id.begins_with("veh:")
+	var on: bool = mission_id == "free" and not jet_id.begins_with("sea:") and jet_id != "foot"
+	_start_row.visible = on
+	if not on:
+		return
+	_start_opts.clear()
+	_start_pick.clear()
+	if drives:
+		if Scenery.current != null:
+			var sites: Array = Scenery.current.sites
+			for i in sites.size():
+				var t: Dictionary = sites[i]
+				_start_opts.append({"where": "town", "town": i,
+					"label": "%s  (%s)" % [String(t.get("name", "Town %d" % i)),
+						"city" if float(t["r"]) > 1200.0 else ("town" if float(t["r"]) > 600.0 else "village")]})
+	else:
+		_start_opts.append({"where": "air", "label": "In the air, short of the home field"})
+	for r in StartSpot.runway_choices():
+		_start_opts.append({"where": "runway", "field": int(r[1]), "end": int(r[2]), "label": String(r[0])})
+	if _start_opts.is_empty():
+		# nothing sited yet: the field's vehicle park, as it always was
+		_start_opts.append({"where": "air", "label": "The field's vehicle park"})
+	var pick := -1
+	for i in _start_opts.size():
+		var o: Dictionary = _start_opts[i]
+		_start_pick.add_item(String(o["label"]), i)
+		if String(o["where"]) == StartSpot.where \
+				and (StartSpot.where != "town" or int(o["town"]) == StartSpot.town) \
+				and (StartSpot.where != "runway" or (int(o["field"]) == StartSpot.field
+					and int(o["end"]) == StartSpot.end)):
+			pick = i
+	# What was picked before may not be on this list -- a town, for an
+	# aeroplane -- and then it is the first that is. Not while the world is
+	# still being sited, though: an empty list says nothing about the pick.
+	if pick < 0:
+		pick = 0
+		if not Sim.fields.is_empty():
+			_use_start(pick)
+	_start_pick.select(pick)
+
+func _use_start(i: int) -> void:
+	if i < 0 or i >= _start_opts.size():
+		return
+	var o: Dictionary = _start_opts[i]
+	StartSpot.where = String(o["where"])
+	if o.has("field"):
+		StartSpot.field = int(o["field"])
+		StartSpot.end = int(o["end"])
+	if o.has("town"):
+		StartSpot.town = int(o["town"])
 
 ## The campaign list as far as it has been played, the next one picked.
 func sync_campaign() -> void:
@@ -691,11 +805,24 @@ func set_paused(p: bool) -> void:
 
 ## What LAUNCH starts: the vehicle picked, or on foot in the modes where the
 ## kit is chosen inside the match, and the mode.
+##
+## FREE FLIGHT with a runway picked, in something that flies, is the runway
+## start ("takeoff"). In something that drives it stays "free", and the pick is
+## handed on through `StartSpot.pending` for the start to put it there.
 func launch_args() -> Array:
-	return ["foot" if mode_takes(mission_id) == "none" else jet_id, mission_id]
+	var id: String = "foot" if mode_takes(mission_id) == "none" else jet_id
+	var m: String = mission_id
+	StartSpot.pending = false
+	if m == "free":
+		if id.begins_with("veh:"):
+			StartSpot.pending = StartSpot.where != "air"
+		elif StartSpot.where == "runway" and not id.begins_with("sea:") and id != "foot":
+			m = "takeoff"
+	return [id, m]
 
 func _select(id: String) -> void:
 	jet_id = id
+	_fill_start()
 	if id == "foot":
 		for k in _cards:
 			_cards[k].modulate = Color(1, 1, 1) if k != id else Color(0.55, 1.0, 0.75)
@@ -1028,6 +1155,11 @@ func _mission_tip(id: String) -> String:
 	return ""
 
 func _select_mission(id: String) -> void:
+	# RUNWAY START is FREE FLIGHT from a runway now (`StartSpot`); a host on an
+	# older build, or a command line, can still ask for it by its old name
+	if id == "takeoff":
+		id = "free"
+		StartSpot.where = "runway"
 	mission_id = id
 	_apply_mode()
 	if net_role == "host":

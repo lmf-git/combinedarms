@@ -149,8 +149,13 @@ var ramp_anim := 0.0
 var hook_down := false
 var hook_anim := 0.0
 var trapped := false
+## Which wire the last trap took, 1 to 4: three is the one aimed for.
+var last_trap_wire := 0
 var _trap_t := 0.0
-var _prev_hook_z := 0.0
+## Where the hook was last tick against the landing area of the carrier it
+## was over (`Carrier.on_strip`), and the carrier that has it on a wire.
+var _prev_hook := Vector3(0.0, 99.0, -1e9)
+var _trap_cv: Carrier = null
 var _burn := 0.0
 var _rcs := 1.0
 ## Countermeasures. A fighter's dispensers hold rather more than this used to
@@ -470,11 +475,77 @@ func toggle_ramp() -> void:
 func toggle_hook() -> void:
 	hook_down = not hook_down
 
-## World position of the hook point, used for the arrestor wires.
+## How far open the STOVL doors are: they open first, as the conversion is
+## asked for, and the nozzle comes round behind them as the aeroplane goes
+## jetborne (`jetborne`), and they shut again only once it is wingborne.
+var stovl_doors := 0.0
+
+func _animate_stovl(delta: float) -> void:
+	var sw: Array = _model.get("swivel", [])
+	if sw.is_empty():
+		return
+	var want: float = 1.0 if (hover_cmd or jetborne > 0.01) else 0.0
+	stovl_doors = move_toward(stovl_doors, want, delta / 1.6)
+	# the doors ahead of the nozzle: it does not turn until they are open
+	var turn: float = minf(jetborne, stovl_doors)
+	for pv in sw:
+		if is_instance_valid(pv):
+			(pv as Node3D).rotation.x = deg_to_rad(95.0 / 3.0) * turn
+	for d in _model.get("stovl_doors", []):
+		var n: Node3D = d[0]
+		if is_instance_valid(n):
+			n.rotation = (d[1] as Vector3) * stovl_doors
+	for wl in _model.get("stovl_wells", []):
+		if is_instance_valid(wl):
+			(wl as Node3D).visible = stovl_doors > 0.02
+	var fan: Node3D = _model.get("lift_fan")
+	if fan != null and is_instance_valid(fan):
+		fan.rotation.y += delta * 70.0 * jetborne * clampf(power, 0.2, 1.0)
+
+## How far the hook swings down from stowed: the shank trailing at about
+## forty degrees below the fuselage, the point on the deck.
+const HOOK_DOWN := deg_to_rad(52.0)
+
+## World position of the hook point, where it is now on its arc: what meets
+## the arrestor wires.
 func hook_tip() -> Vector3:
-	var local: Vector3 = _model.get("hook_tip", Vector3(0, -1.0, 6.0))
-	var drop := Vector3(0, -sin(deg_to_rad(52.0)) * 2.5 * hook_anim, -0.6 * hook_anim)
-	return global_transform * (local + drop)
+	var hk := _part("hook")
+	if hk == null:
+		return global_transform * Vector3(0, -1.0, 6.0)
+	var l: float = float(_model.get("hook_len", 2.5))
+	var a: float = _hook_swing() * hook_anim
+	return global_transform * (hk.position + Vector3(0.0, -l * sin(a) - 0.14, l * cos(a)))
+
+## Where the hook's point is with it all the way down, in the aeroplane's own
+## frame: what a carrier approach is flown for (`PlayerJet._land_slope`).
+func _hook_local() -> Vector3:
+	var hk := _part("hook")
+	if hk == null:
+		return Vector3(0, -1.0, 6.0)
+	var l: float = float(_model.get("hook_len", 2.5))
+	var a: float = _hook_swing()
+	return hk.position + Vector3(0.0, -l * sin(a) - 0.14, l * cos(a))
+
+var _hook_max := -1.0
+
+## As far as the hook swings: down to the ground under the wheels and no
+## further, so on the deck its point rides the deck instead of going through.
+func _hook_swing() -> float:
+	if _hook_max >= 0.0:
+		return _hook_max
+	_hook_max = HOOK_DOWN
+	var hk := _part("hook")
+	if hk == null:
+		return _hook_max
+	var ground := INF
+	for g in spec.get("gear", []):
+		ground = minf(ground, float((g["pos"] as Vector3).y) - float(g.get("r", 0.4)))
+	if ground < INF:
+		var l: float = float(_model.get("hook_len", 2.5))
+		var drop: float = hk.position.y - ground - 0.14
+		if drop > 0.0 and drop < l:
+			_hook_max = minf(HOOK_DOWN, asin(drop / l))
+	return _hook_max
 
 func has_canopy() -> bool:
 	return _model.has("canopy")
@@ -637,10 +708,12 @@ func _animate(delta: float) -> void:
 		var lift: float = float(door_n.get_meta("lift", 1.0))
 		door_n.position = (door_n.get_meta("rest") as Vector3) + Vector3(0, lift * 0.6 * dk, 0)
 		door_n.scale = Vector3(1.0 - 0.18 * dk, 1.0 - 0.6 * dk, 1.0)
+	_animate_stovl(delta)
 	hook_anim = move_toward(hook_anim, 1.0 if hook_down else 0.0, delta / 1.4)
 	var hook_n := _part("hook")
 	if hook_n != null:
-		hook_n.rotation.x = deg_to_rad(-52.0) * hook_anim
+		# down is a turn about +x: it takes the shank's aft end (+z) below
+		hook_n.rotation.x = _hook_swing() * hook_anim
 	canopy_anim = move_toward(canopy_anim, 1.0 if canopy_open else 0.0, delta / 2.6)
 	var canopy_n := _part("canopy")
 	if canopy_n != null:
@@ -1126,6 +1199,11 @@ func _autoflown() -> bool:
 func can_autoland() -> bool:
 	return has_method("_fly_autoland")
 
+## Whether this airframe lands on a carrier, and the autoland may take it to
+## one: on the wires with a hook (`JetSpec.CARRIER`).
+func carrier_ok() -> bool:
+	return String(spec.get("carrier", "")) == "hook"
+
 ## Engage, or change mode. Engaging captures the altitude you are at, which is
 ## what "hold" means to a pilot: it holds THIS, not some number typed in.
 func set_autopilot(mode: String) -> void:
@@ -1155,14 +1233,15 @@ func set_autopilot(mode: String) -> void:
 				# AUTO is resolved here and kept, so the field does not change
 				# under it as the nearest one changes on the way there
 				if Airbase.pick.is_empty():
-					var ap := Airbase.approach_for(get_tree(), global_position)
+					var ap := Airbase.approach_for(get_tree(), global_position, carrier_ok())
 					if not ap.is_empty():
 						Airbase.pick = {"base": ap["base"], "end": ap["end"]}
 				if Airbase.pick.is_empty():
 					ap_mode = ""
 					_ap_say("no runway to land on")
 				else:
-					_ap_say("autopilot: landing at %s" % Airbase.pick_label(get_tree(), global_position))
+					_ap_say("autopilot: landing at %s" % Airbase.pick_label(get_tree(), global_position,
+						carrier_ok()))
 		_:
 			_ap_say("autopilot off")
 
@@ -1685,37 +1764,37 @@ func _forces(state: PhysicsDirectBodyState3D) -> void:
 			thrust, _dbg_lift, _dbg_drag, cl, cd, q, contacts, str(torque.round())])
 		print("     mass=%.0f  vel=%.2f  step=%.5f" % [mass, state.linear_velocity.length(), state.step])
 		print("     gear total=%s  fwd=%9.0f  av=%s" % [str(_dbg_gear.round()), _dbg_gear_fwd, str(state.angular_velocity)])
-	# arrestor wire: a hook crossing a wire on the deck stops you in ~90 m
+	# Arrestor wires: the hook crossing one on a carrier's landing area stops
+	# the aeroplane in about ninety metres -- relative to the ship, which may
+	# be steaming into the wind under it.
 	if trapped:
-		var spd := state.linear_velocity.length()
+		var ship_v: Vector3 = _trap_cv.velocity() if is_instance_valid(_trap_cv) else Vector3.ZERO
+		var rel: Vector3 = state.linear_velocity - ship_v
+		var spd := rel.length()
 		_trap_t += state.step
 		if spd > 1.2:
-			force += -state.linear_velocity.normalized() * mass * 9.81 * 3.6
+			force += -rel.normalized() * mass * 9.81 * 3.6
 		if spd < 1.5 or _trap_t > 6.0:
 			trapped = false
-	elif hook_anim > 0.75 and on_ground and speed > 12.0 and not Sim.decks.is_empty():
+	elif hook_anim > 0.75 and not Sim.decks.is_empty():
 		var tip := hook_tip()
-		for d in Sim.decks:
-			var l := Sim.deck_local(d, tip.x, tip.z)
-			if absf(l.x) > 26.0:
-				continue
-			for wz in [-52.0, -38.0, -24.0, -10.0]:
-				if (_prev_hook_z - wz) * (l.y - wz) < 0.0:
-					trapped = true
-					_trap_t = 0.0
-					Effects.dust(get_tree().current_scene, tip, 2.0)
-					Sfx.play_at(get_tree().current_scene, "thump", tip, -2.0, 0.8)
-					if is_in_group("player"):
-						Sim.report("TRAPPED — wire %d" % ([-52.0, -38.0, -24.0, -10.0].find(wz) + 1),
-							Sim.Ev.GOOD)
-					break
-			_prev_hook_z = l.y
-			break
-	elif not Sim.decks.is_empty():
-		var tip2 := hook_tip()
-		for d in Sim.decks:
-			_prev_hook_z = Sim.deck_local(d, tip2.x, tip2.z).y
-			break
+		var cv: Carrier = Carrier.under(get_tree(), tip)
+		if cv == null:
+			_prev_hook = Vector3(0.0, 99.0, -1e9)
+		else:
+			var now: Vector3 = cv.on_strip(tip)
+			var wire: int = Carrier.wire_crossed(_prev_hook, now) \
+				if (state.linear_velocity - cv.velocity()).length() > 12.0 else 0
+			_prev_hook = now
+			if wire > 0:
+				trapped = true
+				_trap_cv = cv
+				_trap_t = 0.0
+				last_trap_wire = wire
+				Effects.dust(get_tree().current_scene, tip, 2.0)
+				Sfx.play_at(get_tree().current_scene, "thump", tip, -2.0, 0.8)
+				if is_in_group("player"):
+					Sim.report("TRAPPED — %d wire" % wire, Sim.Ev.GOOD)
 
 	# Load factor, worked out once everything is in the force sum. An
 	# accelerometer strapped to the pilot reads the whole non-gravitational

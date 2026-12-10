@@ -43,6 +43,9 @@ var _note: Label
 var _name_edit: LineEdit
 var _primary: OptionButton
 var _second: OptionButton
+var _side: OptionButton
+## Which of the three is on the bench: 0 the primary, 1 the second, 2 the
+## sidearm.
 var _bench := 0
 var _bench_btns: Array = []
 var _sight: OptionButton
@@ -313,8 +316,9 @@ func _refresh_class_cards() -> void:
 		(d["name"] as Label).text = String(c["name"])
 		(d["art"] as WeaponArt).ids = [String(c["primary"]), String(c["second"])]
 		(d["art"] as WeaponArt).queue_redraw()
-		(d["weapons"] as Label).text = "%s  +  %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
-			String(Firearm.spec(String(c["second"]))["name"])]
+		(d["weapons"] as Label).text = "%s  +  %s  +  %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
+			String(Firearm.spec(String(c["second"]))["name"]),
+			String(Firearm.spec(Firearm.sidearm_of(c))["name"])]
 		(d["note"] as Label).text = String(c.get("note", ""))
 		var on: bool = i == CqbMatch.class_pick
 		var b: Button = _class_btns[i]
@@ -341,13 +345,14 @@ func _build_gunsmith_page() -> Control:
 	left.add_child(_label("WEAPONS", 12, DIM))
 	_primary = _choice(left, "PRIMARY", LONG)
 	_second = _choice(left, "SECOND", SECOND)
+	_side = _choice(left, "SIDEARM", Firearm.SIDEARMS)
 	left.add_child(_label("ON THE BENCH", 12, DIM))
 	var bench := HBoxContainer.new()
 	bench.add_theme_constant_override("separation", 6)
 	left.add_child(bench)
-	for bi in 2:
+	for bi in 3:
 		var bb := Button.new()
-		bb.custom_minimum_size = Vector2(145, 34)
+		bb.custom_minimum_size = Vector2(96, 34)
 		bb.add_theme_font_size_override("font_size", 12)
 		bb.clip_text = true
 		bb.pressed.connect(_to_bench.bind(bi))
@@ -714,6 +719,7 @@ func _pick(i: int) -> void:
 	_filling = true
 	_primary.select(maxi(LONG.find(String(c["primary"])), 0))
 	_second.select(maxi(SECOND.find(String(c["second"])), 0))
+	_side.select(maxi(Firearm.SIDEARMS.find(Firearm.sidearm_of(c)), 0))
 	_name_edit.text = String(c["name"])
 	_filling = false
 	_note.text = String(c.get("note", ""))
@@ -728,9 +734,18 @@ func _renamed(t: String) -> void:
 	_refresh_class_cards()
 	_refresh_summary()
 
-## The weapon that is on the bench: the class's primary or its second.
+## The weapon that is on the bench: the class's primary, its second or its
+## sidearm.
 func _bench_id(c: Dictionary) -> String:
-	return String(c["second"] if _bench == 1 else c["primary"])
+	return _slot_id(c, _bench)
+
+func _slot_id(c: Dictionary, k: int) -> String:
+	match k:
+		1:
+			return String(c["second"])
+		2:
+			return Firearm.sidearm_of(c)
+	return String(c["primary"])
 
 ## Put one of the two on the bench and show how it is fitted.
 func _to_bench(which: int) -> void:
@@ -738,27 +753,33 @@ func _to_bench(which: int) -> void:
 	var c: Dictionary = CqbMatch.kit_classes()[CqbMatch.class_pick]
 	for k in _bench_btns.size():
 		var b: Button = _bench_btns[k]
-		b.text = String(Firearm.spec(String(c["second"] if k == 1 else c["primary"]))["name"])
+		b.text = String(Firearm.spec(_slot_id(c, k))["name"])
 		var on: bool = k == _bench
 		for st in ["normal", "hover", "pressed", "focus"]:
 			b.add_theme_stylebox_override(st, _box(CARD_HI if on else CARD, GOOD if on else EDGE, 6, 2 if on else 1))
 	var id: String = _bench_id(c)
 	var g: Dictionary = Firearm.spec(id)
 	var s: Dictionary = Firearm.setup_for(c, id)
-	var bare: bool = g.has("launcher") or bool(g.get("hand", false))
+	var hand: bool = bool(g.get("hand", false))
+	var bare: bool = g.has("launcher") or hand
+	# a hand gun takes a longer magazine but no grip; a revolver neither
+	var no_mag: bool = g.has("launcher") or bool(g.get("revolver", false))
 	_filling = true
+	# a pistol's sight is its own or a red dot on the slide: no glass
+	for si in Firearm.SIGHTS.size():
+		_sight.set_item_disabled(si, hand and not Firearm.HAND_SIGHTS.has(Firearm.SIGHTS[si]))
 	_sight.select(maxi(Firearm.SIGHTS.find(String(s["sight"])), 0))
 	_quiet.button_pressed = bool(s["quiet"]) and Firearm.can_suppress(g)
 	_grip.button_pressed = bool(s["grip"]) and not bare
-	_mag.button_pressed = bool(s["mag"]) and not bare
+	_mag.button_pressed = bool(s["mag"]) and not no_mag
 	var shot: bool = Firearm.is_shotgun(g)
 	_choke.select(maxi(Firearm.CHOKES.find(String(s.get("choke", "none"))), 0) if shot else 0)
 	_slug.button_pressed = bool(s.get("slug", false)) and shot
 	_filling = false
-	_sight.disabled = bare
+	_sight.disabled = g.has("launcher")
 	_quiet.disabled = not Firearm.can_suppress(g)
 	_grip.disabled = bare
-	_mag.disabled = bare
+	_mag.disabled = no_mag
 	_choke.disabled = not shot
 	_slug.disabled = not shot
 	_show_stats(c)
@@ -769,15 +790,24 @@ func _weapon_changed() -> void:
 		return
 	var c: Dictionary = CqbMatch.kit_classes()[CqbMatch.class_pick]
 	var was_primary: String = String(c["primary"])
+	var was_side: String = Firearm.sidearm_of(c)
 	c["primary"] = LONG[_primary.selected]
 	c["second"] = SECOND[_second.selected]
-	if c["second"] == c["primary"]:
+	c["side"] = Firearm.SIDEARMS[_side.selected]
+	# three different weapons: a machine pistol as the second and the same
+	# one as the sidearm would be one gun in two slots
+	if c["second"] == c["primary"] or c["second"] == c["side"]:
 		c["second"] = "smg" if c["primary"] != "smg" else "carbine"
 		_filling = true
 		_second.select(SECOND.find(String(c["second"])))
 		_filling = false
 	_refresh_class_cards()
-	_to_bench(0 if String(c["primary"]) != was_primary else 1)
+	if String(c["primary"]) != was_primary:
+		_to_bench(0)
+	elif String(c["side"]) != was_side:
+		_to_bench(2)
+	else:
+		_to_bench(1)
 
 ## Something on the bench was changed: write it into that weapon's own setup.
 func _changed() -> void:
@@ -821,7 +851,8 @@ func _show_stats(c: Dictionary) -> void:
 	var base: Dictionary = Firearm.spec(id)
 	var setup: Dictionary = Firearm.setup_for(c, id)
 	var g: Dictionary = Firearm.fitted(id, setup) if not base.has("launcher") else base
-	_stats.text = "%s\n\n%s" % [_stat_lines(c, String(c["primary"])), _stat_lines(c, String(c["second"]))]
+	_stats.text = "%s\n\n%s\n\n%s" % [_stat_lines(c, String(c["primary"])), _stat_lines(c, String(c["second"])),
+		_stat_lines(c, Firearm.sidearm_of(c))]
 	_show_on_stand(g, bool(setup.get("quiet", false)) and Firearm.can_suppress(base))
 	# the bars, against the hardest hitter, the fastest and so on in the kit
 	var dmg: float = float(g.get("dmg", 0.0)) * float(g.get("pellets", 1))
@@ -898,8 +929,9 @@ func _refresh_summary() -> void:
 	var ride: String = "" if picked.is_empty() or picked[0] == 0 else \
 		"   in a " + _rides.get_item_text(picked[0]).get_slice(" — ", 0)
 	_sum_class.text = String(c["name"]) + ride
-	_sum_weapons.text = "%s   +   %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
-		String(Firearm.spec(String(c["second"]))["name"])]
+	_sum_weapons.text = "%s   +   %s   +   %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
+		String(Firearm.spec(String(c["second"]))["name"]),
+		String(Firearm.spec(Firearm.sidearm_of(c))["name"])]
 	for ch in _sum_streaks.get_children():
 		ch.queue_free()
 	for k in Killstreaks.chosen_streaks():

@@ -118,14 +118,29 @@ func _build_vehicle() -> Array:
 	# The carrier's bridge. Nothing to shoot, so the page is her sensor and the
 	# ship handling -- it used to be the aeroplane's page, stores and all, for
 	# a jet parked two hundred kilometres away.
-	if vehicle is Carrier:
-		var cv := vehicle as Carrier
+	# The amphibious ship's the same, and her well: the ballast that takes
+	# her down until the sea comes in over its floor, and the stern gate.
+	if vehicle is Vessel:
+		var cv := vehicle as Vessel
 		out.append({"id": "sensor", "label": "Sensor page", "note": "RMB"})
 		out.append({"id": "allstop", "label": "All stop",
 			"note": "%.0f%%" % (cv.telegraph * 100.0)})
 		out.append({"id": "amidships", "label": "Helm amidships",
 			"note": "%+0.2f" % cv.helm})
+		if cv is AmphibShip:
+			var am := cv as AmphibShip
+			out.append({"id": "ballast", "label": "Ballast",
+				"note": ("FLOODED %.1f m" % am.well_depth()) if am.ballast >= 0.999 and am.ballast_down
+					else ("FLOODING %d%%" % int(am.ballast * 100.0)) if am.ballast_down
+					else ("PUMPING %d%%" % int(am.ballast * 100.0)) if am.ballast > 0.001
+					else "UP — WELL DRY"})
+			out.append({"id": "gate", "label": "Stern gate",
+				"note": ("DOWN" if am.gate >= 0.999 else "LOWERING") if am.gate_open
+					else ("UP" if am.gate <= 0.001 else "RAISING")})
 		out.append({"id": "dismount", "label": "Hand over the conn", "note": "U"})
+		return out
+	if vehicle is LandingCraft:
+		out.append({"id": "dismount", "label": "Get out", "note": "U"})
 		return out
 	var tk := vehicle as Tank
 	if tk != null and tk.has_sight():
@@ -249,12 +264,11 @@ func _build() -> Array:
 static func land_note(a: Aircraft) -> String:
 	var tree := a.get_tree()
 	var at := a.global_position
-	var lbl := Airbase.pick_label(tree, at)
-	var ap := Airbase.approach_for(tree, at)
+	var lbl := Airbase.pick_label(tree, at, a.carrier_ok())
+	var ap := Airbase.approach_for(tree, at, a.carrier_ok())
 	if ap.is_empty():
 		return lbl
-	var ab: Airbase = ap["base"]
-	var aim: Vector3 = ab.to_global(Airbase.aim_for(int(ap["end"])))
+	var aim: Vector3 = Airbase.aim_world(ap["base"], int(ap["end"]))
 	return "%s  %.0f km" % [lbl, at.distance_to(aim) * 0.001]
 
 func _unhandled_input(e: InputEvent) -> void:

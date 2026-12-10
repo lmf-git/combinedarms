@@ -288,6 +288,208 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
 			shin_r = kn
 			foot_r = an
 
+# ------------------------------------------------------------- the dead
+## Drawn as one of the dead (`Zombie`): ordinary clothes on an ordinary body,
+## no helmet, no plate carrier, no kit -- and what has happened to him since.
+## The joints are the same as `build`'s, so the hits, the ragdoll and the
+## animation all work on him unchanged.
+##
+## `look`: "shirt", "trousers", "skin", "hair" (alpha 0 for none), "shoes",
+## "jacket" (alpha 0 for none), "short" sleeves, "bulk" (girth), "height",
+## "lost" (any of "hand_l", "hand_r", "fore_l", "fore_r"), "wounds" (how
+## many), "seed".
+var civilian := false
+## Which parts he no longer has: see `look["lost"]`.
+var lost := {}
+## How many wounds were drawn on him, for the harness.
+var wound_count := 0
+const BLOOD := Color(0.30, 0.03, 0.02)
+const BLOOD_DRY := Color(0.20, 0.06, 0.04)
+const BONE := Color(0.82, 0.78, 0.66)
+
+func build_civilian(look: Dictionary) -> void:
+	civilian = true
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(look.get("seed", 1))
+	var shirt: Color = look.get("shirt", Color(0.4, 0.4, 0.45))
+	var legs: Color = look.get("trousers", Color(0.2, 0.22, 0.3))
+	var skin: Color = look.get("skin", Color(0.55, 0.55, 0.47))
+	var hair: Color = look.get("hair", Color(0, 0, 0, 0))
+	var shoes: Color = look.get("shoes", Color(0.12, 0.10, 0.09))
+	var jacket: Color = look.get("jacket", Color(0, 0, 0, 0))
+	var short: bool = bool(look.get("short", false))
+	var bulk: float = float(look.get("bulk", 1.0))
+	for k in look.get("lost", []):
+		lost[String(k)] = true
+	_hand_col = skin
+	scale = Vector3.ONE * STATURE * float(look.get("height", 1.0))
+	hips = _joint(self, Vector3(0, 0.92, 0), "Hips")
+	hips.add_child(_cap(0.12, 0.38, Vector3(0, 0.05, 0), legs, Vector3(1.0 * bulk, 1.0, 0.78 * bulk),
+		Vector3(0, 0, PI * 0.5)))
+	torso = _joint(hips, Vector3(0, 0.12, 0), "Torso")
+	torso.add_child(_cap(0.19, 0.50, Vector3(0, 0.23, 0), shirt, Vector3(1.0 * bulk, 1.0, 0.64 * bulk)))
+	if jacket.a > 0.0:
+		# open down the front: the shirt shows in a strip between the sides
+		for sx in [-1.0, 1.0]:
+			torso.add_child(_cap(0.12, 0.50, Vector3(sx * 0.09 * bulk, 0.24, 0.01), jacket,
+				Vector3(1.0 * bulk, 1.0, 0.70 * bulk)))
+	# a belt at the waist
+	torso.add_child(_cap(0.18, 0.04, Vector3(0, 0.01, 0), Color(0.10, 0.08, 0.07),
+		Vector3(1.05 * bulk, 1.0, 0.68 * bulk)))
+	var neck := _cap(0.055, 0.14, Vector3(0, 0.55, 0), skin)
+	torso.add_child(neck)
+	head = _joint(torso, Vector3(0, 0.56, 0), "Head")
+	head.add_child(_ball(0.105, Vector3(0, 0.115, -0.005), skin, Vector3(0.92, 1.08, 1.0)))
+	if hair.a > 0.0:
+		head.add_child(_ball(0.112, Vector3(0, 0.15, 0.012), hair, Vector3(0.95, 0.9, 1.04), true))
+	# eyes gone milky, a jaw hanging open
+	for ex in [-0.035, 0.035]:
+		head.add_child(_ball(0.016, Vector3(ex, 0.135, -0.093), Color(0.78, 0.80, 0.70)))
+	head.add_child(_bit(Vector3(0.05, 0.03, 0.02), Vector3(0, 0.055, -0.094), Color(0.12, 0.03, 0.03)))
+	_head_meshes = head.get_children()
+	_head_meshes.append(neck)
+	for s in [-1.0, 1.0]:
+		var key: String = "_l" if s < 0 else "_r"
+		var sleeve: Color = jacket if jacket.a > 0.0 else shirt
+		var sh := _joint(torso, Vector3(s * 0.25, 0.44, 0), "Shoulder")
+		sh.add_child(_ball(0.07, Vector3(0, -0.01, 0), sleeve))
+		if short and jacket.a <= 0.0:
+			sh.add_child(_cap(0.06, 0.16, Vector3(0, -0.07, 0), sleeve))
+			sh.add_child(_cap(0.052, 0.30, Vector3(0, -0.16, 0), skin))
+		else:
+			sh.add_child(_cap(0.058, 0.33, Vector3(0, -0.15, 0), sleeve))
+		var fo := _joint(sh, Vector3(0, -0.30, 0), "Elbow")
+		var hand: Dictionary = {}
+		if lost.has("fore" + key):
+			# gone at the elbow: a ragged end, the bone showing
+			fo.add_child(_ball(0.055, Vector3.ZERO, BLOOD))
+			fo.add_child(_cap(0.018, 0.07, Vector3(0, -0.03, 0), BONE))
+		else:
+			var bare: bool = short and jacket.a <= 0.0
+			fo.add_child(_ball(0.052, Vector3.ZERO, skin if bare else sleeve))
+			fo.add_child(_cap(0.048, 0.29, Vector3(0, -0.13, 0), skin if bare else sleeve))
+			if lost.has("hand" + key):
+				fo.add_child(_ball(0.04, Vector3(0, -0.275, 0), BLOOD))
+				fo.add_child(_cap(0.014, 0.05, Vector3(0, -0.30, 0), BONE))
+			else:
+				hand = _build_hand(fo, s)
+				_show_fingers(hand, false)
+		if s < 0:
+			arm_l = sh
+			fore_l = fo
+			_hand_l = hand
+		else:
+			arm_r = sh
+			fore_r = fo
+			_hand_r = hand
+	for s in [-1.0, 1.0]:
+		var hp := _joint(hips, Vector3(s * 0.11, -0.04, 0), "Hip")
+		hp.add_child(_cap(0.082 * maxf(bulk, 0.9), 0.48, Vector3(0, -0.21, 0), legs))
+		var kn := _joint(hp, Vector3(0, -0.44, 0), "Knee")
+		kn.add_child(_ball(0.07, Vector3.ZERO, legs))
+		kn.add_child(_cap(0.064, 0.44, Vector3(0, -0.20, 0), legs))
+		var an := _joint(kn, Vector3(0, -0.44, 0), "Ankle")
+		an.add_child(_bit(Vector3(0.10, 0.04, 0.25), Vector3(0, -0.028, -0.05), shoes))
+		an.add_child(_cap(0.052, 0.12, Vector3(0, 0.04, 0.0), shoes))
+		if s < 0:
+			leg_l = hp
+			shin_l = kn
+			foot_l = an
+		else:
+			leg_r = hp
+			shin_r = kn
+			foot_r = an
+	# What was done to him: bites and tears, dark and wet or old and dry, and
+	# the clothes torn open over some of them.
+	var n: int = int(look.get("wounds", 0))
+	var spots: Array = [
+		[torso, Vector3(0.0, 0.25, -0.12), 0.09], [torso, Vector3(0.12, 0.35, -0.10), 0.07],
+		[torso, Vector3(-0.13, 0.15, -0.10), 0.08], [torso, Vector3(0.0, 0.30, 0.12), 0.09],
+		[torso, Vector3(0.10, 0.48, -0.06), 0.05], [head, Vector3(0.07, 0.11, -0.05), 0.04],
+		[head, Vector3(-0.06, 0.18, 0.04), 0.05], [hips, Vector3(0.10, 0.02, -0.09), 0.06],
+		[arm_l, Vector3(0.0, -0.18, -0.05), 0.05], [arm_r, Vector3(0.0, -0.12, -0.05), 0.05],
+		[fore_l, Vector3(0.0, -0.12, -0.04), 0.04], [fore_r, Vector3(0.0, -0.15, -0.04), 0.04],
+		[leg_l, Vector3(0.0, -0.20, -0.07), 0.06], [shin_r, Vector3(0.0, -0.15, -0.06), 0.05],
+		[torso, Vector3(0.0, 0.53, -0.05), 0.05],
+	]
+	for i in n:
+		var sp: Array = spots[rng.randi() % spots.size()]
+		var at: Vector3 = sp[1] + Vector3(rng.randf_range(-0.03, 0.03), rng.randf_range(-0.04, 0.04), 0.0)
+		var r: float = float(sp[2]) * rng.randf_range(0.7, 1.3)
+		var parent: Node3D = sp[0]
+		if rng.randf() < 0.4 and parent != head:
+			# torn: skin through the hole, with the wound in it
+			parent.add_child(_ball(r * 1.3, at * 1.02, skin, Vector3(1.0, 1.2, 0.35)))
+		parent.add_child(_ball(r, at * 1.05, BLOOD if rng.randf() < 0.6 else BLOOD_DRY,
+			Vector3(1.0, rng.randf_range(0.8, 1.6), 0.35)))
+		wound_count += 1
+	# and down the front, where it ran
+	if rng.randf() < 0.6:
+		torso.add_child(_bit(Vector3(0.10, 0.22, 0.01), Vector3(rng.randf_range(-0.06, 0.06), 0.30, -0.125),
+			BLOOD_DRY))
+		wound_count += 1
+
+## The dead, moving: 0 a man, 1 the full shamble.
+var shamble := 0.0
+## What his arms do: 0 both out in front reaching, 1 one reaching and one
+## hanging, 2 both hanging, 3 swinging loose.
+var arms_style := 0
+## The leg he drags: -1 the left, 1 the right, 0 neither.
+var limp := 0.0
+## Which way his head has fallen, and how far.
+var loll := 0.0
+var _undead_t := 0.0
+
+## Laid over whatever the stride and stance have made of him: hunched, head
+## gone over to one side and wobbling, a lurch onto the bad leg, and the arms
+## up after something or hanging dead. A bite brings both arms in and the
+## head down to it.
+func _undead(delta: float, moving: bool) -> void:
+	_undead_t += delta
+	var w: float = shamble
+	var t: float = _undead_t
+	var bite: float = 0.0
+	if in_action == "stab":
+		bite = sin(clampf(in_action_t, 0.0, 1.0) * PI)
+	var lurch: float = sin(_gait_ph) if moving else sin(t * 1.1) * 0.3
+	hips.transform.basis = Basis(Vector3.BACK, (lurch * 0.09 + limp * 0.06) * w) * hips.transform.basis
+	if moving and limp != 0.0:
+		# down onto the bad leg every time it takes him
+		hips.position.y -= maxf(lurch * limp, 0.0) * 0.05 * w
+	torso.transform.basis = Basis(Vector3.RIGHT, (-0.30 - 0.25 * bite) * w) \
+		* Basis(Vector3.BACK, (loll * 0.12 - lurch * 0.06) * w) * torso.transform.basis
+	head.transform.basis = Basis(Vector3.BACK, (loll * 0.45 + sin(t * 1.7) * 0.10) * w) \
+		* Basis(Vector3.RIGHT, (0.12 + sin(t * 0.8) * 0.07 + 0.25 * bite) * w) * head.transform.basis
+	for side in [-1.0, 1.0]:
+		var arm: Node3D = arm_l if side < 0.0 else arm_r
+		var fore: Node3D = fore_l if side < 0.0 else fore_r
+		var reach: bool = arms_style == 0 or (arms_style == 1 and side > 0.0)
+		var ph: float = t * 1.3 + (0.0 if side < 0.0 else 1.7)
+		var up: float
+		var out: float
+		var bend: float
+		if reach:
+			# out in front at chest height, rising and falling, clawing
+			up = 1.25 + sin(ph) * 0.12 + lurch * 0.08 * side
+			out = -side * (0.06 + sin(ph * 0.7) * 0.05)
+			bend = 0.25 + maxf(sin(ph * 1.6), 0.0) * 0.35
+		elif arms_style == 3:
+			# swung loose by the lurch, nothing in them
+			up = lurch * side * 0.45 + 0.15
+			out = -side * 0.10
+			bend = 0.15
+		else:
+			# hanging dead at his side
+			up = 0.04 + lurch * side * 0.12
+			out = -side * 0.14
+			bend = 0.08 + sin(ph) * 0.04
+		# a bite: both hands come in for him whatever they were doing
+		up = lerpf(up, 1.45, bite)
+		out = lerpf(out, side * 0.12, bite)
+		bend = lerpf(bend, 0.5, bite)
+		arm.rotation = arm.rotation.lerp(Vector3(up, 0.0, out), w)
+		fore.rotation = fore.rotation.lerp(Vector3(bend, 0.0, 0.0), w)
+
 # ------------------------------------------------------------------ hands
 # A hand is a wrist, a palm, four fingers of three joints and a thumb of two.
 # Holding something, the wrist is turned to it and each finger is curled round
@@ -298,6 +500,8 @@ const FINGER_LEN := [0.040, 0.028, 0.022]
 const FINGER_AT := [-0.030, -0.010, 0.010, 0.030]
 const FINGER_R := 0.0095
 var _hand_l: Dictionary = {}
+## What the hands are drawn in: gloves, or a civilian's bare skin.
+var _hand_col := GLOVE
 ## Under a canopy: where each hand has hold of a riser, left then right, in
 ## world space. Empty otherwise. The owner hangs the rigging off these.
 var risers: Array = []
@@ -308,7 +512,7 @@ const FINGER_NEAR := 30.0
 func _build_hand(fo: Node3D, side: float) -> Dictionary:
 	var wrist := _joint(fo, Vector3(0, -0.275, 0), "Wrist")
 	var palm := _joint(wrist, Vector3(0, -0.05, 0), "Palm")
-	palm.add_child(_cap(0.022, 0.095, Vector3(0, -0.005, 0), GLOVE, Vector3(1.9, 1.0, 0.85)))
+	palm.add_child(_cap(0.022, 0.095, Vector3(0, -0.005, 0), _hand_col, Vector3(1.9, 1.0, 0.85)))
 	var fingers: Array = []
 	for fx in FINGER_AT:
 		var chain: Array = []
@@ -317,7 +521,7 @@ func _build_hand(fo: Node3D, side: float) -> Dictionary:
 		for k in FINGER_LEN.size():
 			var j := _joint(parent, at, "Finger")
 			var ln: float = FINGER_LEN[k] * (0.85 if absf(fx) > 0.02 else 1.0)
-			j.add_child(_cap(FINGER_R * (1.0 - 0.1 * k), ln + FINGER_R, Vector3(0, -ln * 0.5, 0), GLOVE))
+			j.add_child(_cap(FINGER_R * (1.0 - 0.1 * k), ln + FINGER_R, Vector3(0, -ln * 0.5, 0), _hand_col))
 			chain.append(j)
 			parent = j
 			at = Vector3(0, -ln, 0)
@@ -326,10 +530,10 @@ func _build_hand(fo: Node3D, side: float) -> Dictionary:
 	var tside: float = -side
 	var t1 := _joint(palm, Vector3(tside * 0.040, -0.005, -0.012), "Thumb")
 	t1.rotation = Vector3(0.0, 0.0, tside * 0.75)
-	t1.add_child(_cap(0.011, 0.045, Vector3(0, -0.018, 0), GLOVE))
+	t1.add_child(_cap(0.011, 0.045, Vector3(0, -0.018, 0), _hand_col))
 	var t2 := _joint(t1, Vector3(0, -0.036, 0), "Thumb")
-	t2.add_child(_cap(0.010, 0.036, Vector3(0, -0.014, 0), GLOVE))
-	var mitt := _cap(0.03, 0.12, Vector3(0, -0.075, 0.0), GLOVE, Vector3(1.5, 1.0, 1.0))
+	t2.add_child(_cap(0.010, 0.036, Vector3(0, -0.014, 0), _hand_col))
+	var mitt := _cap(0.03, 0.12, Vector3(0, -0.075, 0.0), _hand_col, Vector3(1.5, 1.0, 1.0))
 	mitt.visible = false
 	wrist.add_child(mitt)
 	return {"wrist": wrist, "palm": palm, "fingers": fingers, "thumb": [t1, t2],
@@ -444,10 +648,25 @@ func lowest_foot() -> float:
 ## Hide just the head (and neck) so the same body and animation can be used in
 ## first person. The chest, arms and legs stay: the eye is in the head, clear of
 ## them, so looking down shows your own body and the weapon sits on it.
+##
+## Hidden by drawing it into the shadow pass only: still there for the sun, so
+## the shadow on the ground has a head on it, and nothing in front of the eye.
 func set_head_visible(v: bool) -> void:
+	var mode := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if v \
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 	for m in _head_meshes:
-		if is_instance_valid(m):
-			m.visible = v
+		if is_instance_valid(m) and m is Node3D:
+			_shadow_only(m as Node3D, mode)
+
+## The same down through a helmet, goggles, anything worn on the head.
+static func _shadow_only(n: Node3D, mode: GeometryInstance3D.ShadowCastingSetting) -> void:
+	var g := n as GeometryInstance3D
+	if g != null:
+		g.visible = true
+		g.cast_shadow = mode
+	for c in n.get_children():
+		if c is Node3D:
+			_shadow_only(c as Node3D, mode)
 
 # --------------------------------------------------------------------------
 func pose_idle() -> void:
@@ -720,11 +939,12 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 		[torso.to_global(Vector3(0, 0.08, 0)), torso.to_global(Vector3(0, 0.42, 0)), 0.19, 1.0],
 		[hips.to_global(Vector3(0, -0.02, 0)), hips.to_global(Vector3(0, 0.12, 0)), 0.15, 1.0],
 	]
-	for pr in [[arm_l, fore_l], [arm_r, fore_r]]:
+	for pr in [[arm_l, fore_l, "fore_l"], [arm_r, fore_r, "fore_r"]]:
 		var sh: Node3D = pr[0]
 		var el: Node3D = pr[1]
 		parts.append([sh.global_position, el.global_position, 0.065, 0.75])
-		parts.append([el.global_position, el.to_global(Vector3(0, -ARM_2, 0)), 0.06, 0.75])
+		if not lost.has(pr[2]):
+			parts.append([el.global_position, el.to_global(Vector3(0, -ARM_2, 0)), 0.06, 0.75])
 	for pr in [[leg_l, shin_l, foot_l], [leg_r, shin_r, foot_r]]:
 		parts.append([(pr[0] as Node3D).global_position, (pr[1] as Node3D).global_position, 0.09, 0.75])
 		parts.append([(pr[1] as Node3D).global_position, (pr[2] as Node3D).global_position, 0.075, 0.75])
@@ -1328,7 +1548,7 @@ func _procedural_legs(delta: float, speed: float) -> void:
 	var fwd_part: float = maxf(-_step_dir.z, 0.0)
 	# steps a second: brisker the faster he goes, a little slower crouched
 	var cad: float = clampf(1.65 + 0.27 * speed, 1.8, 3.4) * (0.86 if in_crouch else 1.0) \
-		* lerpf(1.3, 1.0, fwd_part)
+		* lerpf(1.3, 1.0, fwd_part) * lerpf(1.0, 0.72, shamble)
 	var cyc: float = speed * 2.0 / cad          # ground covered in a cycle (two steps)
 	# the planted foot can only go so far under him before the leg runs out;
 	# past that he is in the air between steps, which is a jog
@@ -1339,9 +1559,10 @@ func _procedural_legs(delta: float, speed: float) -> void:
 	_step_ph = fposmod(_step_ph + delta * cad * 0.5, 1.0)
 	_gait_ph = _step_ph * TAU
 	_gait_k = {"jog": jog, "run": run, "duty": duty, "fwd": fwd_part}
-	var lift_h: float = (lerpf(0.07, 0.15, jog) + 0.08 * run) * (0.8 if in_crouch else 1.0)
+	var lift_h: float = (lerpf(0.07, 0.15, jog) + 0.08 * run) * (0.8 if in_crouch else 1.0) \
+		* lerpf(1.0, 0.55, shamble)
 	var raise: float = CROUCH_DROP if in_crouch else 0.0
-	var width: float = lerpf(0.105, 0.08, jog)
+	var width: float = lerpf(0.105, 0.08, jog) + 0.05 * shamble
 	var tgt: Array = [Vector3.ZERO, Vector3.ZERO]
 	var down: Array = [false, false]
 	for i in 2:
@@ -1376,6 +1597,10 @@ func _procedural_legs(delta: float, speed: float) -> void:
 		# share of the step needs, so they close up and open out again -- a
 		# shuffle -- and never cross. Held to its side instead, the trailing
 		# foot was dragged along the ground.
+		if limp != 0.0 and side == limp:
+			# the bad leg: scuffed along, toe down, hardly lifted
+			up *= 0.3
+			pitch = minf(pitch, 0.0) * 0.4 - 0.15 * shamble
 		var lane: float = maxf(width, 0.05 + span * 0.5 * absf(_step_dir.x))
 		var p := Vector3(side * lane, SOLE + raise + up, 0.0) + _step_dir * (rel * span - back)
 		tgt[i] = p
@@ -1833,6 +2058,8 @@ func animate(delta: float) -> void:
 		want_eye.x += sin(_gait_ph) * bob * 0.5
 	_eye_s = _eye_s.lerp(want_eye, _k(delta, 13.0))
 
+	if shamble > 0.0 and not armed:
+		_undead(delta, moving)
 	if not armed or in_action in ["chute", "wall", "ladder", "climb", "rope"]:
 		_protract = 0.0
 		arm_l.position = SHOULDER_L
@@ -1910,20 +2137,31 @@ func animate(delta: float) -> void:
 		# The support hand off the weapon, down to the knife at the hip, and
 		# a thrust out at chest height; the chest turns into it and he leans
 		# in behind the blade.
+		#
+		# Brought up into the eye line before it goes in, and in at a little
+		# under eye height (the eye is about 0.6 over the torso's root): the
+		# thrust was at the chest, 0.4 m under the eye and past the arm's
+		# reach, so in first person it happened off the bottom of the screen
+		# and all there was to see of a knifing was the rifle dipping.
 		var tt := torso.global_transform.affine_inverse()
 		var held: Vector3 = tt * (weapon_mount.global_transform * _grip_l())
 		var drawn := Vector3(-0.22, 0.06, -0.10)
-		var out := Vector3(-0.04, 0.36, -0.66)
+		var raised := Vector3(-0.20, 0.50, -0.24)
+		var out := Vector3(-0.08, 0.56, -0.52)
 		var hand: Vector3
-		if act < 0.28:
-			hand = held.lerp(drawn, smoothstep(0.0, 0.28, act))
+		if act < 0.20:
+			hand = held.lerp(drawn, smoothstep(0.0, 0.20, act))
+		elif act < 0.32:
+			hand = drawn.lerp(raised, smoothstep(0.20, 0.32, act))
 		elif act < 0.42:
-			hand = drawn.lerp(out, smoothstep(0.28, 0.42, act))
-		elif act < 0.58:
+			hand = raised.lerp(out, smoothstep(0.32, 0.42, act))
+		elif act < 0.60:
 			hand = out
 		else:
-			hand = out.lerp(held, smoothstep(0.58, 1.0, act))
-		_two_bone(arm_l, fore_l, hand, ARM_1, ARM_2, Vector3(-0.9, -0.5, 0.2))
+			hand = out.lerp(held, smoothstep(0.60, 1.0, act))
+		# elbow out and down, so the forearm lies along the thrust and the
+		# blade, which runs on past the fingers, points where it is going
+		_two_bone(arm_l, fore_l, hand, ARM_1, ARM_2, Vector3(-0.9, -0.7, 0.1))
 	if in_action == "vault" or in_action == "grab":
 		# the support hand leaves the weapon for the wall, or the ground
 		var w: float = sin(act * PI)

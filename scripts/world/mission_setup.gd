@@ -213,11 +213,12 @@ func leave_rocket() -> void:
 
 ## Three km final on the boat.
 func setup_carrier_approach() -> void:
-	var deck := world.carrier.global_position
-	var hdg := world.carrier.rotation.y
-	var back := Vector3(sin(hdg), 0, cos(hdg))
-	world.player.global_transform = Transform3D(Basis(Vector3.UP, hdg), deck + back * 3400.0
-		+ Vector3(0, 210.0, 0))
+	# down the landing area's line, which is nine degrees off her course
+	var f: Transform3D = world.carrier.landing_frame()
+	var aim: Vector3 = world.carrier.aim_point()
+	var out := 3400.0
+	world.player.global_transform = Transform3D(f.basis, aim + f.basis.z * out
+		+ f.basis.y * out * tan(deg_to_rad(Carrier.GLIDE)))
 	world.player.linear_velocity = -world.player.global_transform.basis.z * world._entry_speed(72.0)
 	world.player.gear_down = true
 	world.player.gear_anim = 1.0
@@ -309,6 +310,10 @@ func setup_ramp(quiet := false) -> void:
 		world._ship_kind = ""
 		world.crew.enter_carrier()
 		return
+	if world._ship_kind == "amphib":
+		world._ship_kind = ""
+		world.crew.enter_carrier(world.amphib)
+		return
 	if world._ship_kind != "":
 		# put the captain on a ship of the chosen type rather than on the ramp
 		var pick: Ship = null
@@ -339,7 +344,15 @@ func setup_ramp(quiet := false) -> void:
 	if world._drive_kind != "":
 		# only the vehicles just parked on the ramp, never a group search
 		var got: Tank = null
+		# FREE FLIGHT in something that drives: on the runway or in the town
+		# picked for it in the hangar, not the field's vehicle park
+		var placed: Array = StartSpot.drive_spot(world) if world._free_start else []
+		if not placed.is_empty():
+			got = world._spawn_tank(placed[0], float(placed[1]), 0, world._drive_kind)
+			lot.append(got)
 		for v in lot:
+			if got != null:
+				break
 			if is_instance_valid(v) and v.kind == world._drive_kind:
 				got = v
 				break

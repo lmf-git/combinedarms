@@ -74,7 +74,7 @@ func do_action(id: String) -> void:
 				if is_instance_valid(world.ship):
 					mount = world.ship
 				elif world.crew.at_conn():
-					mount = world.carrier
+					mount = world.conn
 				world.pod.platform = mount
 				world.pod.toggle()
 				world.pod.set_fullscreen(world.pod.active)
@@ -83,13 +83,21 @@ func do_action(id: String) -> void:
 			if is_instance_valid(world.ship):
 				world.ship.telegraph = 0.0
 			elif world.crew.at_conn():
-				world.carrier.telegraph = 0.0
+				world.conn.telegraph = 0.0
+			return
+		"ballast":
+			if world.crew.at_conn() and world.conn is AmphibShip:
+				(world.conn as AmphibShip).toggle_ballast()
+			return
+		"gate":
+			if world.crew.at_conn() and world.conn is AmphibShip:
+				(world.conn as AmphibShip).toggle_gate()
 			return
 		"amidships":
 			if is_instance_valid(world.ship):
 				world.ship.helm = 0.0
 			elif world.crew.at_conn():
-				world.carrier.helm = 0.0
+				world.conn.helm = 0.0
 			return
 		"dismount":
 			if is_instance_valid(world.ship):
@@ -104,6 +112,10 @@ func do_action(id: String) -> void:
 			if world.crew.at_conn():
 				world.actions.close()
 				world.crew.leave_carrier()
+				return
+			if is_instance_valid(world.landing_craft):
+				world.actions.close()
+				world.crew.leave_craft()
 				return
 			# otherwise it is the aeroplane's "climb out", below -- which
 			# returning here unconditionally made a menu item that did nothing
@@ -150,7 +162,7 @@ func do_aircraft_action(id: String) -> void:
 			# Changed in the middle of an approach it simply flies to the new
 			# one from where it is.
 			Airbase.step_pick(world.get_tree(), world.player.global_position,
-				-1 if id.ends_with("-1") else 1, Airbase.LAND_REACH)
+				-1 if id.ends_with("-1") else 1, Airbase.LAND_REACH, world.player.carrier_ok())
 			world.player.say("autoland: " + ActionMenu.land_note(world.player))
 		"canopy":
 			world.player.set_canopy(not world.player.canopy_open)
@@ -206,7 +218,7 @@ func resume() -> void:
 		world.audio.set_paused(false)
 	# the click on RESUME is still down, and SPACE on a focused button is fire
 	Sim.block_until_released([&"foot_fire", &"fire", &"gun"])
-	var crewed: bool = is_instance_valid(world.tank) or is_instance_valid(world.ship) or world.crew.at_conn()
+	var crewed: bool = is_instance_valid(world.tank) or is_instance_valid(world.ship) or world.crew.hull_crewed()
 	if world.on_foot and is_instance_valid(world.walker):
 		# his own eyes, not the camera on the aeroplane parked back at the field
 		world.walker.activate()
@@ -393,7 +405,7 @@ func shell_input(e: InputEvent) -> void:
 				and not world.on_foot:
 			if world.crew.at_conn():
 				# her own masthead, not the jet parked back on the ramp
-				world.pod.platform = world.carrier
+				world.pod.platform = world.conn
 			world.pod.toggle()
 			world.pod.set_fullscreen(world.pod.active)
 			if world.cam:
@@ -447,7 +459,7 @@ func shell_input(e: InputEvent) -> void:
 		elif k == KEY_BRACKETRIGHT and world.running:
 			Sim.panel_right = (Sim.panel_right + 1) % 4
 			Sim.report("right panel: %s" % HUD.PANEL_NAMES[Sim.panel_right], Sim.Ev.INFO)
-		elif k == KEY_H and world.running and not world.on_foot and is_instance_valid(world.player) and not world.crew.at_conn() \
+		elif k == KEY_H and world.running and not world.on_foot and is_instance_valid(world.player) and not world.crew.hull_crewed() \
 				and bool(world.player.spec.get("stovl", false)):
 			world.player.hover_cmd = not world.player.hover_cmd
 			Sim.report("STOVL: %s" % ("converting to jetborne" if world.player.hover_cmd
@@ -501,7 +513,9 @@ func shell_input(e: InputEvent) -> void:
 			elif is_instance_valid(world.tank):
 				world.actions.open_for_vehicle(world.tank)
 			elif world.crew.at_conn():
-				world.actions.open_for_vehicle(world.carrier)
+				world.actions.open_for_vehicle(world.conn)
+			elif is_instance_valid(world.landing_craft):
+				world.actions.open_for_vehicle(world.landing_craft)
 			elif is_instance_valid(world.player):
 				world.actions.open_for(world.player)
 		elif k == KEY_K and world.running:
@@ -513,7 +527,7 @@ func shell_input(e: InputEvent) -> void:
 				world.cam.weapon_cam = null
 			Sim.report("weapon camera %s" % ("armed" if world.weapon_cam_on else "off"),
 				Sim.Ev.INFO)
-		elif k == KEY_L and world.running and not world.pod.active and not world.crew.at_conn() \
+		elif k == KEY_L and world.running and not world.pod.active and not world.crew.hull_crewed() \
 				and not world.on_foot and not is_instance_valid(world.tank) \
 				and is_instance_valid(world.player) and world.player.has_method("toggle_lights"):
 			world.player.toggle_lights()
@@ -536,15 +550,15 @@ func shell_input(e: InputEvent) -> void:
 			world.hud.show_help = not world.hud.show_help
 		elif k == KEY_ESCAPE and (world.running or world.pause_menu.visible):
 			on_escape()
-		elif k == KEY_P and world.running and not world.on_foot and not world.crew.at_conn():
+		elif k == KEY_P and world.running and not world.on_foot and not world.crew.hull_crewed():
 			world.cam.cycle()
 		elif k == KEY_J and world.running and is_instance_valid(world.crew.station_walker):
 			world.crew.leave_hold_station()
-		elif k == KEY_J and world.running and not world.on_foot and not world.crew.at_conn() \
+		elif k == KEY_J and world.running and not world.on_foot and not world.crew.hull_crewed() \
 				and is_instance_valid(world.player) and world.player.spec.get("gunship", false):
 			world.crew.toggle_gunner()
 		elif k == KEY_U and world.running and not world.on_foot and not world.boarding \
-				and not world.crew.at_conn():
+				and not world.crew.hull_crewed():
 			# The carrier takes U herself, from the conn. Let through here as
 			# well it reached the aeroplane parked back on the ramp and climbed
 			# out of that, two hundred kilometres from the bridge.
@@ -599,6 +613,11 @@ func match_intro() -> void:
 		# the ramp at the field
 		target = world.ship.global_position
 		follow = world.ship
+	elif is_instance_valid(world.conn) and world.conn.occupied:
+		# the carrier or the assault ship's bridge: down to her, not to the
+		# aeroplane left parked at the field first and then across to her
+		target = world.conn.global_position
+		follow = world.conn
 	elif is_instance_valid(world.player):
 		target = world.player.global_position
 		# in the air it goes on flying while the view comes down to it
@@ -648,7 +667,7 @@ func mission_target(mission: String) -> Vector3:
 	# the ground got ready was the field's, a couple of hundred kilometres
 	# from where the match then began.
 	var picked := String(world.menu.jet_id) if is_instance_valid(world.menu) else ""
-	if picked.begins_with("sea:") and picked != "sea:carrier" \
+	if picked.begins_with("sea:") \
 			and mission not in ["cqb", "ground", "arms", "range", "campaign", "launch", "moon"]:
 		var fy: FleetYard = world.fleet_yard
 		if fy.fleet_anchor.x == INF:
@@ -660,6 +679,11 @@ func mission_target(mission: String) -> Vector3:
 		return Vector3(c.x, 0.0, c.y)
 	if mission == "carrier" and is_instance_valid(world.carrier):
 		return world.carrier.global_position
+	# FREE FLIGHT from a runway or a town: over the one picked
+	if mission in ["free", "takeoff"] and not picked.begins_with("sea:"):
+		var at: Vector3 = StartSpot.target()
+		if at.is_finite():
+			return at
 	if mission in ["takeoff", "ramp", "sandbox", "landing", "launch", "moon"]:
 		return Vector3.ZERO
 	# the air starts, a few kilometres short of the field
@@ -745,7 +769,7 @@ func _wants_grab() -> bool:
 		return not world.walker.dead or is_instance_valid(world.cqb)
 	if is_instance_valid(world.rocket) and world.rocket.occupied:
 		return true
-	if is_instance_valid(world.tank) or is_instance_valid(world.ship) or world.crew.at_conn() \
+	if is_instance_valid(world.tank) or is_instance_valid(world.ship) or world.crew.hull_crewed() \
 			or world.gunning or (is_instance_valid(world.pod) and world.pod.active):
 		return true
 	# In a cockpit the pointer is captured too. It was left free unless the
@@ -786,8 +810,10 @@ func sync_presence() -> void:
 		seat = "@On foot"
 	elif is_instance_valid(world.tank):
 		seat = "@Driving " + String(world.tank.display_name())
-	elif world.crew.at_conn() and is_instance_valid(world.carrier):
-		seat = "@At the conn, " + String(world.carrier.display_name())
+	elif world.crew.at_conn():
+		seat = "@At the conn, " + String(world.conn.display_name())
+	elif is_instance_valid(world.landing_craft):
+		seat = "@Driving " + String(world.landing_craft.display_name())
 	elif is_instance_valid(world.ship):
 		seat = "@In command, " + String(world.ship.display_name())
 	elif world.gunning and is_instance_valid(world.player):

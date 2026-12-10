@@ -27,6 +27,7 @@ const COYOTE := Color(0.50, 0.42, 0.30)
 const OD := Color(0.29, 0.31, 0.21)
 const WOOD := Color(0.43, 0.24, 0.11)
 const PLUM := Color(0.38, 0.17, 0.11)
+const STAINLESS := Color(0.62, 0.63, 0.64)
 
 ## Recording: each part's outline goes here instead of into a mesh.
 static var _rec_on := false
@@ -267,6 +268,31 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 			_pistol(k, g, false)
 		"glock":
 			_pistol(k, g, true)
+		"m1911":
+			# blued steel, walnut grips
+			k.mats["furn"] = MeshKit.mat(BLACK.lightened(0.04), 0.45, 0.5)
+			k.mats["mag"] = MeshKit.mat(WOOD, 0.6, 0.02)
+			_pistol(k, g, false, true)
+		"deagle":
+			k.mats["metal"] = MeshKit.mat(STAINLESS, 0.32, 0.85)
+			k.mats["furn"] = MeshKit.mat(STAINLESS.darkened(0.12), 0.38, 0.8)
+			_pistol(k, g, false)
+			# the barrel's flat top rib, the length of the slide
+			blk(k.at("metal"), Vector3(0.012, 0.006, float(g["len"])), Vector3(0, 0.044, -float(g["len"]) * 0.5))
+		"revolver":
+			k.mats["metal"] = MeshKit.mat(STAINLESS, 0.32, 0.85)
+			k.mats["furn"] = MeshKit.mat(BLACK, 0.85, 0.02)
+			_revolver(k, g)
+		"makarov":
+			k.mats["furn"] = MeshKit.mat(BLACK.lightened(0.03), 0.5, 0.45)
+			k.mats["mag"] = MeshKit.mat(Color(0.32, 0.16, 0.10), 0.7, 0.02)
+			_pistol(k, g, false, true)
+		"fiveseven":
+			k.mats["furn"] = MeshKit.mat(FDE, 0.82, 0.03)
+			_pistol(k, g, false)
+		"qsz92":
+			k.mats["furn"] = MeshKit.mat(OD.darkened(0.25), 0.82, 0.03)
+			_pistol(k, g, false)
 		"law":
 			k.mats["furn"] = MeshKit.mat(OD.lightened(0.08), 0.85, 0.02)
 			_at4(k, g)
@@ -810,7 +836,7 @@ static func _m107(k: Kit, g: Dictionary) -> void:
 	slab(k.at("mag"), mag_prof(-0.118, -0.046, -0.07, float(g["mag_len"]) + 0.02, 0.0), 0.024)
 	sights(k, g, -0.36, 0.058)
 
-static func _pistol(k: Kit, g: Dictionary, glock: bool) -> void:
+static func _pistol(k: Kit, g: Dictionary, glock: bool, panels := false) -> void:
 	var m := k.at("metal")
 	var f := k.at("furn")
 	var ln: float = g["len"]
@@ -837,6 +863,56 @@ static func _pistol(k: Kit, g: Dictionary, glock: bool) -> void:
 		# thirty three rounds stand well out of the bottom of the grip
 		slab(k.at("mag"), _p([gf + 0.004, -0.112, gb - 0.004, -0.112, gb - 0.001, -0.180,
 			gf + 0.010, -0.180]), 0.012)
+	elif g.get("ext_mag", false):
+		# the longer magazine and its base pad, below the grip
+		slab(k.at("mag"), _p([gf + 0.004, -0.112, gb - 0.004, -0.112, gb - 0.002, -0.146,
+			gf + 0.008, -0.146]), 0.013)
+	if panels and not g.get("ext_mag", false):
+		# grip panels either side, in the magazine's material (wood, bakelite)
+		for sx in [-1.0, 1.0]:
+			slab(k.at("mag"), _p([gf + 0.006, -0.050, 0.062, -0.046, gb - 0.004, -0.108,
+				gf + 0.006, -0.108]), 0.003, sx * 0.0085)
+	_hand_dot(k, g)
+
+## A red dot on a hand gun: a small open window on a plate on the slide,
+## round the dot `build` hangs at the sight height.
+static func _hand_dot(k: Kit, g: Dictionary) -> void:
+	if not g.get("dot", false):
+		return
+	var m := k.at("metal")
+	var sy: float = g["sight"]
+	var top := 0.040
+	blk(m, Vector3(0.026, sy - 0.012 - top, 0.034), Vector3(0, (sy - 0.012 + top) * 0.5, -0.05))
+	for sx in [-1.0, 1.0]:
+		blk(m, Vector3(0.004, 0.024, 0.030), Vector3(sx * 0.012, sy, -0.05))
+	blk(m, Vector3(0.028, 0.004, 0.030), Vector3(0, sy + 0.013, -0.05))
+
+## A double-action revolver: the barrel with its full-length lug, the frame
+## and the top strap, the cylinder, the hammer and a rubber grip.
+static func _revolver(k: Kit, g: Dictionary) -> void:
+	var m := k.at("metal")
+	var f := k.at("furn")
+	var ln: float = g["len"]
+	var by := 0.014
+	# barrel and the lug under it
+	tube(m, 0.0085, 0.0085, -0.045, -ln - 0.02, Vector3(0, by, 0), 10)
+	blk(m, Vector3(0.012, 0.012, ln - 0.03), Vector3(0, by - 0.010, -(ln + 0.02 + 0.045) * 0.5))
+	# front sight blade
+	blk(m, Vector3(0.004, 0.012, 0.014), Vector3(0, by + 0.014, -ln - 0.008))
+	# the cylinder: six rounds round the axis below the bore
+	tube(m, 0.019, 0.019, 0.012, -0.045, Vector3(0, by - 0.006, 0), 12)
+	# the frame round it, the top strap over it with the rear sight notch
+	slab(m, _p([0.040, -0.022, 0.040, 0.022, 0.012, 0.030, -0.048, 0.030, -0.048, -0.014,
+		-0.020, -0.024]), 0.016)
+	blk(m, Vector3(0.012, 0.005, 0.07), Vector3(0, 0.032, -0.012))
+	blk(m, Vector3(0.010, 0.008, 0.006), Vector3(0, 0.037, 0.034))
+	# hammer and trigger guard
+	blk(m, Vector3(0.007, 0.018, 0.010), Vector3(0, 0.032, 0.046))
+	slab(m, _p([0.000, -0.024, 0.008, -0.048, 0.028, -0.050, 0.034, -0.026]), 0.006)
+	blk(m, Vector3(0.004, 0.014, 0.004), Vector3(0, -0.032, 0.012))
+	# the grip, raked back
+	slab(f, _p([0.030, -0.020, 0.060, -0.016, 0.084, -0.110, 0.050, -0.118, 0.024, -0.040]), 0.024)
+	_hand_dot(k, g)
 
 static func _at4(k: Kit, g: Dictionary) -> void:
 	var m := k.at("metal")

@@ -1632,15 +1632,21 @@ static func make_frame(ids: PackedInt32Array, ramps: PackedInt32Array, xf: Trans
 		var r: int = rid * RSTRIDE
 		if rid < 0 or r >= _ramp.size():
 			continue
-		var rq: Vector3 = anchor + inv * Vector3(_ramp[r], _ramp[r + 6], _ramp[r + 1])
-		var dy: float = rq.y - _ramp[r + 6]
+		# each end taken into the frame on its own: a frame stood on the
+		# planet's vertical is tilted, and one height moved for both would
+		# put the slope wrong by the tilt over its length
+		var along := Vector3(-_ramp[r + 3], 0.0, _ramp[r + 2]) * _ramp[r + 5]
+		var mid_w := Vector3(_ramp[r], 0.0, _ramp[r + 1])
+		var near_l: Vector3 = anchor + inv * (mid_w - along + Vector3(0.0, _ramp[r + 6], 0.0))
+		var far_l: Vector3 = anchor + inv * (mid_w + along + Vector3(0.0, _ramp[r + 7], 0.0))
 		var ryaw: float = atan2(-_ramp[r + 3], _ramp[r + 2]) - turn
+		var rq: Vector3 = (near_l + far_l) * 0.5
 		_ramp[r] = rq.x
 		_ramp[r + 1] = rq.z
 		_ramp[r + 2] = cos(ryaw)
 		_ramp[r + 3] = -sin(ryaw)
-		_ramp[r + 6] += dy
-		_ramp[r + 7] += dy
+		_ramp[r + 6] = near_l.y
+		_ramp[r + 7] = far_l.y
 		if _ramp_laid.size() == _ramp.size():
 			for k in RSTRIDE:
 				_ramp_laid[r + k] = _ramp[r + k]

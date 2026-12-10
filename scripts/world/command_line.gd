@@ -47,6 +47,10 @@ func parse() -> void:
 			Sim.assist = false
 		elif a.begins_with("--mission="):
 			# through the menu's own door, so what it lists follows the mode
+			# FREE FLIGHT asked for by name is the one in the air, as it was
+			# before a runway could be picked for it (`StartSpot`)
+			if a.substr(10) == "free":
+				StartSpot.where = "air"
 			world.menu._select_mission(a.substr(10))
 		elif a.begins_with("--physhz="):
 			# The physics rate, for asking what it is worth. The flight model
@@ -95,7 +99,10 @@ func parse() -> void:
 	if world.net_host:
 		world.session.host_game(world.menu.jet_id, "")
 		# from the command line there is nobody to press LAUNCH
-		world._start(world.menu.jet_id, String(world.menu.mission_id))
+		# the mode as the hangar would launch it: FREE FLIGHT on a runway
+		# is the runway start
+		var la: Array = world.menu.launch_args()
+		world._start(world.menu.jet_id, String(la[1]))
 		return
 	if world.net_join != "":
 		world.session.join_game(world.menu.jet_id, world.net_join)

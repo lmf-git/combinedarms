@@ -27,6 +27,13 @@ const DEEP_ENOUGH := 80.0
 ## The missions that have a sea in them: the strike range hunts shipping, the
 ## sandbox is everything at once, and the boat does not sail alone.
 const FLEET_MISSIONS := ["strike", "sandbox", "carrier"]
+## Fleet missions that say there are no threats: the carrier's own squadron
+## and the merchantmen are at sea, the other side's warships are not. They
+## shot the approach down with their missiles from fifteen kilometres.
+const QUIET_MISSIONS := ["carrier"]
+## The other side's hulls were struck for a quiet mission: the next one that
+## wants them musters the fleet again.
+var _hostiles_struck := false
 var fleet_count := 0
 ## Where the fleet is lying. Worked out once, when the carrier is put to sea,
 ## and used by everything that wants to be near her.
@@ -156,13 +163,18 @@ func muster_fleet(mission: String, crewing: bool) -> void:
 	var online: bool = world.net != null and world.net.active
 	var want: bool = world._fleet_always or mission in FLEET_MISSIONS \
 		or (crewing and not online)
+	var quiet: bool = mission in QUIET_MISSIONS
+	# the other side struck for a quiet mission and wanted back: the fleet is
+	# laid down again whole, so every peer has the same hulls at the same
+	# indices
+	var rebuild: bool = want and not quiet and _hostiles_struck
 	var have := false
 	for sh in world.get_tree().get_nodes_in_group("ships"):
 		var v := sh as Ship
 		if v == null or v.fleet_idx < 0 or v.is_queued_for_deletion():
 			continue
 		have = true
-		if not want:
+		if not want or rebuild:
 			# out of the group now, not at the end of the frame: the mission
 			# being set up in this same call must not find her
 			v.remove_from_group("ships")
@@ -174,13 +186,33 @@ func muster_fleet(mission: String, crewing: bool) -> void:
 		build_carrier()
 	elif not want and is_instance_valid(world.carrier):
 		_strike_carrier()
-	if want and not have:
+	if want and not is_instance_valid(world.amphib):
+		build_amphib()
+	elif not want and is_instance_valid(world.amphib):
+		_strike_amphib()
+	if want and (not have or rebuild):
 		build_fleet()
+		_hostiles_struck = false
 	elif not want:
 		fleet_count = 0
+		_hostiles_struck = false
+	if want and quiet:
+		_strike_hostiles()
 	if world._boot_verbose:
 		print("[fleet] %s: %d hulls at sea" % [mission,
 			world.get_tree().get_nodes_in_group("ships").size()])
+
+
+## The other side's warships off the sea, for a mission that has no threats.
+func _strike_hostiles() -> void:
+	for sh in world.get_tree().get_nodes_in_group("ships"):
+		var v := sh as Ship
+		if v == null or v.fleet_idx < 0 or v.is_queued_for_deletion() or v.team != 1:
+			continue
+		for g in ["ships", "hittable", "boardable"]:
+			v.remove_from_group(g)
+		v.queue_free()
+		_hostiles_struck = true
 
 
 ## One anchorage, found once, for the carrier and everything sailing with
@@ -198,6 +230,44 @@ func build_carrier() -> void:
 	world.carrier.build(fleet_anchor, deg_to_rad(-18.0))
 
 
+## The amphibious ship, in company with the carrier: on her quarter, three
+## kilometres off, steaming the same way, her craft in her well.
+const AMPHIB_OFFSET := Vector3(-2600.0, 0.0, 1400.0)
+
+func build_amphib() -> void:
+	if fleet_anchor.x == INF:
+		fleet_anchor = deep_water(Vector3(24000.0, 0.0, 1200.0))
+	var at: Vector3 = deep_water(fleet_anchor + AMPHIB_OFFSET)
+	world.amphib = AmphibShip.new()
+	world.amphib.name = "Amphib"
+	world.add_child(world.amphib)
+	world.amphib.build(at, deg_to_rad(-18.0))
+
+func _strike_amphib() -> void:
+	var a: AmphibShip = world.amphib
+	world.amphib = null
+	if not is_instance_valid(a):
+		return
+	if a.occupied:
+		a.mount(false)
+	if world.conn == a:
+		world.conn = null
+	if is_instance_valid(world.hud) and world.hud.carrier == a:
+		world.hud.carrier = null
+	if is_instance_valid(world.pod) and world.pod.platform == a:
+		world.pod.platform = null
+	for c in a.craft:
+		if is_instance_valid(c):
+			if world.landing_craft == c:
+				world.landing_craft = null
+			for g in ["landing_craft", "boardable", "hittable"]:
+				(c as Node).remove_from_group(g)
+			(c as Node).queue_free()
+	a.unregister()
+	for g in ["amphibs", "boardable", "hittable"]:
+		a.remove_from_group(g)
+	a.queue_free()
+
 ## Take her off the sea, and her deck out of the ground with her: a deck is
 ## part of `Sim.height_at`, and one left registered is a slab of invisible
 ## flight deck standing in the ocean for the next mission to land on.
@@ -211,7 +281,7 @@ func _strike_carrier() -> void:
 		world.hud.carrier = null
 	if is_instance_valid(world.pod) and world.pod.platform == world.carrier:
 		world.pod.platform = null
-	Sim.decks.erase(world.carrier.deck)
+	world.carrier.unregister()
 	for g in ["carrier", "boardable", "hittable"]:
 		world.carrier.remove_from_group(g)
 	world.carrier.queue_free()

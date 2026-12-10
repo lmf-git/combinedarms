@@ -56,6 +56,24 @@ final), **Ramp walk** (start on foot beside the flight line), **Carrier trap**
 **Rush** (sectors open one at a time), **Warlords** (sequential sectors paying
 command points), **Team Deathmatch**, **Free For All**.
 
+**Zombie Survival** is the whole country, overrun. You start on a road outside
+a town with a car and a pistol, and go where you like; there is no score to
+reach and no waves. The dead are where people were: thick in the towns, a few
+along the roads, the odd one in the fields, and here and there a horde. They are
+put down out of sight as you come near and taken away once you are well past,
+and the ones you kill stay dead for a while, so a cleared street stays clear.
+They are civilians: their own clothes, torn up and bloodied, some missing a hand
+or an arm, hunched, heads lolling, arms reaching or hanging, shuffling on a
+dragged leg; one in seven runs. They see you in front of them, hear you close
+by, come to a gunshot, and call the others when they find you. Weapons,
+ammunition and first aid lie on the ground floors of buildings by what the
+building is: pistols and shotguns in houses, sub-machine guns in shops, rifles
+at the police station, military weapons round the army trucks. Die and you start
+again elsewhere with a car and a pistol. `--preset=zombies:foot --zombietest`
+checks it headless: the start, density by area, the look and the gait, sight,
+noise and the call, biting, losing them, run-overs, spawning out of sight and
+despawning behind you, loot by building, pickups, and dying and coming back.
+
 Opposition in the battle modes is a mixed package: three fighters from the
 opposing bloc, a pair of attack helicopters working low over the sectors, and
 SAM sites. Sector armour is crewed — the tanks traverse, lead their targets and

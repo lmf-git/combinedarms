@@ -27,6 +27,7 @@ var town_ground_tests: TownGroundTests
 var terrain_tests: TerrainTests
 var planet_tests: PlanetTests
 var session_tests: SessionTests
+var zombie_tests: ZombieTests
 var suites: Array[TestSuite] = []
 
 func _init(w: World) -> void:
@@ -43,7 +44,8 @@ func _init(w: World) -> void:
 	terrain_tests = TerrainTests.new(w, self)
 	planet_tests = PlanetTests.new(w, self)
 	session_tests = SessionTests.new(w, self)
-	suites = [dev_options, flight_tests, weapon_tests, ground_tests, naval_tests, infantry_tests, streak_tests, range_tests, town_ground_tests, terrain_tests, planet_tests, session_tests]
+	zombie_tests = ZombieTests.new(w, self)
+	suites = [dev_options, flight_tests, weapon_tests, ground_tests, naval_tests, infantry_tests, streak_tests, range_tests, town_ground_tests, terrain_tests, planet_tests, session_tests, zombie_tests]
 
 
 func parse_arg(a: String) -> bool:
@@ -273,6 +275,10 @@ func tick_main(delta: float) -> bool:
 		return true
 	if flight_tests.tick_land(delta):
 		return true
+	if flight_tests.tick_carrier_land(delta):
+		return true
+	if flight_tests.tick_shape():
+		return true
 	flight_tests.tick_spawn(delta)
 	flight_tests.tick_scatter()
 	if naval_tests.tick_fleetfire(delta):
@@ -305,7 +311,9 @@ func tick_main(delta: float) -> bool:
 		return true
 	if terrain_tests.tick_churn():
 		return true
-	if await naval_tests.tick_carrier():
+	if naval_tests.tick_carrier():
+		return true
+	if naval_tests.tick_amphib():
 		return true
 	if terrain_tests.tick_obstacle():
 		return true
@@ -432,6 +440,7 @@ func tick_after_street(delta: float) -> void:
 	range_tests.tick_range_listen()
 	range_tests.tick_range_cam()
 	range_tests.tick_range()
+	zombie_tests.tick_zombie()
 	infantry_tests.tick_aim(delta)
 	flight_tests.tick_seat(delta)
 	ground_tests.tick_key(delta)

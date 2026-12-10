@@ -145,6 +145,27 @@ static func tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, centre: Vec
 	st.set_normal(n)
 	st.add_vertex(c)
 
+## One triangle with a normal at each corner, for a curved surface shaded
+## smooth: wound by the corners' normals together.
+static func tri_smooth(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
+		na: Vector3, nb: Vector3, nc: Vector3) -> void:
+	var raw := (b - a).cross(c - a)
+	if raw.length_squared() < 1e-14:
+		return
+	if raw.dot(na + nb + nc) > 0.0:
+		var t := b
+		b = c
+		c = t
+		var tn := nb
+		nb = nc
+		nc = tn
+	st.set_normal(na)
+	st.add_vertex(a)
+	st.set_normal(nb)
+	st.add_vertex(b)
+	st.set_normal(nc)
+	st.add_vertex(c)
+
 ## Add one triangle whose outward normal you already know. Deciding the facing
 ## by distance from a reference point is only ever as good as that point: on a
 ## concave planform -- a wing with a root extension, a cranked fin -- the
@@ -207,7 +228,14 @@ static func centroid(loop: PackedVector3Array) -> Vector3:
 ## and its normal) and a panel it says true to is left out: the caller has
 ## other plans for it -- a cargo ramp's skin, which goes with the ramp.
 static func loft(st: SurfaceTool, rings: Array, centre: Vector3, cap_front := true,
-		cap_back := true, inward := false, held_back := Callable()) -> void:
+		cap_back := true, inward := false, held_back := Callable(), smooth := false) -> void:
+	if smooth and not inward and rings.size() > 1:
+		_loft_smooth(st, rings, held_back)
+		if cap_front:
+			face(st, rings[0], centre)
+		if cap_back:
+			face(st, rings[rings.size() - 1], centre)
+		return
 	for s in range(rings.size() - 1):
 		var a: PackedVector3Array = rings[s]
 		var b: PackedVector3Array = rings[s + 1]
@@ -238,6 +266,108 @@ static func loft(st: SurfaceTool, rings: Array, centre: Vector3, cap_front := tr
 		face(st, rings[0], centre)
 	if cap_back and rings.size() > 1:
 		face(st, rings[rings.size() - 1], centre)
+
+## The same skin shaded smooth: each corner's normal the mean of the panels
+## round it, except across a crease -- a chine, a canopy sill -- sharper than
+## `CREASE`, where a panel keeps its own. A fuselage of a dozen stations shaded
+## flat is a dozen bands of facets, however round its sections are.
+const CREASE := 0.80
+
+static func _loft_smooth(st: SurfaceTool, rings: Array, held_back: Callable) -> void:
+	var ns: int = rings.size()
+	var n: int = (rings[0] as PackedVector3Array).size()
+	# each panel's outward normal, by the local section axis (see `loft`)
+	var fn: Array = []
+	for s in ns - 1:
+		var a: PackedVector3Array = rings[s]
+		var b: PackedVector3Array = rings[s + 1]
+		var axis: Vector3 = (centroid(a) + centroid(b)) * 0.5
+		var row := PackedVector3Array()
+		for i in n:
+			var j := (i + 1) % n
+			var qn := (a[j] - a[i]).cross(b[i] - a[i])
+			if qn.length_squared() < 1e-12:
+				qn = (b[j] - b[i]).cross(b[i] - a[i]) if (b[j] - b[i]).length_squared() > 1e-12 \
+					else Vector3.ZERO
+			if qn.length_squared() > 1e-12:
+				qn = qn.normalized()
+				if qn.dot((a[i] + a[j] + b[i] + b[j]) * 0.25 - axis) < 0.0:
+					qn = -qn
+			row.append(qn)
+		fn.append(row)
+	# each corner's: the panels on the stations either side, either side of it
+	var vn: Array = []
+	for s in ns:
+		var row := PackedVector3Array()
+		for i in n:
+			var sum := Vector3.ZERO
+			for ds in [s - 1, s]:
+				if ds < 0 or ds >= ns - 1:
+					continue
+				var fr: PackedVector3Array = fn[ds]
+				sum += fr[(i - 1 + n) % n] + fr[i]
+			row.append(sum.normalized() if sum.length_squared() > 1e-12 else Vector3.UP)
+		vn.append(row)
+	for s in ns - 1:
+		var a: PackedVector3Array = rings[s]
+		var b: PackedVector3Array = rings[s + 1]
+		var fr: PackedVector3Array = fn[s]
+		var va: PackedVector3Array = vn[s]
+		var vb: PackedVector3Array = vn[s + 1]
+		for i in n:
+			var j := (i + 1) % n
+			var f: Vector3 = fr[i]
+			if f == Vector3.ZERO:
+				continue
+			if held_back.is_valid() and held_back.call(a[i], a[j], b[j], b[i], f):
+				continue
+			var c0: Vector3 = va[i] if va[i].dot(f) > CREASE else f
+			var c1: Vector3 = va[j] if va[j].dot(f) > CREASE else f
+			var c2: Vector3 = vb[j] if vb[j].dot(f) > CREASE else f
+			var c3: Vector3 = vb[i] if vb[i].dot(f) > CREASE else f
+			tri_smooth(st, a[i], a[j], b[j], c0, c1, c2)
+			tri_smooth(st, a[i], b[j], b[i], c0, c2, c3)
+
+## A fuselage's stations [z, half width, half height, centre height, power]
+## with stations put between them along a smooth curve through them
+## (Catmull-Rom), about every `step` metres: lofted straight from station to
+## station a body is a run of cones, its outline kinked at every one.
+static func smooth_sections(sections: Array, step := 0.8) -> Array:
+	var n: int = sections.size()
+	if n < 3:
+		return sections
+	var out: Array = []
+	for i in n - 1:
+		var p0: Array = sections[maxi(i - 1, 0)]
+		var p1: Array = sections[i]
+		var p2: Array = sections[i + 1]
+		var p3: Array = sections[mini(i + 2, n - 1)]
+		out.append(p1.duplicate())
+		var dz: float = absf(float(p2[0]) - float(p1[0]))
+		var k: int = clampi(ceili(dz / step), 1, 6)
+		for m in range(1, k):
+			var t: float = float(m) / float(k)
+			var row: Array = []
+			for c in 5:
+				var v: float = _catmull(float(p0[c]), float(p1[c]), float(p2[c]), float(p3[c]), t)
+				if c == 0:
+					# along the body it is linear: stations stay in order
+					v = lerpf(float(p1[0]), float(p2[0]), t)
+				elif c == 1 or c == 2:
+					# never thinner than the thinner of the two it is between
+					v = maxf(v, minf(float(p1[c]), float(p2[c])) * 0.9)
+				elif c == 4:
+					v = clampf(v, minf(float(p1[c]), float(p2[c])), maxf(float(p1[c]), float(p2[c])))
+				row.append(v)
+			out.append(row)
+	out.append((sections[n - 1] as Array).duplicate())
+	return out
+
+static func _catmull(p0: float, p1: float, p2: float, p3: float, t: float) -> float:
+	var t2 := t * t
+	var t3 := t2 * t
+	return 0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+		+ (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3)
 
 ## Extrude a 2D planform into a slab. `poly` is in the (u, v) plane; `thick`
 ## holds one half-thickness per polygon vertex so wings can taper to the tip.

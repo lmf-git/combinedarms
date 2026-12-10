@@ -24,6 +24,12 @@ const JOIN_MIN := 0.3
 const STREET_GRADE := 0.06
 
 const STREET_HALF := 5.0
+## How far from a centreline a street prop has to stand to be off the road:
+## out past the kerb (drawn to 1.55 of the half width) and a metre more. A
+## street's own props stand at 9.5, so they pass; a crossing street's do not.
+const STREET_CLEAR := STREET_HALF * 1.55 + 1.0
+## The same off a main road's centreline.
+const TRUNK_CLEAR := RoadNet.ROAD_HALF * 1.55 + 1.0
 
 ## How far past the top of a street's climb its own bank still reaches: the
 ## shoulder a raised leg rounds off over, and the margin a street keeps.
@@ -441,6 +447,22 @@ const PROP_HEADROOM := 6.5
 
 func _town_detail() -> void:
 	var made := 0
+	# The main roads, bucketed once on a kilometre grid so each town asks the
+	# extension about the few legs near it rather than the whole network: a
+	# lamp post is kept off their carriageways as well as the streets'.
+	const TRUNK_CELL := 1000.0
+	var trunk_grid: Dictionary = {}
+	if Sim.roads != null:
+		for rd in Sim.roads.ROADS:
+			var ra: Vector2 = rd[0]
+			var rb: Vector2 = rd[1]
+			for gx in range(floori(minf(ra.x, rb.x) / TRUNK_CELL), floori(maxf(ra.x, rb.x) / TRUNK_CELL) + 1):
+				for gz in range(floori(minf(ra.y, rb.y) / TRUNK_CELL), floori(maxf(ra.y, rb.y) / TRUNK_CELL) + 1):
+					var key := Vector2i(gx, gz)
+					if not trunk_grid.has(key):
+						trunk_grid[key] = []
+					(trunk_grid[key] as Array).append(rd)
+	var dropped := 0
 	for t in sites:
 		var c: Vector2 = t["c"]
 		var r: float = float(t["r"])
@@ -501,10 +523,37 @@ func _town_detail() -> void:
 			box_lo = Vector2(minf(box_lo.x, q0.x), minf(box_lo.y, q0.y))
 			box_hi = Vector2(maxf(box_hi.x, q0.x), maxf(box_hi.y, q0.y))
 		var bridged: bool = Sim.roads.near_bridges(box_lo, box_hi, PROP_REACH)
+		# Each prop stands a fixed way out from its own street's centreline,
+		# which is on the pavement of that street and in the road of anything
+		# wider beside it or across it: a main road through the middle of
+		# town, a highway, the next street at a junction. Asked for the whole
+		# town at once, as the heights are.
+		var near_any: PackedFloat32Array = Sim.roads.road_distances(at) \
+			if at.size() > 0 else PackedFloat32Array()
+		var trunk := PackedFloat32Array()
+		var seen: Dictionary = {}
+		for gx in range(floori((box_lo.x - TRUNK_CLEAR) / TRUNK_CELL), floori((box_hi.x + TRUNK_CLEAR) / TRUNK_CELL) + 1):
+			for gz in range(floori((box_lo.y - TRUNK_CLEAR) / TRUNK_CELL), floori((box_hi.y + TRUNK_CLEAR) / TRUNK_CELL) + 1):
+				for rd in trunk_grid.get(Vector2i(gx, gz), []):
+					var ra: Vector2 = rd[0]
+					var rb: Vector2 = rd[1]
+					var lk := Vector4(ra.x, ra.y, rb.x, rb.y)
+					if seen.has(lk):
+						continue
+					seen[lk] = true
+					trunk.append_array(PackedFloat32Array([ra.x, ra.y, rb.x, rb.y]))
+		var near_trunk: PackedVector2Array = Sim.native.nearest_on_lines(trunk, at) \
+			if at.size() > 0 and trunk.size() > 0 else PackedVector2Array()
 		for k in at.size():
 			var q: Vector2 = at[k]
 			var gy: float = gys[k]
 			if gy < Sim.sea_at(q.x, q.y) + 1.0:
+				continue
+			if k < near_any.size() and near_any[k] < STREET_CLEAR:
+				dropped += 1
+				continue
+			if k < near_trunk.size() and q.distance_to(near_trunk[k]) < TRUNK_CLEAR:
+				dropped += 1
 				continue
 			# Not on a ramp up to a bridge, and not under a deck it would
 			# stand up through: the street it lines may go under one.
@@ -535,6 +584,7 @@ func _town_detail() -> void:
 			"Planters_%s" % String(t["name"]), true)
 		_stats["town_faction_" + faction] = int(_stats.get("town_faction_" + faction, 0)) + 1
 	_stats["street_props"] = made
+	_stats["street_props_off_road"] = dropped
 
 ## Street furniture, so that something driving down the pavement can find
 ## what it has just hit: [multimesh, transforms] per batch, and a coarse hash

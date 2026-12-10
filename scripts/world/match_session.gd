@@ -81,6 +81,9 @@ func offer_redeploy() -> void:
 
 func on_crew_down(who: Node) -> void:
 	if who == world.tank:
+		if is_instance_valid(world.zombie_land):
+			world.zombie_land.car_lost()
+			return
 		offer_redeploy()
 
 ## LAUNCH, or REDEPLOY when the hangar is up for that.
@@ -146,8 +149,12 @@ func place_at_start(mission: String) -> void:
 	for g in world.player.spec["gear"]:
 		gear_h = maxf(gear_h, absf(g["pos"].y) + g["r"])
 	if mission in ["takeoff", "ramp", "sandbox"]:
-		world.player.global_transform = Transform3D(Basis(),
-			Vector3(0, world._apron_y(0.0, 1380.0) + gear_h + 0.02, 1380.0))
+		if mission == "takeoff":
+			world.player.global_transform = StartSpot.runway_frame(world) \
+				* Transform3D(Basis(), Vector3(0.0, gear_h + 0.02, 0.0))
+		else:
+			world.player.global_transform = Transform3D(Basis(),
+				Vector3(0, world._apron_y(0.0, 1380.0) + gear_h + 0.02, 1380.0))
 		world.player.gear_down = true
 		world.player.gear_anim = 1.0
 		world.player.throttle = 0.0
@@ -249,7 +256,7 @@ func start_from_host(mission: String) -> void:
 	# anyone who had not touched it. The hangar comes up to choose in, the
 	# aeroplane held where it is until he has, then replaced by his choice.
 	# (A street fight asks on its own deploy screen.)
-	if mission not in ["cqb", "ground", "arms", "range"]:
+	if mission not in ["cqb", "ground", "arms", "range", "zombies"]:
 		choose_in_match("DEPLOY")
 
 ## The hangar over a running match, to choose what to be in: on arriving in a

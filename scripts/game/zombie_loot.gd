@@ -1,0 +1,267 @@
+class_name ZombieLoot
+extends RefCounted
+## What there is to find in ZOMBIE SURVIVAL, and where (`ZombieLand`).
+##
+## Each town's buildings are stocked the first time its set is standing
+## (`TownSet`), by what kind of building each one is: a house has a pistol or
+## a shotgun in it if anything, a shop a sub-machine gun, the police station
+## the rifles and shotguns, and the army trucks parked in a town the military
+## weapons. Ammunition boxes and first aid kits turn up in all of them. It
+## lies on the ground floor, in the rooms, where you have to walk in and look
+## -- and where the dead often are too. It stays until it is picked up; a
+## town that is taken down and built again later is stocked again.
+
+## What each kind of place has in it: [what, weight]. "ammo" and "medkit" are
+## `Supply`; anything else is a weapon off `Firearm.KIT`.
+const TABLES := {
+	"house": [["glock", 10], ["pistol", 8], ["m1911", 6], ["revolver", 6], ["makarov", 5],
+		["qsz92", 4], ["shotgun", 14], ["ammo", 32], ["medkit", 28]],
+	"shop": [["smg", 16], ["vector", 10], ["glock", 8], ["deagle", 3], ["ammo", 36], ["medkit", 30]],
+	"police": [["carbine", 26], ["shotgun", 24], ["smg", 16], ["fiveseven", 8], ["revolver", 4],
+		["ammo", 24], ["medkit", 10]],
+	"military": [["ak", 22], ["scar", 14], ["dmr", 12], ["lmg", 9], ["sniper", 5],
+		["carbine", 14], ["ammo", 24]],
+}
+## The chance a building of each kind has anything at all, and how many
+## things at most.
+const ODDS := {"house": [0.5, 1], "shop": [0.8, 2], "police": [1.0, 3], "military": [1.0, 3]}
+
+var land: ZombieLand
+## TownSet -> the things put in it.
+var _stocked: Dictionary = {}
+var _rng := RandomNumberGenerator.new()
+## Every place stocked, for the harness: [kind, where, what].
+var placed: Array = []          # [kind, at, what, node], for the harness
+
+func _init(l: ZombieLand) -> void:
+	land = l
+	_rng.randomize()
+
+func clear() -> void:
+	for ts in _stocked:
+		for n in _stocked[ts]:
+			if is_instance_valid(n):
+				(n as Node).queue_free()
+	_stocked.clear()
+
+func tick() -> void:
+	# the things in a town that has been taken down go with it
+	for ts in _stocked.keys():
+		if not is_instance_valid(ts):
+			for n in _stocked[ts]:
+				if is_instance_valid(n):
+					(n as Node).queue_free()
+			_stocked.erase(ts)
+	for t in TownSet.live:
+		if is_instance_valid(t) and not (t as TownSet).building and not _stocked.has(t):
+			_stock(t)
+
+## The buildings of `ts` that can be walked into: [centre, half size, yaw].
+static func rooms_of(ts: TownSet) -> Array:
+	var out: Array = []
+	for h in ts._hollowed:
+		var id: int = int(h[0])
+		if Obstacles.gone(id):
+			continue
+		out.append([Obstacles.centre_of(id), Obstacles.half_of(id), Obstacles.yaw_of(id)])
+	return out
+
+func _stock(ts: TownSet) -> void:
+	var put: Array = []
+	_stocked[ts] = put
+	var rooms: Array = rooms_of(ts)
+	if rooms.is_empty():
+		return
+	# The biggest building is the supermarket; the one nearest the middle of
+	# town, if it is not that, is the police station.
+	var biggest := 0
+	var middle := 0
+	var mid_d := INF
+	for i in rooms.size():
+		var hv: Vector2 = rooms[i][1]
+		var bv: Vector2 = rooms[biggest][1]
+		if hv.x * hv.y > bv.x * bv.y:
+			biggest = i
+		var c: Vector3 = rooms[i][0]
+		var d: float = Vector2(c.x - ts.centre.x, c.z - ts.centre.y).length()
+		if d < mid_d:
+			mid_d = d
+			middle = i
+	if middle == biggest and rooms.size() > 1:
+		middle = (biggest + 1) % rooms.size()
+	for i in rooms.size():
+		var hv: Vector2 = rooms[i][1]
+		var kind := "house"
+		if i == biggest:
+			kind = "shop"
+		elif i == middle:
+			kind = "police"
+		elif hv.x * hv.y > 160.0 and _rng.randf() < 0.4:
+			kind = "shop"
+		var odds: Array = ODDS[kind]
+		if _rng.randf() > float(odds[0]):
+			continue
+		for k in _rng.randi_range(1, int(odds[1])):
+			var at: Vector3 = room_spot(rooms[i])
+			if at == Vector3.INF:
+				continue
+			put.append(_place(_pick(kind), at, kind))
+	# the army's trucks, with what the army left in them
+	for pr in ts.props:
+		if String(pr[0]) != "army":
+			continue
+		for k in _rng.randi_range(1, int(ODDS["military"][1])):
+			var p: Vector3 = pr[1]
+			var off := Vector3(_rng.randf_range(-3.5, 3.5), 0.0, _rng.randf_range(-3.5, 3.5))
+			var q: Vector3 = p + off
+			q.y = Firearm.floor_for(Vector3(q.x, Sim.height_at(q.x, q.z) + 1.0, q.z))
+			# on the ground beside the truck, not on its roof or in its bed
+			if q.y > Sim.height_at(q.x, q.z) + 0.4 or Obstacles.blocks(q + Vector3(0, 0.5, 0), 0.25) >= 0:
+				continue
+			put.append(_place(_pick("military"), q, "military"))
+
+func _pick(kind: String) -> String:
+	var table: Array = TABLES[kind]
+	var total := 0
+	for e in table:
+		total += int(e[1])
+	var r: int = _rng.randi() % total
+	for e in table:
+		r -= int(e[1])
+		if r < 0:
+			return String(e[0])
+	return String(table[0][0])
+
+## A clear spot on the ground floor of a room: [centre, half, yaw].
+func room_spot(room: Array) -> Vector3:
+	var c: Vector3 = room[0]
+	var half: Vector2 = room[1]
+	var bs := Basis(Vector3.UP, float(room[2]))
+	for k in 8:
+		var off := Vector3(_rng.randf_range(-1.0, 1.0) * maxf(half.x - 1.4, 0.5), 0.0,
+			_rng.randf_range(-1.0, 1.0) * maxf(half.y - 1.4, 0.5))
+		var p: Vector3 = c + bs * off
+		var g: float = Sim.height_at(p.x, p.z)
+		p.y = Firearm.floor_for(Vector3(p.x, g + 1.2, p.z))
+		if p.y > g + 1.0:
+			continue
+		if Obstacles.blocks(p + Vector3(0, 0.6, 0), 0.3) >= 0:
+			continue
+		return p
+	return Vector3.INF
+
+## Somewhere inside a building within `r` of `near`, for one of the dead.
+func inside_spot(near: Vector3, r: float) -> Vector3:
+	for t in TownSet.live:
+		if not is_instance_valid(t) or (t as TownSet).building:
+			continue
+		var ts: TownSet = t
+		if Vector2(near.x - ts.centre.x, near.z - ts.centre.y).length() > TownSet.HALF + r:
+			continue
+		var rooms: Array = rooms_of(ts)
+		if rooms.is_empty():
+			continue
+		for k in 4:
+			var room: Array = rooms[_rng.randi() % rooms.size()]
+			var c: Vector3 = room[0]
+			if Vector2(c.x - near.x, c.z - near.z).length() > r:
+				continue
+			var p: Vector3 = room_spot(room)
+			if p != Vector3.INF:
+				return p
+	return Vector3.INF
+
+func _place(what: String, at: Vector3, kind: String) -> Node3D:
+	var world: Node = land.world
+	if what == "ammo" or what == "medkit":
+		var s := Supply.new()
+		s.what = what
+		world.add_child(s)
+		s.global_position = at
+		placed.append([kind, at, what, s])
+		return s
+	var g: Dictionary = Firearm.spec(what)
+	var d := Firearm.Drop.new()
+	d.kit = what
+	d.rounds = _rng.randi_range(maxi(int(int(g["mag"]) * 0.3), 1), int(g["mag"]))
+	d.life = INF
+	world.add_child(d)
+	d.global_position = at
+	placed.append([kind, at, what, d])
+	return d
+
+
+## A box of rounds or a first aid kit, picked up as anything is (`Walker._take`):
+## rounds for every weapon carried, or fifty points of health back.
+class Supply extends Node3D:
+	var what := "ammo"
+	const HEAL := 50.0
+
+	func _ready() -> void:
+		add_to_group("pickups")
+		var box := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var m := StandardMaterial3D.new()
+		if what == "medkit":
+			bm.size = Vector3(0.34, 0.12, 0.24)
+			m.albedo_color = Color(0.88, 0.88, 0.85)
+			var cross := MeshInstance3D.new()
+			var cm := BoxMesh.new()
+			cm.size = Vector3(0.16, 0.01, 0.05)
+			var cmat := StandardMaterial3D.new()
+			cmat.albedo_color = Color(0.75, 0.08, 0.06)
+			cm.material = cmat
+			cross.mesh = cm
+			cross.position = Vector3(0, 0.125, 0)
+			add_child(cross)
+			var cross2 := cross.duplicate() as MeshInstance3D
+			cross2.rotation.y = PI * 0.5
+			add_child(cross2)
+		else:
+			bm.size = Vector3(0.30, 0.18, 0.16)
+			m.albedo_color = Color(0.28, 0.32, 0.20)
+		bm.material = m
+		box.mesh = bm
+		box.position = Vector3(0, bm.size.y * 0.5, 0)
+		box.rotation.y = randf() * TAU
+		add_child(box)
+		var ring := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.30
+		tm.outer_radius = 0.34
+		tm.rings = 20
+		tm.ring_segments = 4
+		var lit := StandardMaterial3D.new()
+		lit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		lit.albedo_color = Color(0.5, 1.0, 0.5, 0.5) if what == "medkit" else Color(1.0, 0.8, 0.3, 0.55)
+		lit.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		tm.material = lit
+		ring.mesh = tm
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ring.position = Vector3(0.0, 0.02, 0.0)
+		add_child(ring)
+
+	func label() -> String:
+		return "FIRST AID KIT" if what == "medkit" else "AMMUNITION"
+
+	func resupply(who: Node) -> void:
+		var w := who as Walker
+		if w == null:
+			return
+		if what == "medkit":
+			if w.health >= 100.0:
+				Sim.report("you are not hurt — the first aid kit is left where it is", Sim.Ev.INFO)
+				return
+			w.health = minf(w.health + HEAL, 100.0)
+			Sim.report("patched up: %d health" % int(w.health), Sim.Ev.GOOD)
+		else:
+			for id in w.slots:
+				var g: Dictionary = Firearm.KIT[int(id)]
+				var n: int = int(g["spare"]) if g.get("shells", false) else int(g["mag"])
+				if int(id) == w.kit_idx:
+					w.spare += n
+				else:
+					w._spare[int(id)] = int(w._spare[int(id)]) + n
+			Sim.report("ammunition: a magazine for everything you carry", Sim.Ev.GOOD)
+		Sfx.play_ui(get_tree().current_scene, "mag_in", -8.0)
+		queue_free()

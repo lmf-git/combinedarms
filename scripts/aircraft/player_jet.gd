@@ -796,16 +796,18 @@ func _land_bleed(out: float, h: float, drift: float) -> void:
 func autoland_plan() -> Dictionary:
 	if ap_mode != "land" or not alive:
 		return {}
-	var ap := Airbase.approach_for(get_tree(), global_position)
+	var ap := Airbase.approach_for(get_tree(), global_position, carrier_ok())
 	if ap.is_empty():
 		return {}
-	var ab: Airbase = ap["base"]
+	var ab: Node3D = ap["base"]
 	var end := int(ap["end"])
+	_land_slope(ab)
 	var f := Airbase.landing_frame(ab, end)
 	var p: Vector3 = f.affine_inverse() * global_position
 	var aim: Vector3 = f * Vector3(0.0, 0.0, Airbase.AIM_Z)
 	var fix: Vector3 = f * Vector3(0.0, _glide_h(LAND_FIX), Airbase.AIM_Z + LAND_FIX)
-	var stop: Vector3 = f * Vector3(0.0, 0.0, -Airbase.HALF)
+	var stop: Vector3 = f * Vector3(0.0, 0.0, -Airbase.HALF) if ab is Airbase \
+		else f * Vector3(0.0, 0.0, Airbase.AIM_Z - 90.0)
 	var phase := "TO FIX"
 	var path: Array = [global_position, fix, aim]
 	if p.z - Airbase.AIM_Z < LAND_FIX:
@@ -834,24 +836,129 @@ func autoland_plan() -> Dictionary:
 		"fix_ft": int(_glide_h(LAND_FIX) * 3.28084),
 		"fix_km": LAND_FIX * 0.001,
 		"aim": aim,
-		"threshold": f * Vector3(0.0, 0.0, Airbase.HALF),
+		"threshold": f * Vector3(0.0, 0.0, Airbase.HALF if ab is Airbase else Airbase.AIM_Z + Carrier.AIM_S),
 		"stop": stop,
 	}
 
-## Height over the field the slope passes at `out` metres short of the aim.
-static func _glide_h(out: float) -> float:
-	return maxf(out + Airbase.THRESH_BIAS, 0.0) * tan(deg_to_rad(Airbase.GLIDE))
+## Height over the field the slope passes at `out` metres short of the aim:
+## a runway's three degrees to its threshold, or a carrier's three and a half
+## straight to her wires (`_land_slope`).
+func _glide_h(out: float) -> float:
+	return maxf(out + _gs_bias, 0.0) * tan(deg_to_rad(_gs_deg))
+
+## How far short of the aiming point the hook is flown onto the deck: between
+## the first wire and the second, so that a little long is still on a wire.
+const HOOK_SHORT := 12.0
+## The attitude an aeroplane comes down a carrier's slope in, nose up.
+const APPROACH_PITCH := 8.0
+var _gs_deg := Airbase.GLIDE
+var _gs_bias := Airbase.THRESH_BIAS
+
+## The slope for this approach: a runway's or a carrier's.
+func _land_slope(base: Node3D) -> void:
+	if base is Carrier:
+		# The lens is set for the hook, not the pilot: flown with the middle
+		# of the aeroplane down the slope to the aiming point the hook, two
+		# and a half metres under it and eight behind, met the deck fifty
+		# metres short and took the first wire every time. Flown so the hook
+		# meets it at the aiming point, between the second wire and the
+		# third, it takes the third. At the attitude it comes down the slope
+		# in, nose up, which lowers the hook further.
+		_gs_deg = Carrier.GLIDE
+		var tip: Vector3 = Basis(Vector3.RIGHT, deg_to_rad(APPROACH_PITCH)) * _hook_local()
+		_gs_bias = maxf(tip.z, 0.0) + maxf(-tip.y, 0.0) / tan(deg_to_rad(_gs_deg)) - HOOK_SHORT
+	else:
+		_gs_deg = Airbase.GLIDE
+		_gs_bias = Airbase.THRESH_BIAS
+
+## Down the carrier's lens: on the slope all the way to the deck, with no
+## flare -- the aeroplane is flown onto the wires, sinking, at the speed it
+## came down the slope at -- on the centreline, on speed, hook down. Height
+## is held with the throttle as much as the stick, as it is done.
+func _fly_ball(frame: Transform3D, p: Vector3, lv: Vector3) -> void:
+	gear_down = true
+	flaps = 1.0
+	hook_down = true
+	airbrake = false
+	wheel_brake = false
+	var out: float = p.z - Airbase.AIM_Z
+	var want_y: float = _glide_h(out)
+	var err: float = want_y - p.y
+	var slope_vs: float = lv.z * tan(deg_to_rad(_gs_deg)) if lv.z < 0.0 else 0.0
+	var want_vs: float = clampf(err * 0.35 + slope_vs, -7.0, 4.0)
+	# In close it is not flared, and not climbed back up to the slope from a
+	# little under it either: the aeroplane that did floated over every wire.
+	# Low is the throttle's to fix, and the wave-off's if it is low enough to
+	# matter; a little early onto the deck is an earlier wire.
+	if out < 200.0:
+		want_vs = minf(want_vs, slope_vs * 0.7)
+	# damped on how fast the nose is already moving: on the sink alone the
+	# approach porpoised down the slope, nought to six metres a second and
+	# back every eight seconds, five metres over it on the average
+	# -- and in close, over the deck, where the ground effect lifts it and it
+	# floated down the wires at half the sink it was asked for, held harder
+	# and damped less
+	var close: float = clampf((250.0 - out) / 150.0, 0.0, 1.0)
+	var q_deg: float = rad_to_deg(angular_velocity.dot(global_transform.basis.x))
+	var want_pitch: float = clampf(_pitch_deg() + (want_vs - lv.y) * lerpf(1.6, 2.6, close)
+		- q_deg * lerpf(1.2, 0.5, close), -4.0, 12.0)
+	# in close the line-up is everything: a few metres off is off the wires
+	var hdg_err: float = clampf(-p.x * 0.16 - lv.x * 0.9, -10.0, 10.0)
+	var steer: Vector3 = frame.basis * Vector3(sin(deg_to_rad(hdg_err)), 0.0,
+		-cos(deg_to_rad(hdg_err)))
+	_hold_pitch(want_pitch, rad_to_deg(atan2(steer.x, -steer.z)))
+	var want_kt: float = ref_speed_kt() * (1.12 if out > 1500.0 else 1.04)
+	# low is fixed with power, at once: a pilot low in close does not wait
+	# for the nose to bring it back
+	throttle = clampf(0.42 + (want_kt / 1.94384 - lv.length()) * 0.05
+		+ clampf(err, -40.0, 40.0) * (0.05 if err > 0.0 else 0.012)
+		+ clampf(want_vs - lv.y, -5.0, 5.0) * 0.06 * close, 0.08, 1.0)
+
+## On the deck: on a wire, idle and brakes and done; rolling and not caught,
+## a bolter -- full power, fly off the end of the angled deck and round again.
+func _on_deck(cv: Carrier, frame: Transform3D, lv: Vector3) -> void:
+	if trapped or lv.length() < 14.0:
+		throttle = 0.0
+		airbrake = false
+		in_pitch = 0.0
+		in_roll = 0.0
+		in_yaw = 0.0
+		wheel_brake = not trapped
+		if lv.length() < 2.0:
+			wheel_brake = true
+			_land_key = ""
+			set_autopilot("")
+			_ap_say("trapped, %d wire — autopilot off" % last_trap_wire if last_trap_wire > 0
+				else "stopped on deck — autopilot off")
+		return
+	# past the wires and still rolling: power on, keep straight, rotate
+	var q: Vector3 = cv.on_strip(global_position)
+	if q.z > Carrier.WIRES[Carrier.WIRES.size() - 1] + 4.0:
+		if _land_final:
+			_ap_say("bolter, bolter — round again")
+		_land_final = false
+		_land_icpt = false
+	throttle = 1.0
+	wheel_brake = false
+	var p: Vector3 = frame.affine_inverse() * global_position
+	in_yaw = clampf(-p.x * 0.05 - lv.x * 0.2, -0.5, 0.5)
+	in_roll = 0.0
+	in_pitch = clampf(0.55 - lv.length() * 0.002, 0.2, 0.6) if lv.length() > ref_speed_kt() * 0.45 else 0.0
 
 func _fly_autoland() -> void:
-	var ap := Airbase.approach_for(get_tree(), global_position)
+	var ap := Airbase.approach_for(get_tree(), global_position, carrier_ok())
 	if ap.is_empty():
 		set_autopilot("")
 		return
-	var ab: Airbase = ap["base"]
+	var ab: Node3D = ap["base"]
 	var end := int(ap["end"])
+	var cv := ab as Carrier
+	_land_slope(ab)
 	var frame := Airbase.landing_frame(ab, end)
 	var p: Vector3 = frame.affine_inverse() * global_position
-	var lv: Vector3 = frame.basis.inverse() * linear_velocity
+	# against the deck, which may be steaming away from it
+	var ship_v: Vector3 = cv.velocity() if cv != null else Vector3.ZERO
+	var lv: Vector3 = frame.basis.inverse() * (linear_velocity - ship_v)
 	# A new field -- or the same one at the other end -- starts the whole
 	# approach again, from wherever the aeroplane is now.
 	var key := "%d:%d" % [ab.get_instance_id(), end]
@@ -863,7 +970,12 @@ func _fly_autoland() -> void:
 		_land_top = maxf(p.y, _glide_h(LAND_FIX))
 	var out: float = p.z - Airbase.AIM_Z      # positive: short of the aiming point
 
-	if on_ground:
+	if cv != null:
+		hook_down = true
+		if on_ground or trapped:
+			_on_deck(cv, frame, lv)
+			return
+	elif on_ground:
 		_fly_approach(frame)
 		if linear_velocity.length() < 2.5:
 			throttle = 0.0
@@ -886,7 +998,11 @@ func _fly_autoland() -> void:
 	# room to settle on the slope: half a minute of it, which for an airliner
 	# is nearly three kilometres
 	var gate: float = maxf(1200.0, ias * 30.0)
-	if not _land_final and out > gate and out < LAND_FIX + 3000.0 \
+	# A carrier's ball can be joined on a short final, lined up and on it: the
+	# deck is not a runway's length that has to be settled onto
+	var on_ball: bool = cv != null and out > 200.0 and absf(p.x) < 8.0 + out * 0.01 \
+		and absf(p.y - _glide_h(out)) < 12.0 + out * 0.01
+	if not _land_final and (out > gate or on_ball) and out < LAND_FIX + 3000.0 \
 			and absf(p.x) < out * 0.01 + 15.0 and absf(lv.x) < 3.0 and inbound \
 			and p.y < _glide_h(out) + 120.0 and why == "":
 		_land_final = true
@@ -902,11 +1018,21 @@ func _fly_autoland() -> void:
 		# and put a wingtip into the field edge.
 		var wide: bool = out < 800.0 and out > -1000.0 \
 			and absf(p.x) > Sim.RUNWAY_HALF_W * 0.5
+		if cv != null:
+			# The landing signal officer's wave-off: a deck is twenty-four
+			# metres wide and the wires are under the middle of it. Lined up
+			# badly, or low, in close -- round again.
+			wide = out < 700.0 and out > 0.0 and (absf(p.x) > 4.0 + out * 0.01
+				or p.y < _glide_h(out) - 9.0 - out * 0.01)
+			off = off or out < -300.0
 		if out < -1600.0 or off or wide or why != "":
 			_land_final = false
 			_land_icpt = false
 			_ap_say("going around — %s" % (why if why != "" else
 				"off the centreline" if off else "not lined up" if wide else "long"))
+		elif cv != null:
+			_fly_ball(frame, p, lv)
+			return
 		else:
 			_fly_approach(frame)
 			_land_bleed(out, p.y, absf(p.x) + absf(lv.x) * 4.0)

@@ -703,6 +703,21 @@ func mend_towns() -> int:
 		n += 1
 	return n
 
+## Every town's set taken down, but the one a street fight is fought in: see
+## `ChartFollow.rechart`. Freed at once, as `mend_towns` does.
+func drop_town_sets() -> void:
+	for i in _town_sets.keys():
+		var ts: Variant = _town_sets[i]
+		_town_sets.erase(i)
+		if not is_instance_valid(ts):
+			continue
+		if is_instance_valid(world.cqb) and world.cqb.dressing == ts:
+			_town_sets[i] = ts
+			continue
+		if (ts as Node).get_parent() != null:
+			(ts as Node).get_parent().remove_child(ts)
+		(ts as TownSet).free()
+
 ## Stand a town's set up as you come to it and take it down once it is well
 ## behind you. Never more than one in a tick: it is a couple of hundred meshes.
 func tick_town_sets(delta: float) -> void:

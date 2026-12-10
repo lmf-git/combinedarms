@@ -237,25 +237,35 @@ func _mesh_panel(a: Vector2, b: Vector2, h: float) -> void:
 		Vector3(b.x, h, b.y), Vector3(a.x, h, a.y), Vector3(mid.x, h * 0.5, mid.y) + Vector3(0.001, 0, 0))
 
 ## A stair up to a platform: a ramp to walk, steps to see.
-func stair(a: Vector3, b: Vector3, half_w: float) -> void:
+func stair(a: Vector3, b: Vector3, half_w: float, mat := "concrete") -> void:
 	var along_x: bool = absf(b.x - a.x) > absf(b.z - a.z)
 	var lo: Vector3 = a if a.y < b.y else b
 	var hi: Vector3 = b if a.y < b.y else a
-	var mid: Vector3 = (a + b) * 0.5
-	var half_l: float = (absf(b.x - a.x) if along_x else absf(b.z - a.z)) * 0.5
-	var a_near: bool = a.x < b.x if along_x else a.z < b.z
-	var y_near: float = (a.y if a_near else b.y) + xf.origin.y
-	var y_far: float = (b.y if a_near else a.y) + xf.origin.y
-	ramps.append(Obstacles.add_ramp(w(mid.x, 0.0, mid.z),
-		(PI * 0.5 if along_x else 0.0) + xf.basis.get_euler().y, half_w, half_l, y_near, y_far))
+	ramp(a, b, half_w)
 	var n: int = maxi(2, int(round((hi.y - lo.y) / 0.2)))
 	for i in n:
 		var p0: Vector3 = lo.lerp(hi, float(i) / float(n))
 		var p1: Vector3 = lo.lerp(hi, float(i + 1) / float(n))
 		if along_x:
-			vis("concrete", p0.x, lo.y, p0.z - half_w, p1.x, p1.y, p0.z + half_w)
+			vis(mat, p0.x, lo.y, p0.z - half_w, p1.x, p1.y, p0.z + half_w)
 		else:
-			vis("concrete", p0.x - half_w, lo.y, p0.z, p0.x + half_w, p1.y, p1.z)
+			vis(mat, p0.x - half_w, lo.y, p0.z, p0.x + half_w, p1.y, p1.z)
+
+## A sloping (or level) floor between `a` and `b`, along x or z, walked and
+## not drawn (`Obstacles.add_ramp`).
+func ramp(a: Vector3, b: Vector3, half_w: float) -> void:
+	var along_x: bool = absf(b.x - a.x) > absf(b.z - a.z)
+	var a_near: bool = a.x < b.x if along_x else a.z < b.z
+	# laid between its two ends where they are in the world: in a frame
+	# tilted, as a ship stood on the planet's vertical is, a point up off
+	# the floor is moved sideways as well as up, and the slope is laid
+	# where its ends really are, along the line between them
+	var near_w: Vector3 = w(a.x, a.y, a.z) if a_near else w(b.x, b.y, b.z)
+	var far_w: Vector3 = w(b.x, b.y, b.z) if a_near else w(a.x, a.y, a.z)
+	var d := Vector2(far_w.x - near_w.x, far_w.z - near_w.z)
+	var mid: Vector3 = (near_w + far_w) * 0.5
+	ramps.append(Obstacles.add_ramp(Vector3(mid.x, xf.origin.y, mid.z), atan2(d.x, d.y), half_w,
+		d.length() * 0.5, near_w.y, far_w.y))
 
 ## Everything drawn so far, as meshes under `parent` (which stands at `xf`).
 func commit(parent: Node3D, prefix: String) -> void:

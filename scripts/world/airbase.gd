@@ -48,13 +48,34 @@ static var pick: Dictionary = {}
 const AID_REACH := 18000.0
 const PICK_REACH := 40000.0
 
+## The aiming point of an approach, in the world: a runway end's, or a
+## carrier's between her second and third wires.
+static func aim_world(base: Node3D, end: int) -> Vector3:
+	if base is Carrier:
+		return (base as Carrier).aim_point()
+	return base.to_global(aim_for(end))
+
+## The glide slope an approach is flown down: a carrier's lens is steeper.
+static func glide_of(base: Node3D) -> float:
+	return Carrier.GLIDE if base is Carrier else GLIDE
+
 ## The aiming point for one end, in the field's frame.
 static func aim_for(end: int) -> Vector3:
 	return Vector3(0, 0, AIM_Z if end == 36 else -AIM_Z)
 
-## Every runway end within `reach` of `p`, nearest first.
-static func approaches(tree: SceneTree, p: Vector3, reach := PICK_REACH) -> Array:
+## Every runway end within `reach` of `p`, nearest first -- and, for an
+## aeroplane that can land on one, every carrier's deck (`base` a `Carrier`,
+## `end` 0).
+static func approaches(tree: SceneTree, p: Vector3, reach := PICK_REACH, carriers := false) -> Array:
 	var out: Array = []
+	if carriers:
+		for n in tree.get_nodes_in_group("carrier"):
+			var cv := n as Carrier
+			if cv == null or not is_instance_valid(cv) or cv.decks.is_empty():
+				continue
+			var dc: float = Vector2(p.x - cv.aim_point().x, p.z - cv.aim_point().z).length()
+			if dc < reach:
+				out.append({"base": cv, "end": 0, "d": dc})
 	for n in tree.get_nodes_in_group("airbase"):
 		var ab := n as Airbase
 		if ab == null or not is_instance_valid(ab):
@@ -70,11 +91,17 @@ static func approaches(tree: SceneTree, p: Vector3, reach := PICK_REACH) -> Arra
 	return out
 
 ## The approach the landing aid is flying: the one picked, while that field
-## still stands, or else the nearest field and the end the aeroplane is beyond.
-static func approach_for(tree: SceneTree, p: Vector3) -> Dictionary:
+## still stands, or else the nearest field and the end the aeroplane is beyond
+## -- or the nearest carrier, if it is nearer and `carriers`.
+static func approach_for(tree: SceneTree, p: Vector3, carriers := false) -> Dictionary:
 	if not pick.is_empty() and is_instance_valid(pick.get("base")):
-		return pick
+		if pick["base"] is Airbase or carriers:
+			return pick
 	pick = {}
+	if carriers:
+		var near := approaches(tree, p, LAND_REACH, true)
+		if not near.is_empty() and near[0]["base"] is Carrier:
+			return {"base": near[0]["base"], "end": 0}
 	var best: Airbase = null
 	var bd := INF
 	for n in tree.get_nodes_in_group("airbase"):
@@ -96,8 +123,9 @@ static func cycle_pick(tree: SceneTree, p: Vector3) -> void:
 ## One step along AUTO and the runway ends in `reach`, either way round: the
 ## TAB menu's left and right. The autoland looks at every field in the world,
 ## not only those near enough for the landing aid to be talking to.
-static func step_pick(tree: SceneTree, p: Vector3, dir: int, reach := PICK_REACH) -> void:
-	var list := approaches(tree, p, reach)
+static func step_pick(tree: SceneTree, p: Vector3, dir: int, reach := PICK_REACH,
+		carriers := false) -> void:
+	var list := approaches(tree, p, reach, carriers)
 	var at := -1
 	for i in list.size():
 		if not pick.is_empty() and list[i]["base"] == pick.get("base") \
@@ -115,7 +143,10 @@ const LAND_REACH := 1.0e9
 ## The runway end's frame, turned so the landing is always toward local -z
 ## with the aiming point at +AIM_Z: runway 18 is runway 36 seen from the
 ## other end.
-static func landing_frame(ab: Airbase, end: int) -> Transform3D:
+static func landing_frame(base: Node3D, end: int) -> Transform3D:
+	if base is Carrier:
+		return (base as Carrier).landing_frame()
+	var ab := base as Airbase
 	var f := ab.global_transform
 	if end == 18:
 		f.basis = f.basis * Basis(Vector3.UP, PI)
@@ -124,7 +155,10 @@ static func landing_frame(ab: Airbase, end: int) -> Transform3D:
 ## "HOME 03": whose field, and the runway number off the compass heading the
 ## aeroplane lands on. The fields are not laid north-south any more, so 36 and
 ## 18 were the right names only for the local frame.
-static func end_label(ab: Airbase, end: int) -> String:
+static func end_label(base: Node3D, end: int) -> String:
+	if base is Carrier:
+		return "CARRIER"
+	var ab := base as Airbase
 	var dir: Vector3 = ab.global_transform.basis * Vector3(0, 0, -1.0 if end == 36 else 1.0)
 	var hdg := fposmod(rad_to_deg(atan2(dir.x, -dir.z)), 360.0)
 	var num := int(roundf(hdg / 10.0))
@@ -136,10 +170,10 @@ static func end_label(ab: Airbase, end: int) -> String:
 	return "%s %02d" % [who, num]
 
 ## What the menu shows for the current setting.
-static func pick_label(tree: SceneTree, p: Vector3) -> String:
+static func pick_label(tree: SceneTree, p: Vector3, carriers := false) -> String:
 	if not pick.is_empty() and is_instance_valid(pick.get("base")):
 		return end_label(pick["base"], int(pick["end"]))
-	var ap := approach_for(tree, p)
+	var ap := approach_for(tree, p, carriers)
 	return "AUTO" if ap.is_empty() else "AUTO (%s)" % end_label(ap["base"], int(ap["end"]))
 
 func build() -> void:

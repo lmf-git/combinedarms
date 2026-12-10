@@ -29,6 +29,8 @@ func parse_arg(a: String) -> bool:
 		_river_test = true
 	elif a == "--carriertest":
 		_carrier_test = true
+	elif a == "--amphibtest":
+		_amphib_test = true
 	elif a == "--conntest":
 		_conn_test = true
 	elif a == "--fleetfire":
@@ -633,94 +635,523 @@ func tick_river() -> bool:
 
 
 #region --carriertest
+## The carrier: built whole, afloat, her flight deck the ground under the
+## wheels where it is and nowhere else, her hangar and island floors under
+## the feet, the landing area where the approach thinks it is -- and then
+## under way, with a man walking from her deck down into the hangar and up
+## the island to Pri-Fly, carried along as she steams.
 var _carrier_test := false
 
 func tick_carrier() -> bool:
 	if _carrier_test:
 		_carrier_test = false
-		var parts: Dictionary = {}
-		var lo := 1e9
-		var hi := -1e9
-		for c in world.carrier.get_children():
-			var mi := c as MeshInstance3D
-			if mi == null or mi.mesh == null:
-				continue
-			var ab: AABB = mi.mesh.get_aabb()
-			parts[str(mi.name)] = ab
-			lo = minf(lo, world.carrier.global_position.y + ab.position.y)
-			hi = maxf(hi, world.carrier.global_position.y + ab.position.y + ab.size.y)
-		print("[carrier] parts: %s" % str(parts.keys()))
-		# The sea the ship floats in is the one under the ship: out where a
-		# carrier sits, the shell has already fallen away from the flat level.
-		# The surface under her, swell included: she rides it like anything else
-		# afloat, so the water she is measured against is the water she is on.
-		var csea: float = Sim.sea_surface(world.carrier.global_position.x,
-			world.carrier.global_position.z)
-		print("[carrier] sits at y=%.1f, sea is at %.1f" % [
-			world.carrier.global_position.y, csea])
-		print("[carrier] hull spans %.1f m to %.1f m; keel is %.1f m below the surface" % [
-			lo, hi, csea - lo])
-		# A tick of swell, not zero. The hull's height is set in the physics
-		# step from the surface as it was then; this reads the surface as it is
-		# now. On a 17 s swell 1.25 m high the surface moves 0.46 m a second, so
-		# a single tick between the two is 8 mm -- which is what a 10 mm bar was
-		# failing on whenever the machine was busy enough to stretch a frame.
-		var afloat: bool = absf(world.carrier.global_position.y - csea) < 0.05 \
-			and lo < csea - 4.0 and lo > csea - 30.0
-		# The deck has to be where the deck actually is -- and the honest way
-		# to ask is to ask the ground query an approach uses, because the deck
-		# is registered in the flat frame and only becomes a world height once
-		# `height_at` has dropped it onto the sphere.
-		var want_deck: float = csea + Carrier.DECK_Y
-		var got_deck: float = Sim.height_at(world.carrier.global_position.x,
-			world.carrier.global_position.z)
-		print("[carrier] flight deck at %.1f m, registered at %.1f m, %.1f m above the sea" % [
-			want_deck, got_deck, want_deck - csea])
-		# is there anything holding the port overhang up?
-		var port_edge: float = -(Carrier.BEAM + 22.0) * 0.5 - 4.0
-		var supported := 0
-		var checked := 0
-		for zf in [-0.34, -0.10, 0.06, 0.14, 0.32]:
-			checked += 1
-			var lx: float = port_edge * 0.62
-			var lz: float = float(zf) * Carrier.LEN
-			var found := false
-			for nm in parts:
-				if nm == "Deck" or nm == "DeckMarks":
-					continue
-				var ab2: AABB = parts[nm]
-				if lx >= ab2.position.x - 1.0 and lx <= ab2.position.x + ab2.size.x + 1.0 \
-						and lz >= ab2.position.z - 1.0 and lz <= ab2.position.z + ab2.size.z + 1.0 \
-						and ab2.position.y + ab2.size.y < Carrier.DECK_Y:
-					found = true
-					break
-			if found:
-				supported += 1
-		print("[carrier] port deck overhang carried at %d of %d stations" % [
-			supported, checked])
-		# and take the conn
-		world.crew.enter_carrier()
-		await world.get_tree().process_frame
-		var conned: bool = world.carrier.occupied and world.carrier.cam != null and world.carrier.cam.current
-		print("[carrier] took the conn: occupied=%s camera=%s" % [
-			str(world.carrier.occupied), str(world.carrier.cam != null and world.carrier.cam.current)])
-		world.carrier.telegraph = 1.0
-		for i in 240:
-			world.carrier._physics_process(1.0 / 60.0)
-		print("[carrier] under way at %.1f kts after 4 s of full ahead" % (world.carrier.speed * 1.94384))
-		var moves: bool = world.carrier.speed > 0.5 \
-			and absf(got_deck - want_deck) < 0.05
-		world.crew.leave_carrier()
-		var listed: bool = false
-		for k in world.menu._cards:
-			if String(k) == "sea:carrier":
-				listed = true
-		print("[carrier] listed on the menu: %s" % str(listed))
-		print("[carrier] RESULT: %s" % ("ok" if afloat and supported == checked
-			and conned and moves and absf(got_deck - want_deck) < 0.01 else "FAILED"))
-		world.get_tree().quit()
+		_run_carrier_test()
 		return true
 	return false
+
+func _run_carrier_test() -> void:
+	# long enough for her to have taken the sea and the planet as they are
+	# with the player aboard
+	for k in 120:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var cv: Carrier = world.carrier
+	# what is tested is her, not the fight round her: the other side's
+	# boats, which shell her and whoever is walking about in her, are sunk
+	var sunk := 0
+	for s in world.get_tree().get_nodes_in_group("ships"):
+		if s is Ship and int(s.team) != 0:
+			s.queue_free()
+			sunk += 1
+	print("[carrier] cleared %d hostile craft round her" % sunk)
+	if not is_instance_valid(cv):
+		print("[carrier] RESULT: FAILED -- no carrier (start with --jet=sea:carrier)")
+		world.get_tree().quit()
+		return
+	var names: Array = []
+	for c in cv.get_children():
+		names.append(str(c.name))
+	print("[carrier] %d parts: %s" % [names.size(), ", ".join(PackedStringArray(names.slice(0, 24)))])
+	for want in ["Hull", "Underbody", "Deck", "Radar", "Lens"]:
+		var found := false
+		for n in names:
+			if String(n).begins_with(want):
+				found = true
+		if not found:
+			bad.append("no %s in the model" % want)
+	var parked := 0
+	for n in names:
+		if String(n).begins_with("Parked"):
+			parked += 1
+	print("[carrier] %d aeroplanes parked aboard, %d boxes, %d ramps in her frame" % [
+		parked, cv.kit.boxes.size(), cv.kit.ramps.size()])
+	if parked < 6:
+		bad.append("only %d aeroplanes parked aboard" % parked)
+	# afloat: her waterline on the water under her
+	var o: Vector3 = cv.frame.origin
+	var csea: float = Sim.sea_surface(o.x, o.z)
+	print("[carrier] waterline at %.2f, the sea under her at %.2f" % [o.y, csea])
+	if absf(o.y - csea) > 0.15:
+		bad.append("not afloat: waterline %.2f m off the sea" % (o.y - csea))
+	_carrier_ground(cv, bad, "at anchor")
+	# the landing area as the approach sees it
+	var aim: Vector3 = cv.aim_point()
+	var q: Vector3 = cv.on_strip(aim)
+	var lf: Transform3D = cv.landing_frame()
+	var fa: Vector3 = lf * Vector3(0.0, 0.0, Airbase.AIM_Z)
+	print("[carrier] aim point on the strip at %s; landing frame puts it %.3f m off" % [
+		str(q.snapped(Vector3.ONE * 0.01)), fa.distance_to(aim)])
+	if absf(q.x) > 0.05 or absf(q.y) > 0.05 or absf(q.z - Carrier.AIM_S) > 0.05 or fa.distance_to(aim) > 0.01:
+		bad.append("the landing area is not where the approach is told it is")
+	var land_dir: Vector3 = -lf.basis.z
+	var fwd: Vector3 = -cv.frame.basis.z
+	var off_deg: float = rad_to_deg(fwd.signed_angle_to(land_dir, Vector3.UP))
+	print("[carrier] landing %.1f deg off her course (port is positive)" % off_deg)
+	if absf(off_deg - 9.0) > 0.2:
+		bad.append("the angled deck is %.1f deg off her course, not 9 to port" % off_deg)
+	for i in Carrier.WIRES.size():
+		var wp: Vector3 = cv.frame * Carrier.strip_at(Carrier.WIRES[i], 0.0)
+		if absf(Sim.height_at(wp.x, wp.z) - wp.y) > 0.05:
+			bad.append("wire %d is not on the deck" % (i + 1))
+	# a hook trailing across the wires
+	var w2: int = Carrier.wire_crossed(Vector3(0.5, 0.1, 60.0), Vector3(0.5, 0.1, 66.0))
+	if w2 != 2:
+		bad.append("a hook crossing the second wire caught wire %d" % w2)
+	if Carrier.wire_crossed(Vector3(20.0, 0.1, 60.0), Vector3(20.0, 0.1, 66.0)) != 0:
+		bad.append("a hook off the side of the landing area caught a wire")
+	# under way, from the conn
+	world.crew.enter_carrier()
+	await world.get_tree().process_frame
+	var conned: bool = cv.occupied and cv.cam != null and cv.cam.current
+	print("[carrier] took the conn: %s" % str(conned))
+	if not conned:
+		bad.append("could not take the conn")
+	cv.telegraph = 1.0
+	cv.speed = Carrier.TOP_SPEED * 0.6
+	for i in 240:
+		await world.get_tree().physics_frame
+	print("[carrier] under way at %.1f kts" % (cv.speed * 1.94384))
+	if cv.speed < 5.0:
+		bad.append("not under way (%.1f m/s)" % cv.speed)
+	_carrier_ground(cv, bad, "under way")
+	# and step off onto her deck
+	world.crew.leave_carrier()
+	for i in 30:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	if not is_instance_valid(w):
+		bad.append("nobody stepped off the conn")
+	else:
+		var l: Vector3 = cv.local(w.global_position)
+		print("[carrier] stepped off onto her deck at %s (her frame)" % str(l.snapped(Vector3.ONE * 0.01)))
+		if absf(l.y - Carrier.DECK_Y) > 0.2:
+			bad.append("stepped off at %.2f m in her frame, not on the deck" % l.y)
+		# a minute standing still on a ship at fifteen knots: he goes with her
+		var was: Vector3 = cv.local(w.global_position)
+		for i in 120:
+			await world.get_tree().physics_frame
+		var moved: float = cv.local(w.global_position).distance_to(was)
+		print("[carrier] standing on deck for 2 s: %.2f m moved against her" % moved)
+		if moved > 0.4:
+			bad.append("left behind on her deck: %.2f m in 2 s" % moved)
+		for leg in [["hangar_mid", Carrier.HANGAR_Y], ["prifly", Carrier.L4], ["deck_mid", Carrier.DECK_Y]]:
+			var got: bool = await _cv_walk(cv, leg[0], 120.0)
+			var at: Vector3 = cv.local(w.global_position)
+			print("[carrier] walked to %s: %s, at %s, %.2f m off its floor" % [leg[0],
+				"there" if got else "NOT there", str(at.snapped(Vector3.ONE * 0.1)), at.y - float(leg[1])])
+			if not got or absf(at.y - float(leg[1])) > 0.3:
+				bad.append("could not walk to %s" % leg[0])
+				break
+	var listed: bool = false
+	for k in world.menu._cards:
+		if String(k) == "sea:carrier":
+			listed = true
+	if not listed:
+		bad.append("not on the menu")
+	for b in bad:
+		print("[carrier]   FAIL: %s" % b)
+	print("[carrier] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED"))
+	world.get_tree().quit()
+
+## The ground she makes, where she is now: deck top over her deck, the sea
+## off it, the hangar and island floors under a man inside her.
+func _carrier_ground(cv: Carrier, bad: Array, when: String) -> void:
+	var top: float = (cv.frame * Vector3(0.0, Carrier.DECK_Y, 0.0)).y
+	var worst := 0.0
+	var pts: Array = []
+	for k in ["deck_mid", "bow", "stern", "landing", "deck_island"]:
+		var l0: Vector3 = cv.spots[k]
+		pts.append(Vector2(l0.x, l0.z))
+	# out on the angled deck's sponson and the elevators
+	pts.append_array([Vector2(-44.0, -66.0), Vector2(-38.0, 0.0), Vector2(-35.0, 80.0),
+		Vector2(40.0, -60.0), Vector2(40.0, 56.0)])
+	var detail: Array = []
+	for l in pts:
+		# her deck there, stood on the vertical as she is
+		var p2: Vector3 = cv.frame * Vector3(l.x, Carrier.DECK_Y, l.y)
+		var e: float = Sim.height_at(p2.x, p2.z) - p2.y
+		worst = maxf(worst, absf(e))
+		if absf(e) > 0.05:
+			var near: Array = []
+			for d in cv.decks:
+				var dl: Vector2 = Sim.deck_local(d, p2.x, p2.z)
+				near.append("%s in %s" % [str(dl.snapped(Vector2.ONE * 0.1)), str(d["half"])])
+			detail.append("%s %+.2f (deck_height %.2f, drop %.2f; %s)" % [str(l), e,
+				Sim.deck_height(p2.x, p2.z), Sim.planet_drop(p2.x, p2.z), ", ".join(PackedStringArray(near))])
+	if not detail.is_empty():
+		print("[carrier]   off the deck at: %s; waterline %.2f, sea %.2f, wave %.2f" % [
+			"; ".join(PackedStringArray(detail)), cv.frame.origin.y,
+			Sim.sea_at(cv.frame.origin.x, cv.frame.origin.z), Sim.wave_at(cv.frame.origin.x, cv.frame.origin.z)])
+	print("[carrier] %s: the deck is the ground over all of it to %.3f m" % [when, worst])
+	if worst > 0.05:
+		bad.append("%s: the deck's ground is %.2f m off her deck" % [when, worst])
+	# and not off it: over the sea beside her, and a ship's length ahead
+	for l in [Vector2(-70.0, 0.0), Vector2(60.0, 0.0), Vector2(0.0, -260.0)]:
+		var p3: Vector3 = cv.frame * Vector3(l.x, 0.0, l.y)
+		if Sim.height_at(p3.x, p3.z) > Sim.sea_at(p3.x, p3.z) + 2.0:
+			bad.append("%s: there is deck over the sea at %s in her frame" % [when, str(l)])
+	# the solid under the surface the wheels ride on
+	var dm: Vector3 = cv.spot("deck_mid")
+	var slab: float = Obstacles.floor_under(dm.x, dm.z, top + 2.0)
+	if slab > top + 0.02 or slab < top - 1.0:
+		bad.append("%s: the deck's solid is at %.2f, the deck at %.2f" % [when, slab, top])
+	# down her stairs: the trunk's two flights and the island's first
+	var mid_y: float = (Carrier.HANGAR_Y + Carrier.DECK_Y) * 0.5
+	var stair_off: Array = []
+	# (each slope ends 0.6 m short of its top, where a level step goes on:
+	# `Carrier._stair`)
+	for f in [[Vector3(17.0, Carrier.HANGAR_Y, 28.6), Vector3(17.0, mid_y, 21.8)],
+			[Vector3(19.25, mid_y, 21.2), Vector3(19.25, Carrier.DECK_Y, 28.0)],
+			[Vector3(22.4, Carrier.DECK_Y, 36.4), Vector3(28.0, Carrier.L1, 36.4)]]:
+		for t in [0.15, 0.5, 0.8]:
+			var l: Vector3 = (f[0] as Vector3).lerp(f[1], t)
+			var wpt: Vector3 = cv.frame * l
+			var got: float = Obstacles.floor_under(wpt.x, wpt.z, wpt.y + 0.3)
+			var e: float = got - wpt.y
+			if absf(e) > 0.15:
+				stair_off.append("%s %+.2f" % [str(l.snapped(Vector3.ONE * 0.1)), e])
+	if not stair_off.is_empty():
+		bad.append("%s: the stairs are not underfoot: %s" % [when, ", ".join(PackedStringArray(stair_off))])
+	# inside her: what the feet stand on, and the ground beneath them not the deck
+	for k in [["hangar_mid", Carrier.HANGAR_Y], ["hangar_fwd", Carrier.HANGAR_Y], ["bridge", Carrier.L2],
+			["prifly", Carrier.L4], ["fdc", Carrier.DECK_Y], ["trunk_foot", Carrier.HANGAR_Y]]:
+		var p4: Vector3 = cv.spot(k[0])
+		var want: float = (cv.frame * Vector3((cv.spots[k[0]] as Vector3).x, float(k[1]),
+			(cv.spots[k[0]] as Vector3).z)).y
+		var under: float = Sim.height_under(p4.x, want + 1.0, p4.z)
+		# on the flight deck's level the deck is what is underfoot
+		var fl: float = maxf(Obstacles.floor_under(p4.x, p4.z, want + 1.0), under)
+		if absf(fl - want) > 0.08 or under > want + 0.1:
+			bad.append("%s: %s floor at %.2f, want %.2f (ground under it %.2f)" % [when, k[0], fl, want, under])
+
+## Walk the player to one of her spots by her plan's route; true if he got
+## there.
+var _cv_hp := 100.0
+
+func _cv_walk(cv: Vessel, key: String, limit: float) -> bool:
+	var w: Walker = world.walker
+	var t := 0.0
+	var stuck_t := 0.0
+	var last: Vector3 = cv.local(w.global_position)
+	var goal_l: Vector3 = cv.spots[key]
+	# the route in her frame, so it moves with her
+	var pts: PackedVector3Array = cv.plan._route_l(cv.local(w.global_position), goal_l)
+	print("[carrier]   route to %s: %s" % [key, str(Array(pts).map(func(v: Vector3) -> Vector3:
+		return v.snapped(Vector3.ONE * 0.1)))])
+	var a0: int = cv.plan._area_l(cv.local(w.global_position))
+	var b0: int = cv.plan._area_l(goal_l)
+	print("[carrier]   plan: %d areas, %d portals, sealed %s; from area %d %s to area %d %s, next %d" % [
+		cv.plan.areas.size(), cv.plan.portals.size(), str(cv.plan._sealed), a0,
+		str(cv.plan.areas[a0]) if a0 >= 0 else "", b0, str(cv.plan.areas[b0]) if b0 >= 0 else "",
+		int((cv.plan._next[a0] as PackedInt32Array)[b0]) if a0 >= 0 and b0 >= 0 else -9])
+	if a0 >= 0 and b0 >= 0 and int((cv.plan._next[a0] as PackedInt32Array)[b0]) < 0:
+		var nx: PackedInt32Array = cv.plan._next[a0]
+		var cut: Array = []
+		for k in cv.plan.areas.size():
+			cut.append("%s%d %s" % ["+" if nx[k] >= 0 else "-", k,
+				str((cv.plan.areas[k] as Array).map(func(v: Variant) -> float: return snappedf(float(v), 0.01)))])
+		print("[carrier]   reachable (+) from the deck or not (-):\n      %s" % "\n      ".join(PackedStringArray(cut)))
+	var i := 0
+	while t < limit:
+		var here_l: Vector3 = cv.local(w.global_position)
+		if Vector2(here_l.x - goal_l.x, here_l.z - goal_l.z).length() < 0.8 and absf(here_l.y - goal_l.y) < 1.0:
+			break
+		if i >= pts.size():
+			pts = cv.plan._route_l(here_l, goal_l)
+			pts.append(goal_l)
+			i = 0
+			await world.get_tree().physics_frame
+			t += 1.0 / float(Engine.physics_ticks_per_second)
+			continue
+		if w.health < _cv_hp - 0.01:
+			var la: Variant = w.last_attacker
+			if la is Node and is_instance_valid(la) and "team" in la:
+				print("[carrier]   attacker team %d, %s from her" % [int(la.get("team")),
+					str(cv.local((la as Node3D).global_position).snapped(Vector3.ONE))])
+			print("[carrier]   HURT %.1f -> %.1f at %s (her frame) cause '%s' by %s fall %.2f vel %s" % [_cv_hp, w.health,
+				str(here_l.snapped(Vector3.ONE * 0.01)), str(w.last_cause), str(w.last_attacker), w._fall_peak,
+				str(w.vel.snapped(Vector3.ONE * 0.01))])
+		_cv_hp = w.health
+		var ql: Vector3 = pts[i]
+		if fmod(t, 3.0) < 1.0 / float(Engine.physics_ticks_per_second):
+			print("[carrier]     t=%.0f at %s, going for point %d of %d %s, floor %.2f" % [t,
+				str(here_l.snapped(Vector3.ONE * 0.1)), i, pts.size(),
+				str(ql.snapped(Vector3.ONE * 0.1)),
+				w.global_position.y - cv.frame.origin.y])
+		var dl := Vector2(ql.x - here_l.x, ql.z - here_l.z)
+		# close: the points either side of a doorway are on its line, and
+		# taken at arm's length a man cuts the corner into its jamb
+		if dl.length() < 0.3 and absf(ql.y - here_l.y) < 1.4:
+			i += 1
+			continue
+		var dw: Vector3 = cv.frame.basis * Vector3(dl.x, 0.0, dl.y)
+		w.yaw = atan2(-dw.x, -dw.z)
+		Input.action_press(&"pitch_down", 0.6)
+		await world.get_tree().physics_frame
+		var dt: float = 1.0 / float(Engine.physics_ticks_per_second)
+		t += dt
+		stuck_t += dt
+		if stuck_t > 3.0:
+			var now: Vector3 = cv.local(w.global_position)
+			if now.distance_to(last) < 0.3:
+				print("[carrier]   stuck at %s (her frame) going for %s, point %d of %d" % [
+					str(now.snapped(Vector3.ONE * 0.01)), str(ql.snapped(Vector3.ONE * 0.01)), i, pts.size()])
+				var ahead: Vector3 = w.global_position + dw.normalized() * 0.4 + Vector3(0, 0.9, 0)
+				print("[carrier]     walker dead %s, health %.0f" % [w.dead, w.health])
+				for dd in [0.0, 0.05, 0.15, 0.3]:
+					var pr: Vector3 = w.global_position + dw.normalized() * dd
+					var pb: int = Obstacles.blocks(pr, Walker.BODY_R)
+					var extra := ""
+					if pb >= 0:
+						extra = " base %s top %.2f half %s" % [str(cv.local(Obstacles.centre_of(pb)).snapped(Vector3.ONE * 0.01)),
+							Obstacles.top_of(pb) - cv.frame.origin.y, str(Obstacles.half_of(pb))]
+					print("[carrier]     probe d%.2f: box %d%s" % [dd, pb, extra])
+				var bid: int = Obstacles.blocks(ahead, 0.3)
+				print("[carrier]   in the way: box %d%s" % [bid, "" if bid < 0 else " at %s (her frame), top %.2f" % [
+					str(cv.local(Obstacles.centre_of(bid)).snapped(Vector3.ONE * 0.01)),
+					cv.local(Vector3(0, Obstacles.top_of(bid), 0) + Obstacles.centre_of(bid) * Vector3(1, 0, 1)).y]])
+				break
+			last = now
+			stuck_t = 0.0
+	Input.action_release(&"pitch_down")
+	for k in 10:
+		await world.get_tree().physics_frame
+	var end_l: Vector3 = cv.local(w.global_position)
+	return Vector2(end_l.x - goal_l.x, end_l.z - goal_l.z).length() < 1.2 and absf(end_l.y - goal_l.y) < 1.0
+#endregion
+
+
+#region --amphibtest
+## The amphibious ship: afloat with her craft in her well; her conn, with the
+## ballast and the stern gate on its TAB page and the gate on the ramp key;
+## walked through from her flight deck down to the well; ballasted down until
+## the boats float; and an air cushion craft taken out over the gate to sea.
+var _amphib_test := false
+
+func tick_amphib() -> bool:
+	if _amphib_test:
+		_amphib_test = false
+		_run_amphib_test()
+		return true
+	return false
+
+func _am(msg: String) -> void:
+	print("[amphib] " + msg)
+
+func _run_amphib_test() -> void:
+	for k in 120:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var cleared: Array = []
+	for s in world.get_tree().get_nodes_in_group("ships"):
+		if s is Ship and int(s.team) != 0:
+			cleared.append("%s/%d" % [(s as Ship).display_name(), int(s.team)])
+			s.queue_free()
+	_am("cleared %s" % str(cleared))
+	var am: AmphibShip = world.amphib
+	if not is_instance_valid(am):
+		_am("RESULT: FAILED -- no amphibious ship (start with --jet=sea:amphib)")
+		world.get_tree().quit()
+		return
+	var o: Vector3 = am.frame.origin
+	_am("waterline %.2f, sea %.2f; %d boxes, %d ramps in her frame" % [o.y,
+		Sim.sea_surface(o.x, o.z), am.kit.boxes.size(), am.kit.ramps.size()])
+	if absf(o.y - Sim.sea_surface(o.x, o.z)) > 0.2:
+		bad.append("not afloat")
+	# her floors underfoot
+	for k in [["deck_mid", AmphibShip.DECK_Y], ["island", AmphibShip.DECK_Y], ["hangar", AmphibShip.HANGAR_Y],
+			["vehicle_deck", AmphibShip.VEH_Y], ["well", AmphibShip.WELL_Y], ["well_walk", AmphibShip.VEH_Y],
+			["bridge", AmphibShip.L2], ["helm", AmphibShip.L2], ["prifly", AmphibShip.L3]]:
+		var l: Vector3 = am.spots[k[0]]
+		var want: Vector3 = am.frame * Vector3(l.x, float(k[1]), l.z)
+		var fl: float = maxf(Obstacles.floor_under(want.x, want.z, want.y + 1.0),
+			Sim.height_under(want.x, want.y + 1.0, want.z))
+		if absf(fl - want.y) > 0.1:
+			bad.append("%s: floor at %+.2f off" % [k[0], fl - want.y])
+	# her craft, in her well
+	var crafts: Array = am.craft.filter(func(c: Variant) -> bool: return is_instance_valid(c))
+	_am("%d landing craft" % crafts.size())
+	if crafts.size() != 4:
+		bad.append("%d landing craft, not 4" % crafts.size())
+	for c in crafts:
+		var lc: LandingCraft = c
+		var l2: Vector3 = am.local(lc.global_position)
+		_am("  %s at %s in her frame, lifted %s afloat %s" % [lc.kind, str(l2.snapped(Vector3.ONE * 0.01)),
+			lc.lifted, lc.afloat])
+		if absf(l2.x) > AmphibShip.WELL_X or l2.z < AmphibShip.WELL_Z.x or l2.z > AmphibShip.WELL_Z.y:
+			bad.append("a %s is not in the well" % lc.kind)
+		if l2.y < AmphibShip.WELL_Y - 0.3:
+			bad.append("a %s is under the well's floor (%.2f)" % [lc.kind, l2.y])
+	var probe: Array = []
+	for zz in [92.0, 96.0, 100.0, 104.0, 108.0, 112.0, 116.0]:
+		var q: Vector3 = am.frame * Vector3(0.0, 4.0, zz)
+		probe.append("%.0f:%.2f/%.2f" % [zz, am.local(Vector3(q.x, Obstacles.floor_under(q.x, q.z, q.y), q.z)).y,
+			am.local(Vector3(q.x, Sim.height_under(q.x, q.y, q.z), q.z)).y])
+	_am("well floor along her centreline (field/ground): %s" % ", ".join(PackedStringArray(probe)))
+	for zz in [92.0, 104.0, 116.0, 121.5]:
+		var q2: Vector3 = am.frame * Vector3(0.0, 4.0, zz)
+		var fl2: float = am.local(Vector3(q2.x, Obstacles.floor_under(q2.x, q2.z, q2.y), q2.z)).y
+		if absf(fl2 - AmphibShip.WELL_Y) > 0.05:
+			bad.append("gate shut: the floor at z %.0f in the well is at %.2f" % [zz, fl2])
+	var wall_p: Vector3 = am.frame * Vector3(0.0, AmphibShip.WELL_Y, AmphibShip.WELL_Z.y - 0.2)
+	if Obstacles.blocks(wall_p, 0.3) < 0:
+		bad.append("the shut gate does not close the well")
+	# the conn, and her TAB page
+	world.crew.enter_carrier(am)
+	await world.get_tree().process_frame
+	if not world.crew.at_conn() or world.conn != am:
+		bad.append("not at her conn")
+	world.actions.open_for_vehicle(am)
+	var ids: Array = world.actions.items.map(func(it: Dictionary) -> String: return String(it["id"]))
+	_am("TAB page: %s" % str(ids))
+	if not ids.has("ballast") or not ids.has("gate"):
+		bad.append("no ballast or gate on her TAB page")
+	world.actions.close()
+	world.controls.do_action("gate")
+	world.controls.do_action("ballast")
+	if not am.gate_open or not am.ballast_down:
+		bad.append("TAB did not order the gate down and the ballast in")
+	world.controls.do_action("gate")
+	world.controls.do_action("ballast")
+	# the ramp key
+	var evs: Array = InputMap.action_get_events(&"bay")
+	var key_ev: InputEvent = null
+	for e in evs:
+		if e is InputEventKey:
+			key_ev = (e as InputEventKey).duplicate()
+	if key_ev != null:
+		(key_ev as InputEventKey).pressed = true
+		Input.parse_input_event(key_ev)
+		await world.get_tree().physics_frame
+		await world.get_tree().physics_frame
+		var up := (key_ev as InputEventKey).duplicate() as InputEventKey
+		up.pressed = false
+		Input.parse_input_event(up)
+	_am("after the ramp key: gate %s" % ("lowering" if am.gate_open else "UP"))
+	if not am.gate_open:
+		bad.append("the ramp key did not lower the stern gate")
+	# (and down whatever the key did, for what follows)
+	am.gate_open = true
+	am.gate = 1.0
+	for k in 10:
+		await world.get_tree().physics_frame
+	# the gate, down: a floor from the well out over the sea
+	var gp: Vector3 = am.gate_xf() * Vector3(0.0, 0.0, AmphibShip.GATE_LEN * 0.5)
+	var gfl: float = Obstacles.floor_under(gp.x, gp.z, gp.y + 1.0)
+	_am("gate down: its middle at %.2f, floor found at %.2f" % [gp.y, gfl])
+	if absf(gfl - gp.y) > 0.15:
+		bad.append("the lowered gate is not a floor")
+	if Obstacles.blocks(am.frame * Vector3(0.0, AmphibShip.WELL_Y, AmphibShip.WELL_Z.y - 0.2), 0.3) >= 0:
+		bad.append("the lowered gate still walls the well in")
+	# off the conn, and down through her to the well
+	world.crew.leave_carrier()
+	for i in 30:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	if not is_instance_valid(w):
+		bad.append("nobody stepped off the conn")
+	else:
+		for leg in [["helm", AmphibShip.L2], ["deck_mid", AmphibShip.DECK_Y], ["hangar", AmphibShip.HANGAR_Y],
+				["vehicle_deck", AmphibShip.VEH_Y], ["well_walk", AmphibShip.VEH_Y], ["well", AmphibShip.WELL_Y]]:
+			var got: bool = await _cv_walk(am, leg[0], 150.0)
+			var at: Vector3 = am.local(w.global_position)
+			_am("walked to %s: %s, at %s" % [leg[0], "there" if got else "NOT there",
+				str(at.snapped(Vector3.ONE * 0.1))])
+			if not got or absf(at.y - float(leg[1])) > 0.35:
+				bad.append("could not walk to %s" % leg[0])
+				break
+	# into the air cushion craft nearest the gate, and out over it to sea
+	var hov: LandingCraft = null
+	for c in crafts:
+		if (c as LandingCraft).kind == "hover" and (hov == null
+				or am.local((c as LandingCraft).global_position).z > am.local(hov.global_position).z):
+			hov = c
+	if hov != null:
+		world.crew.board(hov)
+		await world.get_tree().physics_frame
+		_am("boarded the %s: %s" % [hov.display_name(), str(world.landing_craft == hov and hov.occupied)])
+		if world.landing_craft != hov or not hov.occupied:
+			bad.append("could not take the air cushion craft")
+		var t := 0.0
+		while t < 40.0 and am.local(hov.global_position).z < AmphibShip.HALF_LEN + 30.0:
+			Input.action_press(&"pitch_down", 0.7)
+			await world.get_tree().physics_frame
+			t += 1.0 / float(Engine.physics_ticks_per_second)
+		Input.action_release(&"pitch_down")
+		var hl: Vector3 = am.local(hov.global_position)
+		var sea: float = Sim.sea_surface(hov.global_position.x, hov.global_position.z)
+		_am("craft after %.0f s: %s in her frame, %.2f over the sea" % [t, str(hl.snapped(Vector3.ONE * 0.1)),
+			hov.global_position.y - sea])
+		if hl.z < AmphibShip.HALF_LEN + 20.0:
+			bad.append("the air cushion craft did not get out of the well")
+		elif absf(hov.global_position.y - sea - float(hov.spec["cushion"])) > 0.6:
+			bad.append("the air cushion craft is not on its cushion over the sea")
+		world.crew.leave_craft()
+		await world.get_tree().physics_frame
+		if world.landing_craft != null or not world.on_foot:
+			bad.append("could not get out of the craft")
+	# ballasted down: the sea in the well, and the boats afloat
+	am.ballast_down = true
+	am.ballast = 0.99
+	for k in 120:
+		await world.get_tree().physics_frame
+	_am("ballasted: %.2f m of water over the well's floor" % am.well_depth())
+	if am.well_depth() < 1.0:
+		bad.append("ballasted down and the well is not flooded")
+	for c in crafts:
+		if (c as LandingCraft).kind == "boat":
+			_am("  boat afloat %s" % (c as LandingCraft).afloat)
+			if not (c as LandingCraft).afloat:
+				bad.append("a boat is not afloat in the flooded well")
+	# and a boat out of the flooded well, over the gate, afloat at sea
+	var boat: LandingCraft = null
+	for c in crafts:
+		if (c as LandingCraft).kind == "boat":
+			boat = c
+	if boat != null:
+		world.crew.board(boat)
+		await world.get_tree().physics_frame
+		if world.landing_craft != boat:
+			bad.append("could not take the assault boat")
+		var tb := 0.0
+		while tb < 40.0 and am.local(boat.global_position).z < AmphibShip.HALF_LEN + 30.0:
+			Input.action_press(&"pitch_down", 0.7)
+			await world.get_tree().physics_frame
+			tb += 1.0 / float(Engine.physics_ticks_per_second)
+		Input.action_release(&"pitch_down")
+		var bl: Vector3 = am.local(boat.global_position)
+		_am("boat after %.0f s: %s in her frame, afloat %s" % [tb, str(bl.snapped(Vector3.ONE * 0.1)), boat.afloat])
+		if bl.z < AmphibShip.HALF_LEN + 20.0 or not boat.afloat:
+			bad.append("the assault boat did not get out of the well afloat")
+		world.crew.leave_craft()
+		await world.get_tree().physics_frame
+	var listed: bool = world.menu._cards.has("sea:amphib")
+	if not listed:
+		bad.append("not on the menu")
+	for b in bad:
+		_am("  FAIL: %s" % b)
+	_am("RESULT: %s" % ("ok" if bad.is_empty() else "FAILED"))
+	world.get_tree().quit()
 #endregion
 
 

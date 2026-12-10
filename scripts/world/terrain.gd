@@ -1034,7 +1034,11 @@ static func drawn_ground(x: float, z: float, eye: Vector3) -> float:
 ## feet -- a crate, a roof, a bridge deck (see `Obstacles.floor_under`). The
 ## walker stands on this and his legs reach for it, so the two agree.
 static func foot_ground(x: float, z: float, y: float, eye: Vector3) -> float:
-	return maxf(drawn_ground(x, z, eye), Obstacles.floor_under(x, z, y))
+	var g: float = drawn_ground(x, z, eye)
+	# under a flight deck, in the hangar: the deck is not his ground
+	if g > y + 1.0 and not Sim.decks.is_empty():
+		g = Sim.height_under(x, y, z)
+	return maxf(g, Obstacles.floor_under(x, z, y))
 
 # ------------------------------------------------------------- painted roads
 ## The roads are painted into the ground's material (`road_paint` in raster.rs)

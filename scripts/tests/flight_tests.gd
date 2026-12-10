@@ -7,6 +7,12 @@ extends TestSuite
 
 ## Claims the command-line flags this group owns; false if `a` is not one.
 func parse_arg(a: String) -> bool:
+	if a == "--shapetest":
+		_shape_test = true
+		return true
+	if a == "--carrierland":
+		_cvland = true
+		return true
 	if a == "--hgeartest":
 		_hgear_test = true
 	elif a == "--hftest":
@@ -333,7 +339,44 @@ func tick_hover(delta: float) -> void:
 				world.player.linear_velocity.length(),
 				rad_to_deg(asin(clampf(-b.z.y, -1.0, 1.0))),
 				rad_to_deg(atan2(-b.x.y, b.y.y)), str(world.player.alive)])
+			_hover_parts()
 			world.get_tree().quit()
+
+## What a STOVL aeroplane jetborne looks like: the nozzle at the end of its
+## three swivelling sections pointing at the ground, the doors over the lift
+## fan and the roll posts open with the wells under them showing, and the fan
+## turning. A conventional aeroplane has none of it, and says so.
+func _hover_parts() -> void:
+	var pl := world.player as Aircraft
+	var m: Dictionary = pl._model
+	var sw: Array = m.get("swivel", [])
+	if sw.is_empty():
+		print("[hover] no swivelling nozzle on this airframe")
+		return
+	var last: Node3D = sw[sw.size() - 1]
+	# the nozzle's axis, aft in the model when it is not turned
+	var axis: Vector3 = (last.global_transform.basis * Vector3(0, 0, 1)).normalized()
+	var down: float = axis.dot(-pl.global_transform.basis.y)
+	var doors: Array = m.get("stovl_doors", [])
+	var open_n := 0
+	for d in doors:
+		var n: Node3D = d[0]
+		var want: Vector3 = d[1]
+		if is_instance_valid(n) and n.rotation.distance_to(want) < deg_to_rad(3.0) \
+				and want.length() > deg_to_rad(20.0):
+			open_n += 1
+	var wells_on := 0
+	for wl in m.get("stovl_wells", []):
+		if is_instance_valid(wl) and (wl as Node3D).visible:
+			wells_on += 1
+	var fan: Node3D = m.get("lift_fan")
+	var spun: float = absf(fan.rotation.y) if fan != null else 0.0
+	print("[hover] nozzle points %.0f%% at the ground (%.0f deg off straight down); %d of %d doors open; %d of %d wells showing; the fan has turned %.0f rad" % [
+		maxf(down, 0.0) * 100.0, rad_to_deg(acos(clampf(down, -1.0, 1.0))), open_n, doors.size(),
+		wells_on, (m.get("stovl_wells", []) as Array).size(), spun])
+	var ok: bool = down > 0.95 and open_n == doors.size() and doors.size() >= 5 \
+		and wells_on == (m.get("stovl_wells", []) as Array).size() and spun > 1.0
+	print("[hover] parts: %s" % ("ok" if ok else "FAILED"))
 #endregion
 
 
@@ -1185,6 +1228,160 @@ func tick_land(delta: float) -> bool:
 					pl.linear_velocity.length(), pl.health, str(pl.last_touchdown)])
 				print("[land] RESULT: %s" % ("ok" if ok else "FAILED"))
 				world.get_tree().quit()
+	return true
+#endregion
+
+
+#region --carrierland
+## The autoland to the carrier: from three and a half kilometres astern on
+## her landing area's line (the carrier mission's start), down the lens with
+## the hook down, onto the wires, and stopped on her deck.
+var _cvland := false
+var _cvland_t := 0.0
+var _cvland_step := 0
+var _cvland_msg := ""
+var _cvland_lowest := 1e9
+
+func tick_carrier_land(delta: float) -> bool:
+	if not _cvland:
+		return false
+	var cv: Carrier = world.carrier
+	var pl := world.player as PlayerJet
+	_cvland_t += delta
+	if (pl == null or not is_instance_valid(cv)) and _cvland_t < 20.0:
+		# the world is still being put together
+		return false
+	if pl == null or not is_instance_valid(cv):
+		_cvland = false
+		print("[cvland] RESULT: FAILED -- no %s (mission %s, player %s)" % [
+			"aeroplane" if pl == null else "carrier", Sim.mission, str(world.player)])
+		world.get_tree().quit()
+		return true
+	match _cvland_step:
+		0:
+			if _cvland_t > 2.0:
+				_cvland_step = 1
+				_cvland_t = 0.0
+				Airbase.pick = {}
+				pl.set_autopilot("land")
+				var ap: Dictionary = Airbase.pick
+				print("[cvland] %s: autoland to %s" % [pl.spec.get("name", "?"),
+					"the carrier" if ap.get("base") is Carrier else str(ap.get("base"))])
+				if not ap.get("base") is Carrier:
+					_cvland = false
+					print("[cvland] RESULT: FAILED -- the autoland did not pick the carrier")
+					world.get_tree().quit()
+		1:
+			var q: Vector3 = cv.on_strip(pl.global_position)
+			var out: float = Carrier.AIM_S - q.z
+			if out > 0.0 and out < 1500.0:
+				var dev: float = q.y - out * tan(deg_to_rad(Carrier.GLIDE))
+				_cvland_lowest = minf(_cvland_lowest, dev)
+			if fmod(_cvland_t, 4.0) < delta or (out < 400.0 and out > -50.0 and fmod(_cvland_t, 0.5) < delta):
+				print("[cvland] t=%.1f out=%.0f lat=%.1f over-deck=%.1f slope-dev=%.1f %.0f kt (rel %.0f) vs=%.1f%s%s" % [
+					_cvland_t, out, q.x, q.y, q.y - maxf(out, 0.0) * tan(deg_to_rad(Carrier.GLIDE)),
+					pl.ias * 1.94384, (pl.linear_velocity - cv.velocity()).length() * 1.94384,
+					pl.linear_velocity.y, " HOOK" if pl.hook_anim > 0.9 else "", " TRAPPED" if pl.trapped else ""])
+			if pl.msg != _cvland_msg:
+				_cvland_msg = pl.msg
+				if _cvland_msg != "":
+					print("[cvland] t=%.0f says: %s" % [_cvland_t, _cvland_msg])
+			if pl.ap_mode != "land" or _cvland_t > 400.0 or not pl.alive:
+				_cvland = false
+				var rel: float = (pl.linear_velocity - cv.velocity()).length()
+				var ok: bool = pl.alive and pl.last_trap_wire > 0 and rel < 3.0 \
+					and q.y > -0.5 and q.y < 4.0 and absf(q.x) < Carrier.STRIP_HALF + 3.0
+				print("[cvland] %.0f s: %d wire, stopped %.0f m up the landing area, %.1f m off its line, %.1f m/s against her, health %.0f, worst %.1f m under the slope" % [
+					_cvland_t, pl.last_trap_wire, q.z, q.x, rel, pl.health, _cvland_lowest])
+				print("[cvland] RESULT: %s" % ("ok" if ok else "FAILED"))
+				world.get_tree().quit()
+	return true
+#endregion
+
+
+#region --shapetest
+## Every aeroplane's model, built and looked over: nothing in it NaN, every
+## normal of unit length, every triangle wound the way its normals face (or it
+## is a hole seen from outside), the wings an aerofoil with depth to it rather
+## than a plank, the hook on what carries one, and the F-35B's swivel nozzle
+## and lift fan doors there.
+var _shape_test := false
+
+func tick_shape() -> bool:
+	if not _shape_test:
+		return false
+	_shape_test = false
+	var bad: Array = []
+	for id in JetSpec.ids():
+		var sp := JetSpec.get_spec(id)
+		var m := JetFactory.build(sp)
+		var root: Node3D = m["root"]
+		var tris := 0
+		var flipped := 0
+		var broken := 0
+		var smooth := 0
+		for n in root.find_children("*", "MeshInstance3D", true, false):
+			var mi := n as MeshInstance3D
+			if mi.mesh == null or not mi.mesh is ArrayMesh:
+				continue
+			for si in mi.mesh.get_surface_count():
+				var arr: Array = mi.mesh.surface_get_arrays(si)
+				var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+				var nn: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] != null else PackedVector3Array()
+				var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+				if not idx.is_empty() or nn.size() != v.size():
+					continue
+				var k := 0
+				while k + 2 < v.size():
+					tris += 1
+					var a: Vector3 = v[k]
+					var b2: Vector3 = v[k + 1]
+					var c: Vector3 = v[k + 2]
+					if not (a.is_finite() and b2.is_finite() and c.is_finite()):
+						broken += 1
+					var sum: Vector3 = nn[k] + nn[k + 1] + nn[k + 2]
+					for q in 3:
+						if absf(nn[k + q].length() - 1.0) > 0.02:
+							broken += 1
+					if not nn[k].is_equal_approx(nn[k + 1]) or not nn[k].is_equal_approx(nn[k + 2]):
+						smooth += 1
+					# Godot's front faces wind clockwise seen from where the
+					# normal points: the right-handed cross is against it
+					var g: Vector3 = (b2 - a).cross(c - a)
+					if g.length_squared() > 1e-10 and g.dot(sum) > 0.0:
+						flipped += 1
+					k += 3
+		# the wing: how deep it is at the root for how long its chord is
+		var w: Dictionary = sp["shape"]["wing"]
+		var wing_mi: Node = root.find_child("WingR", true, false)
+		var depth := 0.0
+		if wing_mi is MeshInstance3D:
+			depth = (wing_mi as MeshInstance3D).get_aabb().size.y
+		var want_depth: float = float(w["t_root"]) * 1.4
+		var hooked: bool = m.has("hook")
+		var want_hook: bool = JetSpec.HOOKED.has(id) and not bool(sp.get("unmanned", false))
+		var stovl_ok: bool = not bool(sp.get("stovl", false)) or (m.has("swivel")
+			and (m["swivel"] as Array).size() == 3 and (m.get("stovl_doors", []) as Array).size() >= 3
+			and m.has("lift_fan"))
+		var why: Array = []
+		if broken > 0:
+			why.append("%d broken vertices" % broken)
+		if flipped * 50 > tris:
+			why.append("%d of %d triangles inside out" % [flipped, tris])
+		if depth < want_depth:
+			why.append("wing %.2f m deep at most, wants %.2f" % [depth, want_depth])
+		if hooked != want_hook:
+			why.append("hook %s" % ("fitted where none is" if hooked else "missing"))
+		if not stovl_ok:
+			why.append("no swivel nozzle or lift fan doors")
+		print("[shape] %-9s %6d tris, %5d shaded smooth, %3d inside out, wing %.2f m deep, hook %-5s%s" % [
+			id, tris, smooth, flipped, depth, str(hooked),
+			("   <- " + "; ".join(PackedStringArray(why))) if not why.is_empty() else ""])
+		if not why.is_empty():
+			bad.append(id)
+		root.free()
+	print("[shape] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED: " + ", ".join(PackedStringArray(bad))))
+	world.get_tree().quit()
 	return true
 #endregion
 

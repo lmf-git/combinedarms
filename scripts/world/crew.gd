@@ -26,6 +26,9 @@ func _init(w: World) -> void:
 ## The man on foot put away: he has got into something.
 func _put_away_walker() -> void:
 	world.on_foot = false
+	# what a survivor carries goes into the car with him (`ZombieLand.stow`)
+	if is_instance_valid(world.zombie_land) and is_instance_valid(world.walker):
+		world.zombie_land.stow(world.walker)
 	if is_instance_valid(world.walker):
 		world.walker.queue_free()
 	world.walker = null
@@ -436,21 +439,31 @@ func leave_ship() -> void:
 ## Take the conn of the carrier. She is not a `Ship` -- she has no gun, no
 ## tubes and a deck instead -- so she gets her own pair rather than being bent
 ## into the ship plumbing that expects a main mount.
-func enter_carrier() -> void:
-	if not is_instance_valid(world.carrier) or not world.carrier.alive:
+##
+## The same for any ship that is walked about in (`Vessel`): the amphibious
+## ship's conn is taken at her helm the same way, and it is hers that is
+## `world.conn` then.
+func enter_carrier(v: Vessel = null) -> void:
+	if v == null:
+		v = world.carrier
+	if not is_instance_valid(v) or not v.alive:
 		return
 	_put_away_walker()
-	if not world.carrier.dismount_requested.is_connected(leave_carrier):
-		world.carrier.dismount_requested.connect(leave_carrier)
-	world.carrier.mount(true)
-	world.hud.carrier = world.carrier
+	world.conn = v
+	if not v.dismount_requested.is_connected(leave_carrier):
+		v.dismount_requested.connect(leave_carrier)
+	v.mount(true)
+	world.hud.carrier = v
 	# The sensor is hers while she is crewed. Left alone it stayed hung off the
 	# aeroplane parked on the ramp, and the page that opened from the bridge
 	# was that jet's -- its gun, its stores, its weapon select.
-	world.pod.platform = world.carrier
+	world.pod.platform = v
 	Sim.report("you have the conn — W/S engine order, A/D helm", Sim.Ev.INFO)
 	Sim.report("mouse looks out from the island, RMB sensor page, U to hand over",
 		Sim.Ev.INFO)
+	if v is AmphibShip:
+		Sim.report("TAB: ballast down to flood the well; %s lowers the stern gate" % Sim.keys.label(&"bay"),
+			Sim.Ev.INFO)
 
 ## At the carrier's conn. She has no gun and no seat to climb out of, and the
 ## aeroplane left parked on the ramp is not what is being commanded -- but the
@@ -458,19 +471,49 @@ func enter_carrier() -> void:
 ## jet two hundred kilometres away with its gun and stores, J put you in a
 ## gunship's gunner station, TAB listed its stores and U climbed out of it.
 func at_conn() -> bool:
-	return is_instance_valid(world.carrier) and world.carrier.occupied
+	return is_instance_valid(world.conn) and world.conn.occupied
+
+## Crewing a hull that is not an aeroplane, a ship or a tank -- a conn, or a
+## landing craft: the aeroplane's keys are not for it.
+func hull_crewed() -> bool:
+	return at_conn() or is_instance_valid(world.landing_craft)
 
 func leave_carrier() -> void:
-	if not is_instance_valid(world.carrier):
+	var v: Vessel = world.conn
+	if not is_instance_valid(v):
 		return
-	world.carrier.mount(false)
+	v.mount(false)
+	world.conn = null
 	world.hud.carrier = null
 	world.stow_pod()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	# put the captain down on his own flight deck
-	spawn_walker(world.carrier.global_position
-		+ Vector3(0.0, Carrier.DECK_Y + 1.5, 0.0)
-		+ world.carrier.global_transform.basis * Vector3(-6.0, 0.0, -70.0))
+	spawn_walker(v.spot("deck_island") + Vector3(0.0, 0.3, 0.0))
+
+## Into a landing craft (`LandingCraft`): out of the amphibious ship's well,
+## or wherever it has been left. Driven from a camera behind it; U gets out
+## onto whatever is beside it, or onto its deck.
+func enter_craft(c: LandingCraft) -> void:
+	if not is_instance_valid(c) or not c.alive:
+		return
+	_put_away_walker()
+	world.landing_craft = c
+	if not c.dismount_requested.is_connected(leave_craft):
+		c.dismount_requested.connect(leave_craft)
+	c.mount(true)
+	Sim.report("%s — W/S throttle, A/D steer, U to get out" % c.display_name(), Sim.Ev.INFO)
+	if c.kind == "boat":
+		Sim.report("a boat floats off a flooded well: ballast the ship down first", Sim.Ev.INFO)
+
+func leave_craft() -> void:
+	var c: LandingCraft = world.landing_craft
+	if not is_instance_valid(c):
+		return
+	c.mount(false)
+	world.landing_craft = null
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	Sim.block_until_released([&"interact"])
+	spawn_walker(c.step_off_point())
 
 func enter_tank(t: Tank) -> void:
 	if not is_instance_valid(t) or not t.alive:
@@ -548,10 +591,16 @@ func leave_tank() -> void:
 	if is_instance_valid(world.cqb) and is_instance_valid(world.walker):
 		world.cqb.set_player(world.walker)
 		world.cqb.set_away(false)
+	if is_instance_valid(world.zombie_land) and is_instance_valid(world.walker):
+		world.zombie_land.unstow(world.walker)
 	if in_hold != null and is_instance_valid(world.walker):
 		world.walker.enter_frame(in_hold, hold_owner)
 
 func on_walker_died(where: Vector3) -> void:
+	# ZOMBIE SURVIVAL has its own way back: somewhere else, with a car
+	if is_instance_valid(world.zombie_land):
+		world.zombie_land.player_died()
+		return
 	var fight := world.cqb
 	# Killed where he stood while he was up on a gunship's guns: his body is
 	# left on the street, hidden, and a blast there still finds it. The guns
@@ -679,6 +728,12 @@ func board(jet: Node) -> void:
 		return
 	if jet is Ship:
 		enter_ship(jet as Ship)
+		return
+	if jet is Vessel:
+		enter_carrier(jet as Vessel)
+		return
+	if jet is LandingCraft:
+		enter_craft(jet as LandingCraft)
 		return
 	if jet is Tank:
 		enter_tank(jet as Tank)

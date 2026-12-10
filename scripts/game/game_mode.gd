@@ -56,6 +56,8 @@ var _layout: Array = []
 ## Command points a minute at this instant, for the HUD.
 var cp_rate := 0.0
 var _cp_accum := 0.0
+## ZOMBIE SURVIVAL's country, for the HUD.
+var survival: ZombieLand = null
 ## How close you have to get before an unclaimed sector's garrison is built.
 const GARRISON_REACH := 7000.0
 
@@ -90,6 +92,10 @@ func start(id: String) -> void:
 			# another matter: a helicopter hanging over it is fair game for
 			# any gun that will reach it.
 			Sim.no_air_threat = mode == "cqb"
+		"zombies":
+			# never over: you live as long as you live (`ZombieLand`)
+			kill_goal = 1 << 30
+			Sim.no_air_threat = true
 		"campaign":
 			# the mission's script says when it is over, not a count
 			kill_goal = 1 << 30
@@ -150,6 +156,8 @@ func _announce() -> void:
 		"arms":
 			Sim.report("COMBAT — infantry, armour and aircraft over one town. First side to %d kills." % kill_goal,
 				Sim.Ev.INFO)
+		"zombies":
+			pass
 		"ffa":
 			Sim.report("FREE FOR ALL — %d kills wins, everyone is hostile." % kill_goal, Sim.Ev.INFO)
 		"strike":
@@ -447,10 +455,13 @@ func hud_state() -> Dictionary:
 	var obj := ""
 	if mode in ["rush", "warlords"] and active_sector < zones.size():
 		obj = "%s — %s" % [zones[active_sector].label, zones[active_sector].place]
-	return {"mode": mode, "tickets": tickets, "kills": kills, "goal": kill_goal,
+	var out := {"mode": mode, "tickets": tickets, "kills": kills, "goal": kill_goal,
 		"zones": zs, "cp": command_points, "result": result, "running": running,
 		"cp_rate": cp_rate, "held": held, "objective": obj,
 		"wave": wave, "left": _strike_left(), "destroyed": destroyed}
+	if is_instance_valid(survival):
+		out.merge(survival.state(), true)
+	return out
 
 # ------------------------------------------------------------------ strike
 ## A range to practise on: columns of armour on the move, shipping, and

@@ -58,7 +58,17 @@ static func get_spec(id: String) -> Dictionary:
 		_table = _db()
 		_table["ac130"] = _ac130(_table["c130"])
 		_table["ah64g"] = _door_gunship(_table["ah64"])
+		for k in _table:
+			(_table[k] as Dictionary)["hook"] = HOOKED.has(k)
+			(_table[k] as Dictionary)["carrier"] = String(CARRIER.get(k, ""))
 	return _table.get(id, _table["f22"])
+
+## Who carries an arresting hook: the fighters, for a runway's cable in an
+## emergency, and the Hornet for the wires on a carrier every time it lands.
+## The F-35B has none -- it comes back to a ship on its lift fan.
+const HOOKED := ["f22", "f16", "f15", "su57", "su35", "mig29", "j20", "typhoon", "rafale", "fa18"]
+## Who can land on the carrier, and how: on the wires, or straight down.
+const CARRIER := {"fa18": "hook", "f35": "vertical"}
 
 ## The four attack helicopters are one airframe as far as the flight model and
 ## the drawing go: the same fuselage sections, stub wings, gear and pylons,
@@ -570,21 +580,28 @@ static func _db() -> Dictionary:
 		"shape": {
 			"paint": Color(0.19, 0.20, 0.22), "dark": Color(0.09, 0.09, 0.10),
 			"glass": Color(0.32, 0.30, 0.20),
-			# a broad shallow centre body rather than a fuselage
+			# A broad shallow centre body rather than a fuselage: a lens in
+			# section, its edges running out thin into the wing, the crew's
+			# hump forward and the engines' behind it on top, the underside
+			# all but flat. Its sections were boxes (powers of three) and it
+			# read as a crate with planks either side.
 			"sections": [
-				[-10.4, 0.55, 0.30, 0.00, 2.4],
-				[-8.6, 1.70, 0.72, 0.06, 2.6],
-				[-6.0, 2.75, 1.10, 0.10, 2.8],
-				[-3.0, 3.35, 1.34, 0.06, 3.0],
-				[0.2, 3.50, 1.40, 0.00, 3.1],
-				[3.6, 3.15, 1.16, -0.06, 3.0],
-				[7.0, 2.35, 0.80, -0.10, 2.8],
-				[10.4, 1.30, 0.44, -0.12, 2.6],
+				[-10.4, 0.40, 0.22, 0.02, 1.9],
+				[-9.4, 1.30, 0.52, 0.08, 1.9],
+				[-8.0, 2.20, 0.86, 0.14, 1.9],
+				[-6.0, 2.95, 1.14, 0.18, 1.9],
+				[-3.0, 3.40, 1.32, 0.14, 2.0],
+				[0.2, 3.55, 1.36, 0.10, 2.0],
+				[3.6, 3.30, 1.16, 0.04, 2.0],
+				[7.0, 2.60, 0.80, -0.02, 1.9],
+				[10.4, 1.40, 0.38, -0.06, 1.8],
 			],
-			# thirty-three degrees of sweep and the sawtooth trailing edge
+			# Thirty-three degrees of sweep, one straight leading edge from
+			# the nose to each tip, and the double-W sawtooth trailing edge.
+			# Cambered: more of its depth above the chord than below.
 			"wing": {"poly": [Vector2(2.2, -10.2), Vector2(26.2, 5.30), Vector2(26.2, 7.10),
 					 Vector2(14.6, 4.60), Vector2(8.4, 10.30), Vector2(2.2, 10.40)],
-					 "y": -0.10, "t_root": 1.05, "t_tip": 0.16},
+					 "y": -0.10, "t_root": 1.05, "t_tip": 0.16, "camber": 0.30},
 			"canopy": {"z0": -9.1, "z1": -6.5, "w": 1.05, "h": 0.52, "y": 1.30},
 			# dorsal inlets, hidden from anything looking up at her
 			"intakes": [

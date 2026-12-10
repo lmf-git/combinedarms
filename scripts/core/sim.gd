@@ -1568,6 +1568,21 @@ func deck_local(d: Dictionary, x: float, z: float) -> Vector2:
 	var lz: float = dx * d["sin"] + dz * d["cos"]
 	return Vector2(lx, lz)
 
+## The ground under a point at height `y`: `height_at`, but a deck standing
+## more than a step over `y` is not the ground there. Under a carrier's flight
+## deck is her hangar, and a man in it -- his feet, his camera, the rounds he
+## fires, what he drops -- is on the hangar floor (`Obstacles`), not up on
+## the deck eight metres over his head.
+func height_under(x: float, y: float, z: float) -> float:
+	var h: float = height_at(x, z)
+	if decks.is_empty() or h <= y + 1.0:
+		return h
+	var keep: Array = decks
+	decks = []
+	h = height_at(x, z)
+	decks = keep
+	return h
+
 func deck_height(x: float, z: float) -> float:
 	for d in decks:
 		var l := deck_local(d, x, z)
