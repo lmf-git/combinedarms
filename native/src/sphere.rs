@@ -150,6 +150,9 @@ struct Planet {
     river2: FastNoiseLite,
     // Which stretches of coast are drowned ones.
     ria: FastNoiseLite,
+    // Where the sea comes in over the edge of a continent: the gulfs, the
+    // straits and the half-enclosed seas between landmasses. See `basin_sink`.
+    basin: FastNoiseLite,
     // The radius the metre-space fields are read against, settled once with
     // the rest of the generator rather than looked up per sample.
     surf: f32,
@@ -229,6 +232,11 @@ fn planet() -> &'static Planet {
             // coast is a region of the map rather than one river or a whole
             // continent.
             ria: mk3(20260912, 34.0 * ts, 2, FractalType::FBm),
+            // A few thousand kilometres to a feature, on the continents' own
+            // warped coordinates so a sea's outline belongs to the coast it
+            // cuts into. Three octaves: the third is what gives a sea its
+            // gulfs and a strait its narrows.
+            basin: mk3(20260915, 2.4 * cs, 3, FractalType::FBm),
             surf: chart().radius.max(1.0),
         }
     })
@@ -705,6 +713,18 @@ fn generated_legacy(d: [f32; 3]) -> f32 {
     generated_v(d, true)
 }
 
+/// `d` through the continental warp: where the continent field is read.
+fn warped(p: &Planet, d: [f32; 3]) -> [f32; 3] {
+    const WA: f32 = 0.11;
+    let (wx, wy, wz) = (d[0] * 1.7, d[1] * 1.7, d[2] * 1.7);
+    let w = [
+        p.warp.get_noise_3d(wx, wy, wz) * WA,
+        p.warp.get_noise_3d(wy + 31.0, wz - 17.0, wx + 5.0) * WA,
+        p.warp.get_noise_3d(wz + 71.0, wx + 43.0, wy - 61.0) * WA,
+    ];
+    norm([d[0] + w[0], d[1] + w[1], d[2] + w[2]])
+}
+
 fn generated_v(d: [f32; 3], legacy: bool) -> f32 {
     let p = planet();
     // The continental warp: three decorrelated samples, not one.
@@ -720,15 +740,14 @@ fn generated_v(d: [f32; 3], legacy: bool) -> f32 {
     // And by less. A fifth of a radian is thirteen hundred kilometres -- wider
     // than the feature it is warping, so the field was not being distorted so
     // much as stirred.
-    const WA: f32 = 0.11;
-    let (wx, wy, wz) = (d[0] * 1.7, d[1] * 1.7, d[2] * 1.7);
-    let w = [
-        p.warp.get_noise_3d(wx, wy, wz) * WA,
-        p.warp.get_noise_3d(wy + 31.0, wz - 17.0, wx + 5.0) * WA,
-        p.warp.get_noise_3d(wz + 71.0, wx + 43.0, wy - 61.0) * WA,
-    ];
-    let q = norm([d[0] + w[0], d[1] + w[1], d[2] + w[2]]);
-    let c = p.cont.get_noise_3d(q[0], q[1], q[2]);
+    let q = warped(p, d);
+    let mut c = p.cont.get_noise_3d(q[0], q[1], q[2]);
+    // The marginal seas. Not in the legacy field: the six countries were
+    // found on it, and a sea that moved one of them would move every airfield,
+    // town and road on the planet with it.
+    if !legacy {
+        c -= basin_sink(p, q, c);
+    }
     // Where this point is in metres over the surface, for the relief fields.
     //
     // A unit direction times the radius. Noise read in radians cannot go below
@@ -882,32 +901,194 @@ fn generated_v(d: [f32; 3], legacy: bool) -> f32 {
         // inland" here is how high the ground is -- which is what a river cares
         // about anyway. It runs downhill, it cuts hardest through high ground,
         // and it is navigable where what it has cut is near sea level.
-        let rv1 = p.river.get_noise_3d(q[0], q[1], q[2]).abs();
+        // Read on the planet as it is, not through the continental warp. The
+        // warp is built to bend coastlines a thousand kilometres long, and at
+        // a river's scale its gradient is a stretch of five to one along
+        // whichever way it happens to lean: every channel came out as a long
+        // thin loop lying parallel to its neighbours, which on the map was a
+        // field of streaks rather than a drainage. The legacy field keeps the
+        // warped reading, because the countries were found on it.
+        let rq = if legacy { q } else { d };
+        let rv1 = p.river.get_noise_3d(rq[0], rq[1], rq[2]).abs();
         let rv2 = p.river2
             .get_noise_3d(q[1] + 4.0, q[2] - 2.0, q[0] + 7.0)
             .abs();
         // How drowned this stretch of coast is. See `river_cut`.
         let ria = smoothstep(-0.40, 0.40,
             p.ria.get_noise_3d(q[0] + 3.0, q[1] - 9.0, q[2] + 5.0));
-        h = river_cut(h, rv1, land, ria);
+        h = river_cut(h, rv1, land, ria, if legacy { 1.0 } else { river_width(h) });
         // One drainage system, not two. The second crossed the first at a
         // hundred and twenty kilometres and the two together carved a trench
         // across the country every few tens of kilometres whichever way you
         // flew -- on ground otherwise this gentle, it read as the land having
         // been cut up rather than rivers having made it.
         if legacy {
-            h = river_cut(h, rv2, land, ria);
+            h = river_cut(h, rv2, land, ria, 1.0);
         }
     }
     h
 }
 
+/// How far the gulfs and enclosed seas take the continental field down at `d`.
+///
+/// The ocean was the only sea there was: continents were blobs of one noise
+/// field standing in open water, with a bay here and there where the field
+/// happened to dip. Nothing made a Mediterranean, a Baltic or a Red Sea --
+/// water reaching a long way into a landmass, between landmasses, through a
+/// strait.
+///
+/// A second field at a few thousand kilometres a feature, and where it is high
+/// the continent is taken down below the shore. Only on the outer part of a
+/// continent, so what it makes opens onto the ocean -- a basin in the deep
+/// interior would be a hole, not a sea -- and fading out as the field rises so
+/// the sea comes in by way of gulfs and narrows rather than as a cut edge.
+///
+/// And none of it over the six countries. Each was placed where its
+/// aerodrome, its towns and its roads have dry ground round them, and that
+/// ground has to still be there. Not by a keep-out circle -- tried first, it
+/// left every country a round island in a sea that stopped at a ring, which
+/// is the authored patch this planet was rid of -- but by where the field is
+/// laid: of a few hundred placings of it over the sphere, the one that puts
+/// the least sea near any country (`basin_frame`). Everywhere is then the
+/// same rule.
+fn basin_sink(p: &Planet, q: [f32; 3], c: f32) -> f32 {
+    basin_at(p, basin_frame(), q, c)
+}
+
+/// The sea basins at warped direction `q` with the field laid at offset `o`.
+fn basin_at(p: &Planet, o: [f32; 3], q: [f32; 3], c: f32) -> f32 {
+    // the deep interior keeps its land
+    let margin = 1.0 - smoothstep(0.16, 0.42, c);
+    if margin <= 0.0 {
+        return 0.0;
+    }
+    let b = p.basin.get_noise_3d(q[0] * 1.3 + o[0], q[1] * 1.3 + o[1], q[2] * 1.3 + o[2]);
+    smoothstep(0.10, 0.34, b) * margin * BASIN_DEPTH
+}
+
+/// How far a sea takes the continental field down at its middle: enough to
+/// put a margin a third of the way to the interior under water, and a shelf
+/// sea rather than an ocean deep -- the land weight only falls part of the way.
+const BASIN_DEPTH: f32 = 0.38;
+/// How far round each country the ground is checked for sea when the field is
+/// laid, in metres. Further than anything of the country's is built.
+const BASIN_CLEAR_HOME: f32 = 520_000.0;
+/// How many placings of the field are tried.
+const BASIN_TRIES: usize = 400;
+
+static BASIN_FRAME: OnceLock<[f32; 3]> = OnceLock::new();
+
+/// Where the basin field is laid: found once, from the countries.
+fn basin_frame() -> [f32; 3] {
+    *BASIN_FRAME.get_or_init(|| {
+        let p = planet();
+        // Each country and a spread of points round it, out to the clear
+        // radius: the middle, then rings at a fifth of the way out to all of
+        // it, eight bearings each. Their warped directions and continent
+        // values worked out once, since only the offset changes per try.
+        let mut probes: Vec<([f32; 3], f32)> = Vec::new();
+        for home in homelands().iter() {
+            let (t1, t2) = tangents(*home);
+            for ri in 0..6 {
+                let r = BASIN_CLEAR_HOME * ri as f32 / 5.0 / p.surf;
+                let n = if ri == 0 { 1 } else { 12 };
+                for k in 0..n {
+                    let a = std::f32::consts::TAU * k as f32 / n as f32;
+                    let (s, co) = (r.sin(), r.cos());
+                    let dd = norm([
+                        home[0] * co + (t1[0] * a.cos() + t2[0] * a.sin()) * s,
+                        home[1] * co + (t1[1] * a.cos() + t2[1] * a.sin()) * s,
+                        home[2] * co + (t1[2] * a.cos() + t2[2] * a.sin()) * s,
+                    ]);
+                    let q = warped(p, dd);
+                    probes.push((q, p.cont.get_noise_3d(q[0], q[1], q[2])));
+                }
+            }
+        }
+        let mut best = [11.0, -7.0, 3.0];
+        let mut best_score = f32::INFINITY;
+        for t in 0..BASIN_TRIES {
+            // spread through a big cube of offsets by a hash, not a grid
+            let o = [
+                unit(hash3(t as i32, 1, 0, 0xba51_0001)) * 400.0 - 200.0,
+                unit(hash3(t as i32, 2, 0, 0xba51_0001)) * 400.0 - 200.0,
+                unit(hash3(t as i32, 3, 0, 0xba51_0001)) * 400.0 - 200.0,
+            ];
+            // the worst point counts most: one drowned airfield is the failure
+            let mut worst = 0.0f32;
+            let mut sum = 0.0f32;
+            for (q, c) in probes.iter() {
+                let v = basin_at(p, o, *q, *c);
+                worst = worst.max(v);
+                sum += v;
+            }
+            let score = worst * 10.0 + sum / probes.len() as f32;
+            if score < best_score {
+                best_score = score;
+                best = o;
+            }
+        }
+        best
+    })
+}
+
+/// How much wider than the upland channel a river runs at height `h`: about
+/// two and a half times on the coastal plain, where it has gathered its whole
+/// catchment, down to the bare channel at seven hundred metres.
+fn river_width(h: f32) -> f32 {
+    lerp(2.6, 1.0, smoothstep(40.0, 700.0, h))
+}
+
+/// The map's line for a river at `d`: how much of the texel round it is
+/// channel, 0 to 1, and whether the channel there holds water. `texel` is how
+/// much ground one texel of the picture covers.
+///
+/// A river is seven hundred metres across and a texel of the world sheet over
+/// two kilometres, so drawn as what the ground is it came out as a crease in
+/// the hill shading -- a pale rim and a dark one -- or not at all. A map draws
+/// a river as a line whatever its width, and so does this: the channel's own
+/// width where that is wider than a texel, and a texel otherwise.
+pub fn river_ink(d: [f32; 3], h: f32, texel: f32) -> f32 {
+    if h <= 0.0 {
+        return 0.0;
+    }
+    let p = planet();
+    let rv = p.river.get_noise_3d(d[0], d[1], d[2]).abs();
+    // Where the field's zero line is, in metres: the value over its slope,
+    // the slope taken across one texel each way.
+    let e = texel / p.surf;
+    let (t1, t2) = tangents(d);
+    let rx = p.river.get_noise_3d(d[0] + t1[0] * e, d[1] + t1[1] * e, d[2] + t1[2] * e).abs();
+    let rz = p.river.get_noise_3d(d[0] + t2[0] * e, d[1] + t2[1] * e, d[2] + t2[2] * e).abs();
+    let g = (((rx - rv) * (rx - rv) + (rz - rv) * (rz - rv)).sqrt() / texel).max(1e-9);
+    let off = rv / g;
+    // the bed's own half width, as `river_cut` cuts it
+    let half = 0.008 * river_width(h) / g;
+    let line = half.max(texel * 0.55);
+    // fainter where the channel is narrower than the line it is drawn as
+    let weight = (half / line).clamp(0.45, 1.0);
+    (1.0 - smoothstep(line * 0.6, line, off)) * weight
+}
+
+/// Two directions along the surface at `d`, square to it and to each other.
+fn tangents(d: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let a = if d[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let t1 = norm(cross(a, d));
+    let t2 = cross(d, t1);
+    (t1, t2)
+}
+
+/// The colour a river is drawn in: the sea's own shallows, a shade brighter
+/// so a line a texel wide still reads against the land.
+pub const RIVER_INK: [f32; 3] = [0.13, 0.27, 0.40];
+
 /// Cut one drainage into the land.
 ///
 /// `rv` is the channel field, zero along a centreline; `land` fades the whole
 /// thing out as the shore does, so a river does not go on cutting a trench
-/// across the sea floor.
-fn river_cut(h: f32, rv: f32, land: f32, ria: f32) -> f32 {
+/// across the sea floor. `wide` is how many times the upland channel's width
+/// this stretch is (`river_width`).
+fn river_cut(h: f32, rv: f32, land: f32, ria: f32, wide: f32) -> f32 {
     if land <= 0.0 || h < -180.0 {
         return h;
     }
@@ -915,7 +1096,7 @@ fn river_cut(h: f32, rv: f32, land: f32, ria: f32) -> f32 {
     // The valley the channel sits in: broad, and deeper through high ground --
     // a gorge in the mountains and barely a dip on a coastal plain, which is
     // the difference between a river that has had to cut and one that has not.
-    let vale = 1.0 - smoothstep(0.004, 0.030, rv);
+    let vale = 1.0 - smoothstep(0.004 * wide, 0.030 * wide.sqrt(), rv);
     if vale > 0.0 {
         let bite = ((out - 120.0) / 900.0).clamp(0.0, 1.0);
         out -= lerp(26.0, 260.0, bite) * vale * vale * land;
@@ -941,7 +1122,7 @@ fn river_cut(h: f32, rv: f32, land: f32, ria: f32) -> f32 {
     // water but has to get down to the bridge -- came back with a leg at 16.5 %
     // against its own 15 % limit. Over a kilometre and a half the same channel
     // has banks a road can climb.
-    let chan = 1.0 - smoothstep(0.0025, 0.014, rv);
+    let chan = 1.0 - smoothstep(0.0025 * wide, 0.014 * wide, rv);
     if chan > 0.0 {
         // How far up a channel the sea comes.
         //
@@ -1342,7 +1523,13 @@ fn sheet_texels(w: usize, h: usize, north: [f32; 3], radius: f32,
             // Not on the body's window. Roads are the map's ink, a line a
             // texel wide however wide the road; seen from orbit they came out
             // as dotted blue threads across the snow.
+            // The rivers likewise: a picture fine enough to show a road is
+            // fine enough to show what it bridges.
             if !relief && texel < 4000.0 && hh > 0.0 {
+                let ink = river_ink(d, hh, texel);
+                if ink > 0.0 {
+                    c = mix3(c, RIVER_INK, ink);
+                }
                 let (rx, rz) = chart_xz(&ch, d);
                 c = crate::raster::road_ink(rx, rz, texel, c);
             }
@@ -1451,8 +1638,13 @@ pub fn relief_globe(c: &Chart, n: usize, half: f32) -> Vec<u8> {
             // The planet's own rule, not a second one written for the
             // chart: these are two pictures of the same ground.
             let d = dir_from_chart(&c, x, z);
-            let col = crate::raster::road_ink(x, z, step,
-                surface_colour(d, h - sea, NORTH, shade));
+            let mut ground = surface_colour(d, h - sea, NORTH, shade);
+            // the rivers, as lines a map can be read by (`river_ink`)
+            let ink = river_ink(d, h - sea, step);
+            if ink > 0.0 {
+                ground = mix3(ground, RIVER_INK, ink);
+            }
+            let col = crate::raster::road_ink(x, z, step, ground);
             let o = i * 3;
             row[o] = (col[0].clamp(0.0, 1.0) * 255.0) as u8;
             row[o + 1] = (col[1].clamp(0.0, 1.0) * 255.0) as u8;

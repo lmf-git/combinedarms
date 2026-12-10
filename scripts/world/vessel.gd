@@ -154,18 +154,7 @@ func unregister() -> void:
 func _physics_process(delta: float) -> void:
 	if _fid < 0:
 		return
-	# moved by something else -- the chart moved under the world, and her
-	# with it: that is where she is now
-	if not global_transform.is_equal_approx(frame):
-		frame = global_transform
-		level = Transform3D(frame.basis, frame.origin - Vector3(0.0, _heave, 0.0))
-		# and turned with it, on the planet, where the chart moving under the
-		# world turns the world: her heading is read back off her, or her
-		# landing area is laid two degrees off her deck and the approach to
-		# it comes in a hundred metres to one side
-		var flat: Basis = Basis(Quaternion(Sim.up_at(frame.origin), Vector3.UP)) * frame.basis
-		heading = atan2(-flat.x.z, flat.x.x)
-		_sync()
+	resync()
 	_tick_ship(delta)
 	if occupied:
 		_conn(delta)
@@ -180,6 +169,23 @@ func _physics_process(delta: float) -> void:
 	o.y = Sim.sea_at(o.x, o.z) - sink
 	_heave = Sim.sea_surface(o.x, o.z) - Sim.sea_at(o.x, o.z)
 	_move_to(Transform3D(_stand(o, heading), o))
+
+## Moved by something else -- the chart moved under the world, and her with
+## it: that is where she is now. Run each tick, and by anything that has just
+## moved the chart and wants her frame before her next tick (a deck start
+## seats the aeroplane by it).
+func resync() -> void:
+	if global_transform.is_equal_approx(frame):
+		return
+	frame = global_transform
+	level = Transform3D(frame.basis, frame.origin - Vector3(0.0, _heave, 0.0))
+	# and turned with it, on the planet, where the chart moving under the
+	# world turns the world: her heading is read back off her, or her
+	# landing area is laid two degrees off her deck and the approach to
+	# it comes in a hundred metres to one side
+	var flat: Basis = Basis(Quaternion(Sim.up_at(frame.origin), Vector3.UP)) * frame.basis
+	heading = atan2(-flat.x.z, flat.x.x)
+	_sync()
 
 ## Put her level frame at `to` and the swell under it, and move everything
 ## that is hers and everyone aboard with her.

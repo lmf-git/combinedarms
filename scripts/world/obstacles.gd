@@ -897,10 +897,16 @@ static func _face_of0(id: int, p: Vector3) -> Dictionary:
 ## Every structure standing inside a rectangle of ground, as footprints:
 ## [centre, half extents, yaw, height]. For drawing them -- a map zoomed in
 ## far enough to show a street has to show what the street runs between.
-static func footprints(lo: Vector2, hi: Vector2, limit := 1500) -> Array:
+## `thin`: leave out anything narrower than this across, in metres either side
+## of its middle -- a building's wall bays and partitions, a fence -- before
+## the limit is counted, so a map is not handed a town's walls instead of its
+## buildings.
+static func footprints(lo: Vector2, hi: Vector2, limit := 1500, thin := 0.0) -> Array:
 	var out: Array = []
 	for id in _ids_in(lo, hi):
 		var b: int = id * STRIDE
+		if minf(_ent[b + 3], _ent[b + 5]) < thin:
+			continue
 		out.append([Vector2(_ent[b], _ent[b + 2]), Vector2(_ent[b + 3], _ent[b + 5]),
 			atan2(-_ent[b + 7], _ent[b + 6]), _ent[b + 4]])
 		if out.size() >= limit:
@@ -918,6 +924,8 @@ static func footprints(lo: Vector2, hi: Vector2, limit := 1500) -> Array:
 			if _dead[id] == GONE:
 				continue
 			var b: int = id * STRIDE
+			if minf(_ent[b + 3], _ent[b + 5]) < thin:
+				continue
 			var w: Vector3 = from_frame(fid, Vector3(_ent[b], _ent[b + 1], _ent[b + 2]))
 			out.append([Vector2(w.x, w.z), Vector2(_ent[b + 3], _ent[b + 5]),
 				atan2(-_ent[b + 7], _ent[b + 6]) + float(f[4]), _ent[b + 4]])

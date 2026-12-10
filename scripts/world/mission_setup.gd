@@ -242,8 +242,14 @@ func setup_deck_start() -> void:
 	if not JetSpec.deck_launch(Sim.selected_jet):
 		Sim.report("Too big for the carrier's deck — starting in the air.", Sim.Ev.INFO)
 		return
-	# the chart as it is for the carrier approach, which flies to her
-	# without moving it
+	# The chart moved under her first, as a far runway start does. Left on the
+	# home field she lies a hundred and more kilometres out, where the sphere
+	# has fallen kilometres away from the chart: while the satellite view came
+	# down (which holds the chart where it is) the wheels found no deck under
+	# them and the aeroplane was set down on the sea and destroyed. And the
+	# ground and the view then have to be built where she is anyway.
+	StartSpot._chart_to(world, cv.global_position.x, cv.global_position.z)
+	cv.resync()
 	world.player.gear_down = true
 	world.player.gear_anim = 1.0
 	world.player.flaps = 1.0

@@ -1115,14 +1115,19 @@ func _draw() -> void:
 	# it is a smear, and a map of a street fight has to show the streets.
 	if ppm > 0.35:
 		var half_w: Vector2 = vp * 0.5 / ppm
-		for f in Obstacles.footprints(centre - half_w, centre + half_w):
+		# A building is a block and the bays of its walls and its partitions,
+		# each a box of its own (`BuildingShell`): drawn as they are, every
+		# building was a stack of overlapping rectangles, ragged at the edges,
+		# and the walls inside it. The block is the building's footprint; what
+		# is thinner than a metre across is a wall, a partition or a fence,
+		# and is left off.
+		for f in Obstacles.footprints(centre - half_w, centre + half_w, 1500, 0.5):
 			var fc: Vector2 = f[0]
 			var fh: Vector2 = f[1]
-			# Less than a pixel across is not a shape: a fence post at this
-			# scale is four corners on top of one another, and handing that to
-			# the polygon fill made it fail to triangulate and say so, every
-			# frame the map was open.
-			if minf(fh.x, fh.y) * 2.0 * ppm < 1.0:
+			# Too small to read is hidden, not drawn: a few pixels across is a
+			# speck, and under one the four corners are on top of one another
+			# and the polygon fill fails to triangulate.
+			if minf(fh.x, fh.y) * 2.0 * ppm < 3.0:
 				continue
 			var fy: float = f[2]
 			var ax := Vector2(cos(fy), -sin(fy)) * fh.x
@@ -1237,10 +1242,12 @@ func _draw() -> void:
 		var span := 0.0
 		for sp3 in pts:
 			span = maxf(span, sp3.distance_to(mid))
-		# drawn at least this big, about her middle, keeping her shape
-		if span < 9.0 and span > 0.0:
-			for i in pts.size():
-				pts[i] = mid + (pts[i] - mid) * (9.0 / span)
+		# Too small to make out is hidden: she was scaled up to a least size,
+		# and from a few points within a pixel of each other that came out
+		# folded over itself, which the canvas cannot fill and says so every
+		# frame the map is open. Under a few pixels she is not drawn at all.
+		if span < 4.0 or pts.size() < 3 or Geometry2D.triangulate_polygon(pts).is_empty():
+			continue
 		var hcol := Color(0.85, 0.82, 0.45)
 		draw_colored_polygon(pts, Color(hcol, 0.35))
 		var ring := pts.duplicate()

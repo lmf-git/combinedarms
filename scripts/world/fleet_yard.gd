@@ -74,10 +74,15 @@ func deep_water_near(at: Vector3, rings: int) -> Vector3:
 ## The extension will answer a few thousand points in a single call, which buys
 ## a 1600 km reach for less time than the spiral took to fail at a tenth of it.
 func deep_water(at: Vector3) -> Vector3:
+	if not Sim.globe:
+		if Sim.height_at(at.x, at.z) < Sim.sea_at(at.x, at.z) - DEEP_ENOUGH:
+			return at
+		return _deep_water_spiral(at)
+	var open: Vector3 = open_sea(at)
+	if open.x < INF:
+		return open
 	if Sim.height_at(at.x, at.z) < Sim.sea_at(at.x, at.z) - DEEP_ENOUGH:
 		return at
-	if not Sim.globe:
-		return _deep_water_spiral(at)
 	# Rings outward, so the first ring holding water is the nearest coast on any
 	# bearing. Twenty kilometres between rings and 48 bearings is 3840 points --
 	# fine enough that no strait narrower than a ring spacing is missed at the
@@ -112,6 +117,98 @@ func deep_water(at: Vector3) -> Vector3:
 	var closer := _deepest_of(line, DEEP_ENOUGH)
 	var pick: Vector2 = hit if closer.x == INF else closer
 	return Vector3(pick.x, at.y, pick.y)
+
+
+## Open sea near `at`: deep water that joins the ocean, with sea room round it.
+##
+## The nearest deep water was not enough. On a planet with marginal seas and
+## lakes in it the nearest eighty metres of water can be a pocket shut in by
+## land -- a lake, the head of a gulf the strait to which is too shallow for
+## her -- and the carrier was put in it, with nowhere to steam and the
+## squadron's berths on the hills round it.
+##
+## So a coarse grid of the water round the wanted point, one batched call,
+## and a flood from its edge: water that reaches the edge of a box this size
+## is a sea, not a pond. Then the nearest cell of that sea to the wanted point
+## that is deep, and has the same deep sea on every side of it for a cell or
+## two, so she can be steamed and the screen can form round her.
+## INF if there is no such sea in reach.
+const OPEN_CELL := 6000.0
+const OPEN_HALF := 100                 # cells each way: 600 km
+const OPEN_ROOM := 2                   # cells of deep sea all round her
+## Water a hull can pass along between two seas: a strait counts if a frigate
+## could get through it, which is shallower than she anchors in.
+const OPEN_PASS := 20.0
+
+func open_sea(at: Vector3) -> Vector3:
+	var n: int = OPEN_HALF * 2 + 1
+	var pts := PackedVector2Array()
+	pts.resize(n * n)
+	for j in n:
+		for i in n:
+			pts[j * n + i] = Vector2(at.x + float(i - OPEN_HALF) * OPEN_CELL,
+				at.z + float(j - OPEN_HALF) * OPEN_CELL)
+	var g: PackedFloat32Array = Sim.native.grounds_at_globe(pts)
+	var depth := PackedFloat32Array()
+	depth.resize(n * n)
+	for k in n * n:
+		depth[k] = Sim.sea_at(pts[k].x, pts[k].y) - g[k]
+	# flood from every edge cell with water a hull can pass in
+	var open := PackedByteArray()
+	open.resize(n * n)
+	var stack := PackedInt32Array()
+	for k in n * n:
+		var i: int = k % n
+		var j: int = floori(float(k) / float(n))
+		if (i == 0 or j == 0 or i == n - 1 or j == n - 1) and depth[k] > OPEN_PASS:
+			open[k] = 1
+			stack.append(k)
+	while not stack.is_empty():
+		var k: int = stack[stack.size() - 1]
+		stack.resize(stack.size() - 1)
+		var i: int = k % n
+		var j: int = floori(float(k) / float(n))
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var ii: int = i + d.x
+			var jj: int = j + d.y
+			if ii < 0 or jj < 0 or ii >= n or jj >= n:
+				continue
+			var kk: int = jj * n + ii
+			if open[kk] == 0 and depth[kk] > OPEN_PASS:
+				open[kk] = 1
+				stack.append(kk)
+	# the nearest open, deep cell with open deep sea all round it: ring by
+	# ring outward, so the first one found is about the nearest
+	var best := -1
+	for r in range(0, OPEN_HALF - OPEN_ROOM + 1):
+		for j in range(OPEN_HALF - r, OPEN_HALF + r + 1):
+			for i in range(OPEN_HALF - r, OPEN_HALF + r + 1):
+				# the ring's edge only
+				if r > 0 and absi(i - OPEN_HALF) != r and absi(j - OPEN_HALF) != r:
+					continue
+				if _roomy(open, depth, n, i, j):
+					best = j * n + i
+					break
+			if best >= 0:
+				break
+		if best >= 0:
+			break
+	if best < 0:
+		if OS.is_debug_build():
+			print("[fleet] no open sea within %.0f km of %s" % [
+				OPEN_CELL * OPEN_HALF * 0.001, str(Vector2(at.x, at.z).round())])
+		return Vector3(INF, INF, INF)
+	return Vector3(pts[best].x, at.y, pts[best].y)
+
+
+## Cell (i, j) and every cell within `OPEN_ROOM` of it open and deep.
+func _roomy(open: PackedByteArray, depth: PackedFloat32Array, n: int, i: int, j: int) -> bool:
+	for jj in range(j - OPEN_ROOM, j + OPEN_ROOM + 1):
+		for ii in range(i - OPEN_ROOM, i + OPEN_ROOM + 1):
+			var kk: int = jj * n + ii
+			if open[kk] == 0 or depth[kk] < DEEP_ENOUGH:
+				return false
+	return true
 
 
 ## The first of `pts` with more than `want` metres of water under it, or an
@@ -224,7 +321,13 @@ func _strike_hostiles() -> void:
 ## water, put to sea somewhere else entirely and left her behind.
 func build_carrier() -> void:
 	if fleet_anchor.x == INF:
+		var t0 := Time.get_ticks_msec()
 		fleet_anchor = deep_water(Vector3(24000.0, 0.0, 1200.0))
+		if OS.is_debug_build():
+			print("[fleet] anchored at %s, %.0f m of water, %d ms" % [
+				str(Vector2(fleet_anchor.x, fleet_anchor.z).round()),
+				Sim.sea_at(fleet_anchor.x, fleet_anchor.z) - Sim.height_at(fleet_anchor.x, fleet_anchor.z),
+				Time.get_ticks_msec() - t0])
 	world.carrier = Carrier.new()
 	world.carrier.name = "Carrier"
 	world.add_child(world.carrier)
