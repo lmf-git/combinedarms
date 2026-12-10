@@ -835,7 +835,7 @@ impl Terra {
         // Gathered once for the whole batch rather than once a chunk: it is a
         // lock and a list read, and three hundred threads taking it to learn
         // the same answer is contention for nothing.
-        let g = world::Ground::now().drawn();
+        let g = world::Ground::land().drawn();
         let built: Vec<chunk::Chunk> = src
             .par_chunks_exact(8)
             .map(|q| {
@@ -870,7 +870,7 @@ impl Terra {
             n.get(2).copied().unwrap_or(0),
             n.get(3).copied().unwrap_or(0),
         ];
-        let c = chunk::build(&world::Ground::now().drawn(), depth as i32, ix as i32,
+        let c = chunk::build(&world::Ground::land().drawn(), depth as i32, ix as i32,
             iz as i32, nbs, fine as u32);
         let mut out: Array<Variant> = Array::new();
         push_chunk(&mut out, &c);
@@ -1105,7 +1105,7 @@ impl Terra {
         // frame and leave every caller to take the drop off afterwards, which
         // is a footgun with two callers and would have been a bug with three:
         // the drop belongs under the interpolation, not over it.
-        let g = world::Ground::now().drawn();
+        let g = world::Ground::land().drawn();
         let cell = cell as f32;
         let src: Vec<Vector2> = pts.as_slice().to_vec();
         let out: Vec<f32> = src

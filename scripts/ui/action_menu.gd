@@ -187,6 +187,12 @@ func _build() -> Array:
 	if internal:
 		out.append({"id": "bay", "label": "Weapon bay",
 			"note": "OPEN" if aircraft.any_bay_open() else "SHUT"})
+	# The bow catapults, stood on a carrier's deck: on, and off again
+	if aircraft.cat_state == "hooked":
+		out.append({"id": "catoff", "label": "Catapult: unhook",
+			"note": "FULL POWER TO LAUNCH"})
+	elif aircraft.cat_state == "" and aircraft.catapult_here() != null:
+		out.append({"id": "caton", "label": "Catapult: hook up", "note": "ENTER"})
 	out.append({"id": "gear", "label": "Landing gear",
 		"note": "DOWN" if aircraft.gear_down else "UP"})
 	out.append({"id": "flaps", "label": "Flaps",
@@ -194,9 +200,12 @@ func _build() -> Array:
 	# Which runway the landing aid flies to. Offered once there is more than one
 	# end in reach -- which is always, a runway having two -- so that near a
 	# second field the aid can be told which one you mean.
-	if Airbase.approaches(aircraft.get_tree(), aircraft.global_position).size() > 1:
+	# A carrier in reach is one of them, for an aeroplane that can land on her.
+	if Airbase.approaches(aircraft.get_tree(), aircraft.global_position, Airbase.PICK_REACH,
+			aircraft.carrier_ok()).size() > 1:
 		out.append({"id": "rwy", "label": "Landing runway", "lr": true,
-			"note": Airbase.pick_label(aircraft.get_tree(), aircraft.global_position)})
+			"note": Airbase.pick_label(aircraft.get_tree(), aircraft.global_position,
+				aircraft.carrier_ok())})
 	if aircraft.has_canopy():
 		out.append({"id": "canopy", "label": "Canopy",
 			"note": "OPEN" if aircraft.canopy_open else "SHUT"})

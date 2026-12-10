@@ -151,10 +151,16 @@ func do_aircraft_action(id: String) -> void:
 			world.player.toggle_gear()
 		"flaps":
 			world.player.flaps = 0.0 if world.player.flaps > 0.5 else 1.0
+		"caton":
+			if not world.player.hook_catapult():
+				world.player.say("no catapult here — stop on a carrier's deck")
+		"catoff":
+			world.player.unhook_catapult()
 		"rwy", "rwy:+1", "rwy:-1":
 			Airbase.step_pick(world.get_tree(), world.player.global_position,
-				-1 if id.ends_with("-1") else 1)
-			world.player.say("landing aid: " + Airbase.pick_label(world.get_tree(), world.player.global_position))
+				-1 if id.ends_with("-1") else 1, Airbase.PICK_REACH, world.player.carrier_ok())
+			world.player.say("landing aid: " + Airbase.pick_label(world.get_tree(),
+				world.player.global_position, world.player.carrier_ok()))
 		"apland":
 			world.player.set_autopilot("land")
 		"apland:+1", "apland:-1":

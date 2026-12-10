@@ -156,6 +156,14 @@ var _trap_t := 0.0
 ## was over (`Carrier.on_strip`), and the carrier that has it on a wire.
 var _prev_hook := Vector3(0.0, 99.0, -1e9)
 var _trap_cv: Carrier = null
+## On one of a carrier's bow catapults (`hook_catapult`): "" not, "hooked"
+## held at the shuttle waiting for full power, "stroke" being thrown down it.
+var cat_state := ""
+var _cat_cv: Carrier = null
+var _cat_i := 0
+var _cat_t := 0.0
+var _cat_s := 0.0
+var _cat_v := 0.0
 var _burn := 0.0
 var _rcs := 1.0
 ## Countermeasures. A fighter's dispensers hold rather more than this used to
@@ -1200,9 +1208,14 @@ func can_autoland() -> bool:
 	return has_method("_fly_autoland")
 
 ## Whether this airframe lands on a carrier, and the autoland may take it to
-## one: on the wires with a hook (`JetSpec.CARRIER`).
+## one: on the wires with a hook, or straight down onto the deck from a hover
+## (`JetSpec.CARRIER`, `carrier_vertical`).
 func carrier_ok() -> bool:
-	return String(spec.get("carrier", "")) == "hook"
+	return String(spec.get("carrier", "")) != ""
+
+## Comes back aboard on its lift fan, not on the wires: the F-35B.
+func carrier_vertical() -> bool:
+	return String(spec.get("carrier", "")) == "vertical"
 
 ## Engage, or change mode. Engaging captures the altitude you are at, which is
 ## what "hold" means to a pilot: it holds THIS, not some number typed in.
@@ -1410,7 +1423,93 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		return
 	var _pf := Sim.prof_at()
 	_forces(state)
+	if cat_state != "":
+		_catapult(state)
 	Sim.prof_end(&"air.forces", _pf)
+
+# ---------------------------------------------------------------- catapults
+
+## Whether there is a catapult to be had here: stood still on a carrier's
+## deck, an aeroplane rather than a helicopter.
+func catapult_here() -> Carrier:
+	if not on_ground or has_method("toggle_hover_hold"):
+		return null
+	var cv: Carrier = Carrier.under(get_tree(), global_position)
+	if cv == null or (linear_velocity - cv.velocity()).length() > 4.0:
+		return null
+	return cv
+
+## Onto the free catapult nearer this aeroplane, the nose wheel on the
+## shuttle and the launch bar down. Fired at full power (`_catapult`).
+func hook_catapult() -> bool:
+	var cv := catapult_here()
+	if cv == null:
+		return false
+	var l: Vector3 = cv.frame.affine_inverse() * global_position
+	var best := 0
+	var bd := INF
+	for i in Carrier.CATS.size():
+		var c: Array = Carrier.CATS[i]
+		var d := Vector2(l.x - float(c[0]), l.z - float(c[1])).length()
+		if d < bd:
+			bd = d
+			best = i
+	_cat_cv = cv
+	_cat_i = best
+	_cat_t = 0.0
+	_cat_s = 0.0
+	_cat_v = 0.0
+	cat_state = "hooked"
+	throttle = 0.0
+	wheel_brake = false
+	if is_in_group("player"):
+		Sim.report("on catapult %d — full power to launch" % (best + 1), Sim.Ev.INFO)
+	return true
+
+func unhook_catapult() -> void:
+	if cat_state == "hooked":
+		cat_state = ""
+		if is_in_group("player"):
+			Sim.report("off the catapult", Sim.Ev.INFO)
+
+## Held at the shuttle until the engine is at full power, then thrown the
+## length of the track to flying speed in a couple of seconds -- against the
+## ship, which is steaming into the wind under it. Worked as the position and
+## the velocity each tick, not as a force: the shuttle has the aeroplane, the
+## wheels and the wing are along for the ride.
+func _catapult(state: PhysicsDirectBodyState3D) -> void:
+	var cv := _cat_cv
+	if not is_instance_valid(cv) or not alive:
+		cat_state = ""
+		return
+	var c: Array = Carrier.CATS[_cat_i]
+	var gear_h := 0.0
+	for g in spec["gear"]:
+		gear_h = maxf(gear_h, absf((g["pos"] as Vector3).y) + float(g["r"]))
+	var z0: float = c[1]
+	var length: float = absf(float(c[2]) - z0)
+	var ship_v: Vector3 = cv.velocity()
+	# off the end at a margin over the speed it flies at, whatever it weighs
+	var v_end: float = rotate_speed() * 1.1 + 5.0
+	if cat_state == "hooked":
+		_cat_t = _cat_t + state.step if throttle >= 0.95 else 0.0
+		if _cat_t > 1.5:
+			cat_state = "stroke"
+			Sfx.play_at(get_tree().current_scene, "thump", global_position, -2.0, 0.6)
+			if is_in_group("player"):
+				Sim.report("CATAPULT", Sim.Ev.GOOD)
+	elif cat_state == "stroke":
+		var a: float = v_end * v_end / (2.0 * length)
+		_cat_v += a * state.step
+		_cat_s += _cat_v * state.step
+		if _cat_s >= length:
+			cat_state = ""
+			state.linear_velocity = ship_v + cv.frame.basis * Vector3(0.0, 0.0, -_cat_v)
+			return
+	var at := Vector3(float(c[0]), Carrier.DECK_Y + gear_h + 0.02, z0 - _cat_s)
+	state.transform = Transform3D(cv.frame.basis, cv.frame * at)
+	state.linear_velocity = ship_v + cv.frame.basis * Vector3(0.0, 0.0, -_cat_v)
+	state.angular_velocity = Vector3.ZERO
 
 ## The flight model itself.
 func _forces(state: PhysicsDirectBodyState3D) -> void:
@@ -1652,7 +1751,12 @@ func _forces(state: PhysicsDirectBodyState3D) -> void:
 		# beta > 0 means the nose sits left of the flight path, so the correcting
 		# rudder command is *positive* (nose right). Getting this backwards makes
 		# the damper drive the sideslip instead of killing it.
-		y_cmd = clampf(in_yaw + beta * 4.0 + yr * 0.35, -1.0, 1.0)
+		# Not on the fan: hanging in the air there is next to no airflow, the
+		# sideslip swings through anything from one breath of it to the next,
+		# and chasing it turned a hovering F-35B right round. The hover holds
+		# its heading on the reaction jets instead.
+		var coord: float = 1.0 - jetborne
+		y_cmd = clampf(in_yaw + (beta * 4.0 + yr * 0.35) * coord, -1.0, 1.0)
 	surf_pitch = p_cmd
 	surf_roll = r_cmd
 	surf_yaw = y_cmd

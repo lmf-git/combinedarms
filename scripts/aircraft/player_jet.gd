@@ -828,6 +828,10 @@ func autoland_plan() -> Dictionary:
 		phase = "INTERCEPT"
 		var jz: float = maxf(p.z - absf(p.x), Airbase.AIM_Z + 1500.0)
 		path = [global_position, f * Vector3(0.0, 0.0, jz), aim]
+	if ab is Carrier and carrier_vertical():
+		# no slope and no wires: across on the fan and straight down
+		phase = {"hover": "HOVER", "down": "VERTICAL"}.get(_vl_phase, "TO SHIP")
+		path = [global_position, aim]
 	return {
 		"runway": Airbase.end_label(ab, end),
 		"phase": phase,
@@ -945,6 +949,97 @@ func _on_deck(cv: Carrier, frame: Transform3D, lv: Vector3) -> void:
 	in_roll = 0.0
 	in_pitch = clampf(0.55 - lv.length() * 0.002, 0.2, 0.6) if lv.length() > ref_speed_kt() * 0.45 else 0.0
 
+## How far from the deck spot the F-35B swivels its nozzle and starts to
+## come back on the fan, the height over the deck it is brought across at,
+## and the most it leans over in the hover to move.
+const VL_CONVERT := 3200.0
+const VL_HOVER_H := 25.0
+const VL_TILT := 16.0
+## "" wingborne, "hover" on the fan and closing, "down" over the spot.
+var _vl_phase := ""
+var _vl_ivs := 0.0
+
+## The F-35B's way back aboard: no hook and no wires. Wingborne to astern of
+## her, the nozzle swivelled on the way in, then a hover that keeps station
+## with the moving deck, brought across over the landing spot and let down
+## onto it. Worked in her landing frame (`Carrier.landing_frame`): the spot at
+## +AIM_Z, the deck at y 0, her up for up.
+func _fly_vertical(cv: Carrier, frame: Transform3D, p: Vector3, lv: Vector3) -> void:
+	var dt: float = get_physics_process_delta_time()
+	var e := Vector2(-p.x, Airbase.AIM_Z - p.z)
+	var d: float = e.length()
+	gear_down = gear_down or d < 6000.0
+	if on_ground:
+		throttle = 0.0
+		hover_cmd = false
+		wheel_brake = true
+		in_pitch = 0.0
+		in_roll = 0.0
+		in_yaw = 0.0
+		if d < 60.0 or _vl_phase == "down":
+			_land_key = ""
+			_vl_phase = ""
+			set_autopilot("")
+			_ap_say("down on the deck of the %s — autopilot off" % String(cv.display_name()).to_lower())
+		return
+	# Wingborne, round to astern of her and in toward the spot at a speed the
+	# nozzle may be swivelled at.
+	if _vl_phase == "":
+		if d < VL_CONVERT and p.z > Airbase.AIM_Z:
+			_vl_phase = "hover"
+			_ap_say("converting — coming aboard on the fan")
+		else:
+			hover_cmd = false
+			var g := Vector2(0.0, Airbase.AIM_Z + VL_CONVERT * 0.8)
+			var to: Vector3 = frame.basis * Vector3(g.x - p.x, 0.0, g.y - p.z)
+			var spd: float = minf(ref_speed_kt() * 1.2, 230.0) / 1.94384
+			_hold(global_position.y + (180.0 - p.y), rad_to_deg(atan2(to.x, -to.z)), spd, 25.0)
+			return
+	hover_cmd = true
+	flaps = 1.0
+	# Across the water: as fast as it can still stop on the spot, slower
+	# all the way in.
+	var mag: float = minf(sqrt(2.0 * 1.0 * maxf(d - 1.0, 0.0)), 125.0)
+	var v_des: Vector2 = e.normalized() * mag if d > 0.01 else Vector2.ZERO
+	var acc: Vector2 = (v_des - Vector2(lv.x, lv.z)) * 0.45
+	var a_max: float = 9.81 * tan(deg_to_rad(VL_TILT))
+	if acc.length() > a_max:
+		acc = acc.normalized() * a_max
+	# Nose on her landing line the whole way, so forward is her -z and right
+	# her +x: leaning is how a hovering jet moves.
+	var pitch_want: float = rad_to_deg(atan(acc.y / 9.81))      # -z ahead: nose up stops it
+	var roll_want: float = atan(acc.x / 9.81)
+	# still flying on the wing: leaning back at speed would only balloon
+	if ias > 60.0:
+		pitch_want = minf(pitch_want, 6.0)
+	var b := global_transform.basis
+	var q: float = angular_velocity.dot(b.x)
+	var r_rate: float = angular_velocity.dot(-b.z)
+	var y_rate: float = -angular_velocity.dot(b.y)
+	in_pitch = clampf((pitch_want - _pitch_deg()) * 0.15 - q * 1.5, -1.0, 1.0)
+	in_roll = clampf((roll_want - _bank()) * 2.0 - r_rate * 0.6, -1.0, 1.0)
+	var line: Vector3 = frame.basis * Vector3(0.0, 0.0, -1.0)
+	var fwd: Vector3 = -b.z
+	var herr: float = wrapf(atan2(line.x, -line.z) - atan2(fwd.x, -fwd.z), -PI, PI)
+	in_yaw = clampf(herr * 2.0 - y_rate * 0.8, -1.0, 1.0)
+	# Height: down from the approach to the hover height as it closes, and
+	# over the spot and still, straight down.
+	if _vl_phase == "hover" and d < 3.0 and Vector2(lv.x, lv.z).length() < 1.2:
+		_vl_phase = "down"
+		_ap_say("over the spot — letting down")
+	elif _vl_phase == "down" and d > 9.0:
+		_vl_phase = "hover"
+	var h_want: float = VL_HOVER_H + clampf((d - 60.0) * 0.05, 0.0, 150.0)
+	var vs_want: float = clampf((h_want - p.y) * 0.4, -5.0, 5.0)
+	if _vl_phase == "down":
+		vs_want = -1.5 if p.y > 4.0 else -0.8
+	if jetborne < 0.9:
+		# convert first, then the fan carries it (`auto` "hover")
+		throttle = 0.0
+		return
+	_vl_ivs = clampf(_vl_ivs + (vs_want - lv.y) * dt * 0.08, -0.3, 0.4)
+	throttle = clampf(0.62 + (vs_want - lv.y) * 0.15 + _vl_ivs, 0.0, 1.0)
+
 func _fly_autoland() -> void:
 	var ap := Airbase.approach_for(get_tree(), global_position, carrier_ok())
 	if ap.is_empty():
@@ -968,6 +1063,11 @@ func _fly_autoland() -> void:
 		_land_icpt = false
 		_land_fresh = true
 		_land_top = maxf(p.y, _glide_h(LAND_FIX))
+		_vl_phase = ""
+		_vl_ivs = 0.0
+	if cv != null and carrier_vertical():
+		_fly_vertical(cv, frame, p, lv)
+		return
 	var out: float = p.z - Airbase.AIM_Z      # positive: short of the aiming point
 
 	if cv != null:
