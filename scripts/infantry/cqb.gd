@@ -25,8 +25,10 @@ static func side_size(team: int) -> int:
 	return clampi(size_us if team == 0 else size_them, 1, 24)
 const RESPAWN := 4.5
 const KILL_GOAL := 60
-## What the match is played to, chosen on the mission screen.
-const GOALS := [20, 30, 40, 60, 80, 100, 150, 200]
+## What the match is played to, chosen on the mission screen. NO_LIMIT
+## plays it until you leave.
+const NO_LIMIT := 0
+const GOALS := [20, 30, 40, 60, 80, 100, 150, 200, NO_LIMIT]
 static var kill_goal := KILL_GOAL
 const KITS := ["carbine", "smg", "carbine", "shotgun", "dmr", "carbine", "smg"]
 

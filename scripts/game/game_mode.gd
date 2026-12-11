@@ -87,6 +87,9 @@ func start(id: String) -> void:
 			kill_goal = 12 if mode == "ffa" else 20
 		"cqb", "ground", "arms":
 			kill_goal = CqbMatch.kill_goal
+			if kill_goal <= CqbMatch.NO_LIMIT:
+				# played until you leave it
+				kill_goal = 1 << 30
 			# On foot in a town the only thing overhead is a kill streak, and
 			# that is not there to be shot at. A fight between vehicles is
 			# another matter: a helicopter hanging over it is fair game for
@@ -148,13 +151,13 @@ func _announce() -> void:
 		"tdm":
 			Sim.report("TEAM DEATHMATCH — first side to %d kills." % kill_goal, Sim.Ev.INFO)
 		"cqb":
-			Sim.report("CQB — two squads on foot in the middle of town. First side to %d kills." % kill_goal,
+			Sim.report("CQB — two squads on foot in the middle of town. %s" % _goal_text(),
 				Sim.Ev.INFO)
 		"ground":
-			Sim.report("GROUND COMBAT — infantry and armour in the streets. First side to %d kills." % kill_goal,
+			Sim.report("GROUND COMBAT — infantry and armour in the streets. %s" % _goal_text(),
 				Sim.Ev.INFO)
 		"arms":
-			Sim.report("COMBAT — infantry, armour and aircraft over one town. First side to %d kills." % kill_goal,
+			Sim.report("COMBAT — infantry, armour and aircraft over one town. %s" % _goal_text(),
 				Sim.Ev.INFO)
 		"zombies":
 			pass
@@ -163,6 +166,16 @@ func _announce() -> void:
 		"strike":
 			Sim.report("STRIKE — armour, shipping and helicopters to hunt. Nothing down there shoots at aeroplanes.",
 				Sim.Ev.INFO)
+
+## How a town fight is won, for the briefing line.
+func _goal_text() -> String:
+	if no_limit():
+		return "No kill limit: fight as long as you like."
+	return "First side to %d kills." % kill_goal
+
+## A kill count nobody is going to reach: the match has no limit.
+func no_limit() -> bool:
+	return kill_goal >= 1 << 30
 
 func _on_captured(z: CaptureZone, team: int) -> void:
 	Sim.report("sector %s taken by %s" % [z.label, "us" if team == 0 else "them"],

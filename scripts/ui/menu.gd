@@ -25,9 +25,9 @@ const MISSIONS := [
 	["conquest", "CONQUEST", "Hostile. Five sectors across the valley — hold more than they do and their tickets bleed away."],
 	["rush", "RUSH", "Hostile. Sectors open one at a time; smash the garrison or hold the ring to advance."],
 	["warlords", "WARLORDS", "Hostile. Sequential sectors that pay command points as you take them."],
-	["cqb", "CQB", "Hostile, and on foot. Two squads in the streets of a town, as many a side as you choose — no vehicles, no air. Rifles, corners and whatever is lying in the road to get behind. First side to the kills you set."],
-	["ground", "GROUND COMBAT", "Hostile. The same streets with armour in them: two squads and two vehicles a side. Take a tank, a fighting vehicle or anything else off the ground list — or go on foot and stay out of their way. First side to the kills you set."],
-	["arms", "COMBAT", "Hostile. Everything over one town: infantry in the streets, armour among them and both sides' aircraft overhead. Take an aeroplane, a helicopter, a vehicle, or go on foot. First side to the kills you set."],
+	["cqb", "CQB", "Hostile, and on foot. Two squads in the streets of a town, as many a side as you choose — no vehicles, no air. Rifles, corners and whatever is lying in the road to get behind. First side to the kills you set, or no limit at all."],
+	["ground", "GROUND COMBAT", "Hostile. The same streets with armour in them: two squads and two vehicles a side. Take a tank, a fighting vehicle or anything else off the ground list — or go on foot and stay out of their way. First side to the kills you set, or no limit at all."],
+	["arms", "COMBAT", "Hostile. Everything over one town: infantry in the streets, armour among them and both sides' aircraft overhead. Take an aeroplane, a helicopter, a vehicle, or go on foot. First side to the kills you set, or no limit at all."],
 	["zombies", "ZOMBIE SURVIVAL", "Hostile. The whole country, overrun. You start on a road with a car and a pistol: the towns are thick with the dead, the roads have a few, and somewhere out there are hordes. Search the buildings for weapons, ammunition and first aid — the police station and the army's trucks have the best of it. Noise brings them. Die and you start again somewhere else."],
 	["tdm", "TEAM DEATHMATCH", "Hostile. Two sides, first to twenty kills."],
 	["ffa", "FREE FOR ALL", "Hostile. Everyone shoots everyone; twelve kills wins."],
@@ -235,9 +235,9 @@ func _ready() -> void:
 	# and what it is played to
 	var goals: Array = []
 	for n in CqbMatch.GOALS:
-		goals.append("%d" % int(n))
+		goals.append("NO LIMIT" if int(n) == CqbMatch.NO_LIMIT else "%d" % int(n))
 	var to_win := _cqb_pick("KILLS TO WIN", goals)
-	to_win.custom_minimum_size = Vector2(72, 30)
+	to_win.custom_minimum_size = Vector2(104, 30)
 	to_win.select(maxi(CqbMatch.GOALS.find(CqbMatch.kill_goal), 0))
 	to_win.item_selected.connect(func(i: int): CqbMatch.kill_goal = int(CqbMatch.GOALS[i]))
 

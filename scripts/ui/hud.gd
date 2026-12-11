@@ -2078,8 +2078,10 @@ func _draw_mode(vp: Vector2) -> void:
 		y += 26.0
 	elif st["mode"] in ["tdm", "ffa", "cqb", "ground", "arms"]:
 		var k: Dictionary = st["kills"]
-		_txt(Vector2(0, y), "US %d    —    THEM %d    (to %d)" % [int(k.get(0, 0)),
-			int(k.get(1, 0)), int(st["goal"])], 18, WHITE, HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+		var goal := int(st["goal"])
+		var to := "" if goal >= 1 << 30 else "    (to %d)" % goal
+		_txt(Vector2(0, y), "US %d    —    THEM %d%s" % [int(k.get(0, 0)),
+			int(k.get(1, 0)), to], 18, WHITE, HORIZONTAL_ALIGNMENT_CENTER, vp.x)
 		y += 26.0
 	else:
 		var t: Dictionary = st["tickets"]
