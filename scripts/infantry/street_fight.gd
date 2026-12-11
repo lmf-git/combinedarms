@@ -182,15 +182,21 @@ func _cqb_gunship_done() -> void:
 		# Off station: it flies away and is gone once it is well off, rather
 		# than vanishing from over the town between one frame and the next.
 		var gs: Aircraft = world.called_gunship
-		if "auto" in gs:
+		if not gs.is_alive():
+			pass                   # a wreck: left to fall the rest of the way
+		elif "auto" in gs:
 			gs.set("auto", "depart")
 		else:
 			gs.queue_free()
+	var lost: bool = not is_instance_valid(world.called_gunship) or not world.called_gunship.is_alive()
 	world.called_gunship = null
 	world.cqb_gun_t = 0.0
 	if is_instance_valid(world.cqb):
 		world.cqb.set_away(false)
-	Sim.report("gunship off station", Sim.Ev.INFO)
+	if lost:
+		Sim.report("gunship shot down — back on the street", Sim.Ev.BAD)
+	else:
+		Sim.report("gunship off station", Sim.Ev.INFO)
 
 
 ## A round from a launcher parked out of town: a rocket battery for a NATO
@@ -237,9 +243,15 @@ func tick_cqb_support(delta: float) -> void:
 		return
 	if is_instance_valid(world.called_gunship):
 		world.cqb_gun_t -= delta
-		# time up, or he has stepped away from the guns himself
-		if world.cqb_gun_t <= 0.0 or not is_instance_valid(world.crew.station_walker):
+		# time up, shot down, or he has stepped away from the guns himself
+		if world.cqb_gun_t <= 0.0 or not world.called_gunship.is_alive() \
+				or not is_instance_valid(world.crew.station_walker):
 			_cqb_gunship_done()
+	elif world.cqb_gun_t > 0.0:
+		# Shot down and the wreck already gone: nothing was left to end the
+		# ride, and he stayed in an aircraft that no longer existed, his man
+		# hidden in the street and never handed back.
+		_cqb_gunship_done()
 	if world.cqb_tel_t > 0.0:
 		world.cqb_tel_t -= delta
 		if not is_instance_valid(world.cqb_tel):

@@ -564,7 +564,10 @@ func shell_input(e: InputEvent) -> void:
 			on_escape()
 		elif k == KEY_P and world.running and not world.on_foot and not world.crew.hull_crewed():
 			world.cam.cycle()
-		elif k == KEY_J and world.running and is_instance_valid(world.crew.station_walker):
+		elif (k == KEY_J or k == KEY_U) and world.running and is_instance_valid(world.crew.station_walker):
+			# U as well: on a gunship's guns it was taken as getting up out of
+			# the aircraft, and left him standing in the AC-130 itself with the
+			# street fight still waiting for its man.
 			world.crew.leave_hold_station()
 		elif k == KEY_J and world.running and not world.on_foot and not world.crew.hull_crewed() \
 				and is_instance_valid(world.player) and world.player.spec.get("gunship", false):
