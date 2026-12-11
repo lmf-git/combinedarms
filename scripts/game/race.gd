@@ -50,6 +50,11 @@ func begin(w: World, mine: Tank) -> void:
 	me = mine
 	name = "Race"
 	_lay_course()
+	_index_course()
+	TownSet.clear_of = _on_course
+	for ts in TownSet.live:
+		if is_instance_valid(ts):
+			(ts as TownSet).clear_off(_on_course)
 	_plan_speeds()
 	_build_rings()
 	_build_hud()
@@ -92,6 +97,46 @@ func shut() -> void:
 
 func _exit_tree() -> void:
 	shut()
+	if TownSet.clear_of == Callable(self, "_on_course"):
+		TownSet.clear_of = Callable()
+
+## How far either side of the course's line a town keeps its street bare.
+const CLEAR_HALF := 8.0
+const _CELL := 32.0
+## Course stations by the cell they stand in, for `_on_course`.
+var _cells: Dictionary = {}
+
+func _index_course() -> void:
+	_cells.clear()
+	for i in course.size():
+		var key := Vector2i(floori(course[i].x / _CELL), floori(course[i].z / _CELL))
+		if not _cells.has(key):
+			_cells[key] = []
+		# an Array, not a PackedInt32Array: a packed one comes out of the
+		# dictionary as a copy, and what was appended to it went nowhere
+		(_cells[key] as Array).append(i)
+
+## Is anything of radius `r` at (x, z) in the way of the course?
+func _on_course(x: float, z: float, r: float) -> bool:
+	var p := Vector2(x, z)
+	var reach: float = CLEAR_HALF + r
+	var cx: int = floori(x / _CELL)
+	var cz: int = floori(z / _CELL)
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var key := Vector2i(cx + dx, cz + dz)
+			if not _cells.has(key):
+				continue
+			for i: int in (_cells[key] as Array):
+				# the lengths either side of the station
+				var a := Vector2(course[i].x, course[i].z)
+				for j in [i - 1, i + 1]:
+					if j < 0 or j >= course.size():
+						continue
+					var b := Vector2(course[j].x, course[j].z)
+					if Geometry2D.get_closest_point_to_segment(p, a, b).distance_to(p) < reach:
+						return true
+	return false
 
 # ---------------------------------------------------------------- the course
 ## A run of trunk road near the field, chosen to go over a bridge and
@@ -590,6 +635,7 @@ func _physics_process(delta: float) -> void:
 					(r["tank"] as Tank).freeze = false
 		else:
 			return
+	_gather_still(delta)
 	for r in racers:
 		var tk: Tank = r["tank"]
 		if not is_instance_valid(tk):
@@ -646,10 +692,11 @@ func _drive(r: Dictionary, delta: float) -> void:
 	if not tk.alive or tk.crew_dead:
 		return
 	if float(r["done"]) != INF:
-		# over the line: off the gas and stop
-		tk.in_throttle = 0.0
-		tk.in_steer = 0.0
-		tk.in_brake = true
+		# Over the line: off the road and stop. Stopped where it crossed it,
+		# in the lane, it was in the way of everyone still finishing: each
+		# one drove into the back of the last and the finish was a pile-up
+		# of wrecks fifty metres past the ring.
+		_pull_over(r)
 		return
 	var pos: Vector3 = tk.global_position
 	var at: int = int(r["at"])
@@ -703,6 +750,10 @@ func _drive(r: Dictionary, delta: float) -> void:
 		var closing: float = v - ot.linear_velocity.dot(road_d)
 		if ahead > 6.0 and closing < 1.0:
 			continue
+		# somebody finished, pulled over and stopped: on the verge, not in
+		# the way, so no reason to swerve or wait for them
+		if float(o["done"]) != INF and absf(ot.global_position.dot(road_r) - course[at].dot(road_r)) > PULL_OVER - 2.0:
+			continue
 		# over to whichever side of them has more road
 		var off: float = ot.global_position.dot(road_r) - course[at].dot(road_r)
 		want_lane = -3.6 if off > 0.0 else 3.6
@@ -713,6 +764,23 @@ func _drive(r: Dictionary, delta: float) -> void:
 	elif float(r.get("lane_t", 0.0)) > 0.0:
 		r["lane_t"] = float(r["lane_t"]) - delta
 		want_lane = lane
+	# And round anything solid standing in the road ahead -- a barrier, a
+	# wreck, a parked lorry, a stall in a town's street. The pack only ever
+	# looked out for each other: whatever else was on the line it drove into,
+	# was put back at the last ring, and drove into it again.
+	var wall: float = _clear_ahead(tk, at, road_r, lane + (want_lane - lane) * 0.5)
+	if wall < INF:
+		var best_lane: float = lane
+		var best_d: float = wall
+		for cand in [0.0, -3.6, 3.6, -5.5, 5.5]:
+			var dc: float = _clear_ahead(tk, at, road_r, cand)
+			if dc > best_d + 0.5 or (dc == INF and best_d != INF):
+				best_d = dc
+				best_lane = cand
+		want_lane = best_lane
+		r["lane_t"] = 2.5
+		if best_d < INF:
+			block = minf(block, best_d)
 	lane = move_toward(lane, want_lane, 2.5 * delta)
 	r["lane"] = lane
 	tgt += road_r * lane
@@ -733,6 +801,10 @@ func _drive(r: Dictionary, delta: float) -> void:
 	if block < 12.0:
 		# still right behind them: wait for the gap to open
 		want = minf(want, maxf(v - 3.0, 4.0))
+	if block < 9.0:
+		# and close behind something not moving: stop, not nudge it along
+		# at walking pace until one of them is a wreck
+		want = minf(want, clampf((block - 4.0) * 0.8, 0.0, want))
 	tk.in_throttle = clampf(want / top, 0.0, 1.0)
 	tk.in_brake = v > want + 2.0
 	# stuck against something: back on the road
@@ -748,6 +820,72 @@ func _drive(r: Dictionary, delta: float) -> void:
 	if float(r["lost"]) > 8.0:
 		_reset(r)
 		r["lost"] = 0.0
+
+## How far a finished car pulls over from the course's line.
+const PULL_OVER := 8.0
+
+## Over the line: across to the verge and stop there.
+func _pull_over(r: Dictionary) -> void:
+	var tk: Tank = r["tank"]
+	var at: int = clampi(int(r.get("at", 0)), 0, course.size() - 1)
+	var pos: Vector3 = tk.global_position
+	var v: float = tk.linear_velocity.length()
+	var road_d: Vector3 = _dir_at(at)
+	var road_r := Vector3(-road_d.z, 0.0, road_d.x)
+	var off: float = (pos - course[at]).dot(road_r)
+	if v < 0.5 or off > PULL_OVER - 1.0:
+		tk.in_throttle = 0.0
+		tk.in_steer = 0.0
+		tk.in_brake = true
+		return
+	var tgt: Vector3 = course[mini(at + 2, course.size() - 1)] + road_r * PULL_OVER
+	var fwd: Vector3 = -tk.global_transform.basis.z
+	fwd.y = 0.0
+	var right: Vector3 = tk.global_transform.basis.x
+	right.y = 0.0
+	var to := Vector3(tgt.x - pos.x, 0.0, tgt.z - pos.z)
+	tk.in_steer = clampf(atan2(to.dot(right.normalized()), to.dot(fwd.normalized())) * 2.0, -1.0, 1.0)
+	tk.in_throttle = 0.15 if v < 6.0 else 0.0
+	tk.in_brake = v > 8.0
+	# and on along it if it was never going to reach the verge
+	var ahead: int = mini(at + 1, course.size() - 1)
+	if (pos - course[ahead]).dot(road_d) > 0.0:
+		r["at"] = ahead
+
+## How far along the course from station `at` the line `lane` metres over
+## first meets something solid, or INF if nothing in the next few stations.
+## The racers themselves are not counted: they are steered round already.
+func _clear_ahead(tk: Tank, at: int, road_r: Vector3, lane: float) -> float:
+	var pos: Vector3 = tk.global_position
+	for k in range(1, 6):
+		var i: int = mini(at + k, course.size() - 1)
+		var q: Vector3 = course[i] + road_r * lane
+		var probe := Vector3(q.x, q.y + 1.0, q.z)
+		if Obstacles.blocks(probe, 1.4) >= 0:
+			return Vector2(q.x - pos.x, q.z - pos.z).length()
+		for o in _still:
+			var on: Node3D = o
+			if is_instance_valid(on) and on != tk and on.global_position.distance_squared_to(probe) < 9.0:
+				return Vector2(q.x - pos.x, q.z - pos.z).length()
+	return INF
+
+## Vehicles that are not in the race but can be in its way, gathered now and
+## then: whatever stands near the course.
+var _still: Array = []
+var _still_t := 0.0
+
+func _gather_still(delta: float) -> void:
+	_still_t -= delta
+	if _still_t > 0.0:
+		return
+	_still_t = 1.0
+	_still = []
+	var mine := {}
+	for r in racers:
+		mine[r["tank"]] = true
+	for n in world.get_children():
+		if n is Tank and not mine.has(n):
+			_still.append(n)
 
 ## Where everyone is, first to last: furthest through the rings, and nearest
 ## the next one between those level.

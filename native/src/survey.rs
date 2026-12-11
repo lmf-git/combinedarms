@@ -44,6 +44,11 @@ pub const TUNNEL_MAX: f32 = 220.0;
 pub const VIADUCT_MAX: f32 = 110.0;
 /// Running surface over the water on a crossing.
 const DECK_CLEAR: f32 = 2.5;
+/// Over water a boat can use -- a river's channel, a strait -- the deck stands
+/// high enough for one to pass under it, not on a causeway at the waterline.
+const NAV_CLEAR: f32 = 14.0;
+/// Water deeper than this under a station is a channel, not a wet margin.
+const NAV_DEPTH: f32 = 1.5;
 /// The longest stretch between two spans that is carried across rather than
 /// put on a bank, and how far clear of the ground it has to stay to qualify.
 const BRIDGE_GAP: f32 = 400.0;
@@ -668,17 +673,33 @@ fn project(p: &[(f32, f32)], y: &[f32], gr: &[f32]) -> Vec<f32> {
     (0..n).map(|i| (u[i] + l[i]) * 0.5).collect()
 }
 
-/// Lift the carriageway clear of the sea. Applied once and left, this is undone
+/// The lowest the carriageway may be at each station: clear of the water that
+/// is there, a lake's or a river's as well as the sea's, and high enough over
+/// a channel for a boat to pass under. NEG_INFINITY over dry ground.
+fn water_floor(p: &[(f32, f32)], g: &[f32]) -> Vec<f32> {
+    (0..p.len())
+        .map(|k| {
+            let w = crate::world::water(p[k].0, p[k].1);
+            if g[k] >= w {
+                f32::NEG_INFINITY
+            } else if w - g[k] > NAV_DEPTH {
+                w + NAV_CLEAR
+            } else {
+                w + DECK_CLEAR
+            }
+        })
+        .collect()
+}
+
+/// Lift the carriageway onto `floor`. Applied once and left, this is undone
 /// by everything that comes after it -- over water the ground the profile is
 /// held near is the seabed -- so it runs again after every pass that could pull
 /// it back under.
-fn float_over_water(p: &[(f32, f32)], y: &mut [f32]) -> bool {
+fn float_over_water(floor: &[f32], y: &mut [f32]) -> bool {
     let mut lifted = false;
     for (k, v) in y.iter_mut().enumerate() {
-        // Clear of the water that is there, a lake's as well as the sea's.
-        let deck = crate::world::water(p[k].0, p[k].1) + DECK_CLEAR;
-        if *v < deck {
-            *v = deck;
+        if *v < floor[k] {
+            *v = floor[k];
             lifted = true;
         }
     }
@@ -703,7 +724,11 @@ pub fn classify(p: &[(f32, f32)], y: &[f32], g: &[f32], starts: &[i32],
         for i in a0..a1 {
             let over = y[i] - g[i];
             let fill_max = lerp(ROAD_FILL_MAX, TOWN_FILL, smoothstep(0.25, 0.6, town[i - a0]));
-            flags[i] = if over > fill_max {
+            // Over water it is a bridge however little it stands off the bed:
+            // filled, a crossing is a dam across the river, and nothing that
+            // floats gets past it.
+            let wet = g[i] < crate::world::water(p[i].0, p[i].1);
+            flags[i] = if over > fill_max || wet {
                 F_BRIDGE
             } else if -over > ROAD_CUT_MAX {
                 F_TUNNEL
@@ -806,7 +831,7 @@ pub fn classify(p: &[(f32, f32)], y: &[f32], g: &[f32], starts: &[i32],
 /// it may be filled over. Open ground gets a cutting and an embankment; a
 /// structure gets a bore or a deck; a run that wanted a structure and did not
 /// earn one gets a little extra, because the alternative is a road that steps.
-fn limits(g: &[f32], flags: &[u8], refused: &[bool], deck: &[f32])
+fn limits(g: &[f32], flags: &[u8], refused: &[bool], deck: &[f32], floor: &[f32])
         -> (Vec<f32>, Vec<f32>) {
     let n = g.len();
     let mut lo = vec![0.0f32; n];
@@ -819,8 +844,9 @@ fn limits(g: &[f32], flags: &[u8], refused: &[bool], deck: &[f32])
             _ if refused[i] => (TUNNEL_DEEP, BRIDGE_HIGH),
             _ => (ROAD_CUT_MAX, ROAD_FILL_MAX),
         };
-        lo[i] = g[i] - cut;
-        hi[i] = g[i] + fill;
+        // never down into the water, nor under the clearance a boat needs
+        lo[i] = (g[i] - cut).max(floor[i]);
+        hi[i] = (g[i] + fill).max(lo[i]);
     }
     (lo, hi)
 }
@@ -930,7 +956,8 @@ pub fn finish(p: &[(f32, f32)], y0: &[f32], g: &[f32], gr: &[f32],
     let lines = starts.len().saturating_sub(1);
     let n = y0.len();
     let mut y = y0.to_vec();
-    float_over_water(p, &mut y);
+    let floor = water_floor(p, g);
+    float_over_water(&floor, &mut y);
     let owner = owners(n, starts);
     let grid = leg_grid(p, starts);
     let joins = junctions(p, starts, WELD);
@@ -950,13 +977,13 @@ pub fn finish(p: &[(f32, f32)], y0: &[f32], g: &[f32], gr: &[f32],
             refused[i] = flags[i] != F_OPEN && want_flags[i] == F_OPEN;
         }
         flags = want_flags;
-        let (lo, hi) = limits(g, &flags, &refused, deck);
+        let (lo, hi) = limits(g, &flags, &refused, deck, &floor);
         // Roads that meet have to go on agreeing about the height, and out of
         // the water before the solve rather than after it: a crossing lifted
         // onto a deck and then settled is a bridge, one settled and then lifted
         // has a step at each abutment.
         let mut want = tie(&grid, p, &y, &owner, Some(&flags));
-        float_over_water(p, &mut want);
+        float_over_water(&floor, &mut want);
         // and where roads actually meet, one height rather than two
         let mut pin = vec![f32::NAN; n];
         for grp in &joins {

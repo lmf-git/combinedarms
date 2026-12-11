@@ -1918,6 +1918,11 @@ void fragment() {
 ## them, a road simply stopped at one side of a valley and started again at the
 ## other, and disappeared into a hillside with no way in.
 const PIER_STEP := 90.0
+## Water deeper than this under a pier's spot is a channel (as the survey has
+## it, `survey.rs` NAV_DEPTH), and the longest span a crossing carries over one
+## before it has to stand a pier in it.
+const NAV_DEPTH := 1.5
+const NAV_SPAN := 240.0
 const DECK_HALF := 8.5
 ## The parapet along each edge of a deck: how tall over the running surface,
 ## and how thick.
@@ -1937,25 +1942,31 @@ var _deck_v := PackedVector3Array()
 var _deck_uv := PackedVector2Array()
 
 func _deck_road(a: Vector2, b: Vector2, ya_m: float, ya_p: float,
-		yb_m: float, yb_p: float, b_edge := PackedFloat32Array()) -> void:
+		yb_m: float, yb_p: float, b_edge := PackedFloat32Array(),
+		na := Vector2.ZERO, nb := Vector2.ZERO) -> void:
 	var run := a.distance_to(b)
 	if run < 0.1:
 		return
 	var dir := (b - a) / run
 	var n := Vector2(-dir.y, dir.x)
+	# across each end along the joint's mitre, when given (`_mitres`)
+	if na == Vector2.ZERO:
+		na = n
+	if nb == Vector2.ZERO:
+		nb = n
 	var va: float = fposmod(a.dot(dir), 1200.0)
 	var vb: float = va + run
 	var offs := [-1.0, -0.5, 0.0, 0.5, 1.0]
 	for k in offs.size() - 1:
 		var o0: float = offs[k]
 		var o1: float = offs[k + 1]
-		var corner := func(at: Vector2, o: float, ym: float, yp: float) -> Vector3:
-			var q: Vector2 = at + n * Sim.roads.ROAD_HALF * o
+		var corner := func(at: Vector2, across: Vector2, o: float, ym: float, yp: float) -> Vector3:
+			var q: Vector2 = at + across * Sim.roads.ROAD_HALF * o
 			return Vector3(q.x, lerpf(ym, yp, (o + 1.0) * 0.5) + 0.03, q.y)
-		var p00: Vector3 = corner.call(a, o0, ya_m, ya_p)
-		var p01: Vector3 = corner.call(a, o1, ya_m, ya_p)
-		var p11: Vector3 = corner.call(b, o1, yb_m, yb_p)
-		var p10: Vector3 = corner.call(b, o0, yb_m, yb_p)
+		var p00: Vector3 = corner.call(a, na, o0, ya_m, ya_p)
+		var p01: Vector3 = corner.call(a, na, o1, ya_m, ya_p)
+		var p11: Vector3 = corner.call(b, nb, o1, yb_m, yb_p)
+		var p10: Vector3 = corner.call(b, nb, o0, yb_m, yb_p)
 		# (a lap's outer edge, as `_deck_lap` laid it: the road's offset on
 		# the deck's width)
 		if b_edge.size() == LAP_N:
@@ -2022,6 +2033,32 @@ const LAP_N := 9
 static func _lap_side(k: int) -> float:
 	return 1.0 - 2.0 * float(k) / float(LAP_N - 1)
 
+## Across a deck at each of its stations, `pts`: along the bisector of the
+## lengths either side, and long enough that the deck's edge, offset by it,
+## stays the deck's width from the centreline. Every length was drawn square
+## across its own ends, so on a bend each overlapped the next on the inside
+## and left a wedge of open air between them on the outside -- a gap in the
+## floor at every station round the curve.
+static func _mitres(pts: PackedVector2Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var n: int = pts.size()
+	for k in n:
+		var dp := Vector2.ZERO
+		var dn := Vector2.ZERO
+		if k > 0 and pts[k].distance_to(pts[k - 1]) > 0.01:
+			dp = (pts[k] - pts[k - 1]).normalized()
+		if k < n - 1 and pts[k + 1].distance_to(pts[k]) > 0.01:
+			dn = (pts[k + 1] - pts[k]).normalized()
+		var own: Vector2 = dn if dn != Vector2.ZERO else dp
+		var d: Vector2 = dp + dn
+		d = d.normalized() if d.length() > 0.01 else own
+		var across := Vector2(-d.y, d.x)
+		# no sharper than a joint of 120 degrees between them: past that it is
+		# not a bend in a deck
+		var c: float = maxf(across.dot(Vector2(-own.y, own.x)), 0.5)
+		out.append(across / c)
+	return out
+
 ## The height of a lap's outer edge at `side` (+1 to -1) across it.
 static func _lap_y(hs: PackedFloat32Array, side: float) -> float:
 	var f: float = clampf((1.0 - side) * 0.5 * float(LAP_N - 1), 0.0, float(LAP_N - 1))
@@ -2069,6 +2106,7 @@ func _build_structures() -> void:
 		var span_st := MeshKit.begin()
 		var span_i0 := 0
 		var span_v0 := _deck_v.size()
+		var mit: PackedVector2Array = _mitres(pts)
 		_bridge_supports.append({"bi": bi, "k": 0, "pier": null, "hw": DECK_HALF, "down": false})
 		for i in range(pts.size() - 1):
 			var a2: Vector2 = pts[i]
@@ -2093,12 +2131,15 @@ func _build_structures() -> void:
 			var ya: float = ys[i] - Sim.planet_drop(a2.x, a2.y)
 			var yb: float = ys[i + 1] - Sim.planet_drop(b2.x, b2.y)
 			# the running surface
-			var p0 := Vector3(a2.x + nrm.x * DECK_HALF, ya, a2.y + nrm.y * DECK_HALF)
-			var p1 := Vector3(a2.x - nrm.x * DECK_HALF, ya, a2.y - nrm.y * DECK_HALF)
-			var p2 := Vector3(b2.x - nrm.x * DECK_HALF, yb, b2.y - nrm.y * DECK_HALF)
-			var p3 := Vector3(b2.x + nrm.x * DECK_HALF, yb, b2.y + nrm.y * DECK_HALF)
+			# each end across along its joint's mitre, so the lengths meet
+			var ma: Vector2 = mit[i]
+			var mb: Vector2 = mit[i + 1]
+			var p0 := Vector3(a2.x + ma.x * DECK_HALF, ya, a2.y + ma.y * DECK_HALF)
+			var p1 := Vector3(a2.x - ma.x * DECK_HALF, ya, a2.y - ma.y * DECK_HALF)
+			var p2 := Vector3(b2.x - mb.x * DECK_HALF, yb, b2.y - mb.y * DECK_HALF)
+			var p3 := Vector3(b2.x + mb.x * DECK_HALF, yb, b2.y + mb.y * DECK_HALF)
 			MeshKit.quad_n(span_st, p0, p1, p2, p3, Vector3.UP)
-			_deck_road(a2, b2, ya, ya, yb, yb)
+			_deck_road(a2, b2, ya, ya, yb, yb, PackedFloat32Array(), ma, mb)
 			# the box girder under it, so the deck has a thickness
 			var u0 := p0 - Vector3(0, 1.9, 0)
 			var u1 := p1 - Vector3(0, 1.9, 0)
@@ -2113,10 +2154,10 @@ func _build_structures() -> void:
 			# along it, there was nothing there.
 			for sx in [1.0, -1.0]:
 				var side3 := Vector3(nrm.x * sx, 0.0, nrm.y * sx)
-				var o0 := Vector3(a2.x + nrm.x * DECK_HALF * sx, ya, a2.y + nrm.y * DECK_HALF * sx)
-				var o1 := Vector3(b2.x + nrm.x * DECK_HALF * sx, yb, b2.y + nrm.y * DECK_HALF * sx)
-				var in0 := o0 - side3 * PARAPET_THICK
-				var in1 := o1 - side3 * PARAPET_THICK
+				var o0 := Vector3(a2.x + ma.x * DECK_HALF * sx, ya, a2.y + ma.y * DECK_HALF * sx)
+				var o1 := Vector3(b2.x + mb.x * DECK_HALF * sx, yb, b2.y + mb.y * DECK_HALF * sx)
+				var in0: Vector3 = o0 - Vector3(ma.x, 0.0, ma.y) * sx * PARAPET_THICK
+				var in1: Vector3 = o1 - Vector3(mb.x, 0.0, mb.y) * sx * PARAPET_THICK
 				var up := Vector3(0.0, PARAPET_TALL, 0.0)
 				# outside, down over the edge of the girder too
 				MeshKit.quad_n(span_st, o0 - Vector3(0, 0.3, 0), o1 - Vector3(0, 0.3, 0),
@@ -2184,9 +2225,14 @@ func _build_structures() -> void:
 				var pw0: float = clampf(4.4 + clear * 0.035, 4.4, 14.0)
 				var in_road: bool = Sim.roads.segments_indexed > 0 \
 					and Sim.roads.road_distance(b2.x, b2.y) < pw0 * 0.5 + STREET_REACH + 1.0
-				if not in_road or since >= PIER_STEP * 2.2:
+				# Not in a channel either: the river is spanned, bank to bank,
+				# so what floats on it can pass. A crossing wider than one span
+				# can carry stands its piers far apart in the water instead.
+				var in_channel: bool = Sim.sea_at(b2.x, b2.y) - g > NAV_DEPTH \
+					and since < NAV_SPAN
+				if not in_channel and (not in_road or since >= PIER_STEP * 2.2):
 					since = 0.0
-				if clear > 5.0 and not in_road:
+				if clear > 5.0 and not in_road and not in_channel:
 					piers += 1
 					# Thicker the taller it stands: a valley viaduct can be two
 					# hundred metres off the floor, and at the width of a

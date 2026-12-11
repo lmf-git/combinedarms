@@ -1564,6 +1564,11 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 	# over on its side or further: out of the ground is up, not the car's up
 	if up.y < 0.4:
 		up = Vector3.UP
+	var inv_m: float = state.inverse_mass
+	var inv_i: Basis = state.inverse_inertia_tensor
+	# the hardest knock the body took this step, and where
+	var worst_hit := 0.0
+	var worst_at: Vector3 = xf.origin
 	for i in _floor_pts.size():
 		var p: Vector3 = _floor_wp[i]
 		var g: float = gnd[i * 5]
@@ -1574,23 +1579,74 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 			continue
 		hits += 1
 		deepest = maxf(deepest, d)
-		# what that corner is doing into the ground, taken away: a knock on
-		# the nose there pitches it up, not just the whole car
+		# Straight up, not along the ground's normal there: at the edge of a
+		# road the field's normal under a corner of the body tips towards the
+		# bank beside it, and a floor pan grazing the road at racing speed
+		# read as a corner driven into a slope and threw the car in the air.
+		var gn := Vector3.UP
+		# What that corner is doing into the ground, taken away -- as much
+		# as stops that corner and no more, for how hard the whole car is to
+		# move and to turn about it.
+		# It was a third of the car's mass times the corner's speed, straight
+		# up, at every corner that touched in turn: at the end of a long car
+		# that turns it far more than it stops it, the corner was thrown back
+		# out faster than it went in, each corner added its own, and a car
+		# landing nose first off an embankment went end over end at five
+		# hundred degrees a second.
 		var arm: Vector3 = p - xf.origin
 		var pv: Vector3 = state.linear_velocity + state.angular_velocity.cross(arm)
-		if pv.y < 0.0:
-			state.apply_impulse(Vector3(0.0, -pv.y * mass * 0.35, 0.0), arm)
+		var vn: float = pv.dot(gn)
+		if vn >= 0.0:
+			continue
+		var k_n: float = inv_m + gn.dot((inv_i * arm.cross(gn)).cross(arm))
+		if k_n <= 0.0:
+			continue
+		var jn: float = -(1.0 + FLOOR_E) * vn / k_n
+		state.apply_impulse(gn * jn, arm)
+		if -vn > worst_hit:
+			worst_hit = -vn
+			worst_at = p
+		# and dragged along the ground, as a body on the ground is: what
+		# stops a car that has landed on its roof spinning on for ever. Not
+		# the floor pan, which a car on its wheels touches down on in a hard
+		# corner or over a crest: caught at racing speed, that corner tripped
+		# it over onto its roof on a flat road.
+		if _floor_pts[i].y <= _wheel_r * 0.56:
+			continue
+		pv = state.linear_velocity + state.angular_velocity.cross(arm)
+		var vt: Vector3 = pv - gn * pv.dot(gn)
+		var vt_len: float = vt.length()
+		if vt_len > 0.01:
+			var tdir: Vector3 = vt / vt_len
+			var k_t: float = inv_m + tdir.dot((inv_i * arm.cross(tdir)).cross(arm))
+			if k_t > 0.0:
+				state.apply_impulse(-tdir * minf(vt_len / k_t, FLOOR_MU * jn), arm)
 	if hits > 0 or bottomed > 0.0:
 		# out along its own up, and not further than this in one step
 		state.transform.origin += up * minf(deepest, 0.25)
 		if state.linear_velocity.y < 0.0 and bottomed > 0.0:
+			# down through all its travel: the landing is the body's
+			worst_hit = maxf(worst_hit, -state.linear_velocity.y * 0.6)
 			state.linear_velocity.y *= 0.4
 		if hits > 0 and absf(speed) > 6.0:
 			_scrape_t -= state.step
 			if _scrape_t <= 0.0:
 				_scrape_t = 0.35
 				Sfx.play_at(get_tree().current_scene, "impact_hard", xf.origin, -12.0, 0.7, 60.0)
+	# The ground is something to crash into as much as a wall is: a car
+	# that went end over end down a bank, or landed off a crest on its nose,
+	# came out of it without a mark on it. A knock once in a while, not one
+	# every step it is down: what the next step finds is what is left of it.
+	_ground_hit_t = maxf(_ground_hit_t - state.step, 0.0)
+	if worst_hit > 6.0 and _ground_hit_t <= 0.0:
+		_ground_hit_t = 0.3
+		_crashed(worst_at, Vector3.UP, worst_hit, false)
 var _scrape_t := 0.0
+var _ground_hit_t := 0.0
+## How much of a corner's speed into the ground comes back off it, and how
+## hard the ground drags at a corner down on it (`_floor`).
+const FLOOR_E := 0.1
+const FLOOR_MU := 0.6
 
 ## Other vehicles, aircraft standing on the ground and men on foot. Nothing
 ## here collides through the physics engine, so a car went through a tank, a
@@ -1777,6 +1833,69 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_forces_tank(state)
 	Sim.prof_end(&"tank.forces", _pt)
 
+# ------------------------------------------------------------------ in water
+## A car driven into a river or off a quay drove on along the bottom: the
+## ground under the water is ground like any other to the wheels, and the
+## water was only drawn. Now what is under the surface is held up by what it
+## displaces, at each corner, so it floats nose down and rolls as water does
+## it; the water fills it and it goes down; and once the water is over the
+## engine it will not run again. A tank displaces a third of its weight and
+## goes straight to the bottom, as it would.
+## The part of the body's box that keeps water out while it floats.
+const DISPLACE := 0.3
+## About how long a car stays up, seconds, before it has filled.
+const FLOAT_TIME := 25.0
+var _flooded := 0.0          # 0 dry .. 1 full of water
+var _drowned := false
+var _wet := false            # in the water last step: for the splash going in
+
+func _water(state: PhysicsDirectBodyState3D, xf: Transform3D) -> void:
+	var o: Vector3 = xf.origin
+	if bounds.size == Vector3.ZERO:
+		return
+	var surf: float = Sim.sea_at(o.x, o.z)
+	var reach: float = bounds.size.length() * 0.5
+	if o.y - reach > surf:
+		_wet = false
+		return
+	var lo: float = bounds.position.y
+	var tall: float = maxf(bounds.size.y, 0.5)
+	# the most the whole box can hold up, less what has filled with water
+	var vol: float = bounds.size.x * bounds.size.y * bounds.size.z * DISPLACE \
+		* (1.0 - 0.85 * _flooded)
+	var lift_max: float = 1000.0 * vol * 9.81
+	var under := 0.0
+	for cx in [bounds.position.x, bounds.end.x]:
+		for cz in [bounds.position.z, bounds.end.z]:
+			var foot: Vector3 = xf * Vector3(cx, lo, cz)
+			var head: Vector3 = xf * Vector3(cx, lo + tall, cz)
+			var y0: float = minf(foot.y, head.y)
+			var y1: float = maxf(foot.y, head.y)
+			var f: float = clampf((surf - y0) / maxf(y1 - y0, 0.3), 0.0, 1.0)
+			if f <= 0.0:
+				continue
+			under += f * 0.25
+			# held up at the middle of what is under, at this corner
+			var mid: Vector3 = foot.lerp(head, f * 0.5)
+			state.apply_force(Vector3(0.0, lift_max * 0.25 * f, 0.0), mid - o)
+	if under <= 0.0:
+		_wet = false
+		return
+	# Going in: a splash the size of how hard.
+	if not _wet and state.linear_velocity.length() > 3.0:
+		Effects.splash(get_tree().current_scene, Vector3(o.x, surf, o.z),
+			clampf(state.linear_velocity.length() * 0.15, 1.0, 4.0))
+	_wet = true
+	# The water's drag on it, moving and turning: it stops a car that went
+	# in at speed in a few lengths, and the rolling about in a few seconds.
+	state.apply_central_force(-state.linear_velocity * mass * 1.2 * under)
+	state.apply_torque(-state.angular_velocity * mass * 3.0 * under)
+	# Filling: faster the deeper it is in. Over the engine, and it is done.
+	if under > 0.15:
+		_flooded = minf(_flooded + state.step / FLOAT_TIME * (0.4 + under), 1.0)
+	if under > 0.55 and not _drowned:
+		_drowned = true
+
 func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 	# A knocked out tank keeps its suspension. Skipping the whole physics step
 	# because the crew is dead leaves nothing holding the hull up and the hulk
@@ -1787,6 +1906,10 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 		in_steer = 0.0
 		in_brake = true
 	var xf := state.transform
+	_water(state, xf)
+	if _drowned:
+		in_throttle = 0.0      # water in the engine: it is not going anywhere
+		in_steer = 0.0
 	var fwd := -xf.basis.z
 	speed = state.linear_velocity.dot(fwd)
 	if _geared:

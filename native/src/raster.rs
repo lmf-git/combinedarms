@@ -431,6 +431,20 @@ struct Piece {
 
 static PIECES: std::sync::RwLock<Vec<Piece>> = std::sync::RwLock::new(Vec::new());
 
+/// Whether `q` carries on from `p` as the same road: an end of one on an end
+/// of the other, the same width, and turned by less than this between them.
+/// A road is drawn as a run of straight pieces, and at every bend two of them
+/// meet at an angle -- which, asked only "at an angle?", was a junction, and
+/// took the lines off every tight bend.
+fn carries_on(p: &Piece, q: &Piece) -> bool {
+    if (p.half - q.half).abs() > 0.01 || (p.ux * q.ux + p.uz * q.uz).abs() < 0.64 {
+        return false;
+    }
+    let pe = [(p.ax, p.az), (p.ax + p.ux * p.len, p.az + p.uz * p.len)];
+    let qe = [(q.ax, q.az), (q.ax + q.ux * q.len, q.az + q.uz * q.len)];
+    pe.iter().any(|a| qe.iter().any(|b| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) < 1.0))
+}
+
 /// The kerb's outer edge, as a share of the half width.
 const KERB_OUT: f32 = 1.55;
 
@@ -673,7 +687,7 @@ pub fn road_paint(n: usize, half: f32, cx: f32, cz: f32, lines: bool) -> Vec<u8>
                             continue;
                         }
                         let ph = &pieces[h.4 as usize];
-                        if (ph.ux * po.ux + ph.uz * po.uz).abs() < 0.94 {
+                        if (ph.ux * po.ux + ph.uz * po.uz).abs() < 0.94 && !carries_on(po, ph) {
                             crossed = crossed.max(ph.half);
                         }
                     }
@@ -688,12 +702,16 @@ pub fn road_paint(n: usize, half: f32, cx: f32, cz: f32, lines: bool) -> Vec<u8>
                         let dash = if v < 6.0 { v.min(6.0 - v) } else { -(v - 6.0).min(12.0 - v) };
                         paint = paint.max((w - a).min(dash));
                     }
-                    // a solid line just in from each edge of a trunk road,
-                    // broken across a mouth
-                    if po.half > 6.0 && crossed == 0.0 {
-                        let e0 = po.half - 0.55;
-                        let e1 = po.half - 0.22;
-                        paint = paint.max((a - e0).min(e1 - a));
+                    // A solid line just in from the edge of a trunk road: in from
+                    // the edge of the asphalt as it is, all of it, not of this
+                    // one piece. Each piece drew its own, and on the outside of
+                    // every bend the next piece's asphalt ran on past where the
+                    // first one's line was -- two lines crossing at the joint --
+                    // and across the mouth of a junction the line was simply
+                    // cut. In from the whole edge it follows the bend round and
+                    // turns the corner into the road that joins.
+                    if po.half > 6.0 {
+                        paint = paint.max((asphalt - 0.22).min(0.55 - asphalt));
                     }
                 }
                 // and never off the asphalt

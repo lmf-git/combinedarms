@@ -1064,8 +1064,8 @@ func bridge_headroom(x: float, z: float, r: float, ground := NAN, banks := true)
 			if run < 0.5:
 				continue
 			var dir := (c - a) / run
-			var a2 := a - dir * BRIDGE_LAP if i == 0 else a
-			var c2 := c + dir * BRIDGE_LAP if i == last else c
+			var a2 := a - dir * (BRIDGE_LAP if i == 0 else JOINT_LAP)
+			var c2 := c + dir * (BRIDGE_LAP if i == last else JOINT_LAP)
 			var t: float = clampf((q - a2).dot(dir), 0.0, a2.distance_to(c2))
 			if q.distance_to(a2 + dir * t) > BRIDGE_HALF + r:
 				continue
@@ -1189,8 +1189,8 @@ func deck_overlaps(p: Vector3, r: float, lo: float, hi: float) -> bool:
 			if run < 0.5:
 				continue
 			var dir := (c - a) / run
-			var a2 := a - dir * BRIDGE_LAP if i == 0 else a
-			var c2 := c + dir * BRIDGE_LAP if i == last else c
+			var a2 := a - dir * (BRIDGE_LAP if i == 0 else JOINT_LAP)
+			var c2 := c + dir * (BRIDGE_LAP if i == last else JOINT_LAP)
 			var t: float = clampf((q - a2).dot(dir), 0.0, a2.distance_to(c2))
 			if q.distance_to(a2 + dir * t) > BRIDGE_HALF + r:
 				continue
@@ -1201,6 +1201,12 @@ func deck_overlaps(p: Vector3, r: float, lo: float, hi: float) -> bool:
 			if p.y + hi > top - BRIDGE_GIRDER and p.y + lo < top:
 				return true
 	return false
+
+## How far each length of a deck reaches past a joint into the next, in the
+## tests of where a deck is: square across its own ends, each length left a
+## wedge on the outside of a bend that was neither's, and a wheel there went
+## through the floor. The height is held at the station's over the overlap.
+const JOINT_LAP := 4.0
 
 ## The top of a road bridge's deck at (x, z), for something at height `y_ref`:
 ## -1e9 when there is no deck there, or when it is more than a step above.
@@ -1226,8 +1232,8 @@ func bridge_floor(x: float, z: float, y_ref: float) -> float:
 			if run < 0.5:
 				continue
 			var dir := (c - a) / run
-			var a2 := a - dir * BRIDGE_LAP if i == 0 else a
-			var c2 := c + dir * BRIDGE_LAP if i == last else c
+			var a2 := a - dir * (BRIDGE_LAP if i == 0 else JOINT_LAP)
+			var c2 := c + dir * (BRIDGE_LAP if i == last else JOINT_LAP)
 			var span := a2.distance_to(c2)
 			var t: float = (q - a2).dot(dir)
 			if t < 0.0 or t > span:
@@ -1317,7 +1323,10 @@ func deck_side(x: float, z: float, y: float) -> Vector3:
 				continue
 			var dir := (c - a) / run
 			var t: float = (q - a).dot(dir)
-			if t < 0.0 or t > run:
+			# and past the joints, as in `bridge_floor`
+			var t0: float = 0.0 if i == 0 else -JOINT_LAP
+			var t1: float = run if i == pts.size() - 2 else run + JOINT_LAP
+			if t < t0 or t > t1:
 				continue
 			if is_cut(int(b["bi"]), i):
 				continue
@@ -1325,7 +1334,7 @@ func deck_side(x: float, z: float, y: float) -> Vector3:
 			var off: float = (q - a).dot(nrm)
 			if absf(off) > BRIDGE_HALF + 3.0:
 				continue
-			var dy: float = lerpf(ys[i], ys[i + 1], t / run) - Sim.planet_drop(x, z)
+			var dy: float = lerpf(ys[i], ys[i + 1], clampf(t / run, 0.0, 1.0)) - Sim.planet_drop(x, z)
 			if y < dy - 1.0 or y > dy + 2.5:
 				continue
 			return Vector3(nrm.x * signf(off), nrm.y * signf(off), absf(off))

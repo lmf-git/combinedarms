@@ -16,6 +16,9 @@ const CELL := 2.0                 # the grid everything is stood on
 ## Every set that is standing, so that anybody can ask for a ladder without
 ## knowing which town he is in.
 static var live: Array = []
+## Ground that whatever sets a town out leaves bare: called with (x, z, r),
+## true where nothing of radius `r` may stand. A race sets it to its course.
+static var clear_of: Callable = Callable()
 
 ## Something here has been broken, shot or blown in -- by a round, a blast, a
 ## crater, a car through the props -- so the next match gets this town built
@@ -241,6 +244,41 @@ func _smash(id: int, push: Vector3) -> void:
 		d.global_position = at + Vector3(randf_range(-1.0, 1.0), randf_range(0.3, 1.2), randf_range(-1.0, 1.0))
 	mi.queue_free()
 
+## Take out of the street whatever already stands where `clear_of` now says
+## nothing may: a town set out before the race that runs through it began.
+func clear_off(test: Callable) -> int:
+	var n := 0
+	var meshes := {}
+	for id in _box_mesh.keys():
+		meshes[(_box_mesh[id] as Array)[0]] = true
+	for id in _breaks.keys():
+		meshes[(_breaks[id] as Array)[0]] = true
+	for mv in meshes:
+		if not is_instance_valid(mv):
+			continue
+		var mi := mv as MeshInstance3D
+		var p: Vector3 = mi.global_position
+		if not test.call(p.x, p.z, 1.5):
+			continue
+		for id in _box_mesh.keys():
+			if is_same((_box_mesh[id] as Array)[0], mi):
+				Obstacles.remove(int(id))
+				_box_mesh.erase(id)
+		for id in _breaks.keys():
+			if is_same((_breaks[id] as Array)[0], mi):
+				Obstacles.remove(int(id))
+				_breaks.erase(id)
+		mi.queue_free()
+		n += 1
+	for b in barrels:
+		if is_instance_valid(b):
+			var eb := b as ExplosiveBarrel
+			if test.call(eb.global_position.x, eb.global_position.z, ExplosiveBarrel.RADIUS):
+				Obstacles.remove(eb.box)
+				eb.queue_free()
+				n += 1
+	return n
+
 ## The ground has gone from under `at`, `r` across the bowl and `reach` to the
 ## end of its lip (`Craters.dig`): the clutter standing in it goes, in pieces,
 ## and the scaffolding and the crane standing in it come down.
@@ -412,6 +450,12 @@ func settle_flat(at: Vector3, reach: float, drop: Callable, gone: float) -> void
 ## a bridge is not in the obstacle field, so a car was parked across the foot
 ## of the ramp and a market stall stood up through the deck.
 func _room(x: float, z: float, r: float, over := ROOM_OVER) -> bool:
+	# Not on ground somebody else needs bare: a race's course through the
+	# town. Dressed for a street fight, the carriageway had cars and lorries
+	# abandoned across it, a wall, sandbags and fuel drums, and the whole
+	# field drove into the first of them at racing speed.
+	if clear_of.is_valid() and clear_of.call(x, z, r):
+		return false
 	# Not in a crater: what stood there went with the ground, and a town set
 	# up again as you come back to it does not put it back (`Craters`).
 	if Craters.in_any(x, z, r):

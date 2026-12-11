@@ -521,6 +521,9 @@ void fragment() {
 			vec4 cv = road_cut(texture(road_mid, ruv));
 			road_amt = mix(road_amt, cv.r, w);
 			kerb_amt = mix(kerb_amt, cv.g, w);
+			// the lines on out past the near square, at a metre a texel:
+			// coarse for the paint, but by then a line is a pixel or two
+			paint_amt = cv.b * w * (1.0 - smoothstep(700.0, 1100.0, cam_d));
 		}
 	}
 	if (road_near_on > 0.001) {
@@ -530,8 +533,8 @@ void fragment() {
 			vec4 cv = road_cut(texture(road_near, ruv));
 			road_amt = mix(road_amt, cv.r, w);
 			kerb_amt = mix(kerb_amt, cv.g, w);
-			// the lines only as near as they can be made out
-			paint_amt = cv.b * w * (1.0 - smoothstep(160.0, 300.0, cam_d));
+			// sharp where they are near, handing over to the middle square's
+			paint_amt = mix(paint_amt, cv.b, w);
 		}
 	}
 	float grit = (grain - 0.5) * 0.09;
@@ -1057,7 +1060,9 @@ static func foot_ground(x: float, z: float, y: float, eye: Vector3) -> float:
 const ROAD_LEVELS := [
 	# texels, half width, markings, how high the eye may be, its uniform prefix
 	[2048, 256.0, true, 1400.0, "road_near"],
-	[2048, 1024.0, false, 7000.0, "road_mid"],
+	# with the markings too: from the near square alone they ran out a
+	# couple of hundred metres ahead of a car on the road
+	[2048, 1024.0, true, 7000.0, "road_mid"],
 	[2048, 4096.0, false, 16000.0, "road_far"],
 ]
 ## Seconds a freshly painted square takes to fade in.
