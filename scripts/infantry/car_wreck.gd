@@ -128,14 +128,21 @@ static func _burn(mi: MeshInstance3D) -> void:
 	var tree := mi.get_tree()
 	if tree == null:
 		return
+	# held weakly: a restarted fight frees the wreck long before these go off,
+	# and a lambda holding a freed node errors on being called at all
+	var fire_w: WeakRef = weakref(fire)
+	var smoke_w: WeakRef = weakref(smoke)
 	tree.create_timer(60.0, false).timeout.connect(func() -> void:
-		if is_instance_valid(fire):
-			fire.emitting = false)
+		var f: Object = fire_w.get_ref()
+		if f != null:
+			f.emitting = false)
 	tree.create_timer(180.0, false).timeout.connect(func() -> void:
-		if is_instance_valid(smoke):
-			smoke.emitting = false
-		if is_instance_valid(fire):
-			fire.queue_free())
+		var sm: Object = smoke_w.get_ref()
+		if sm != null:
+			sm.emitting = false
+		var f: Object = fire_w.get_ref()
+		if f != null:
+			f.queue_free())
 
 static func _near(a: Color, b: Color) -> bool:
 	return absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) < 0.04

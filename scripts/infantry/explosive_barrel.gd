@@ -133,8 +133,11 @@ func _burst(hurt: bool, by: Node) -> void:
 			var d: float = other.global_position.distance_to(at)
 			if d < CHAIN:
 				var t := get_tree().create_timer(0.12 + d * 0.04)
-				var who: Node = by if is_instance_valid(by) else null
+				# held weakly: either may be freed before the timer is
+				var other_w: WeakRef = weakref(other)
+				var who_w: WeakRef = weakref(by) if is_instance_valid(by) else null
 				t.timeout.connect(func() -> void:
-					if is_instance_valid(other):
-						other.take_hit(999.0, who if is_instance_valid(who) else null))
+					var o: Object = other_w.get_ref()
+					if o != null:
+						o.take_hit(999.0, who_w.get_ref() if who_w != null else null))
 	get_tree().create_timer(4.0).timeout.connect(queue_free)
