@@ -1502,9 +1502,17 @@ func surface_grip(x: float, z: float) -> float:
 ## them integrating at 120 Hz: measured, forty-five thousand crossings a frame
 ## and 87 ms of a hundred millisecond frame, which the physics then spends
 ## twelve steps catching up on. One crossing a vehicle a step instead.
+##
+## Given an `eye` -- the camera -- the ground as the terrain mesh draws it,
+## at the detail the drawn tree has there and blended the way the shader
+## blends it towards the coarser level with distance, which is what anything
+## near the camera has to stand on to be seen standing on it: see
+## `drawn_wheel_ground` in the extension, and `vehicle_eye`.
 func wheel_ground(pts: PackedVector3Array,
-		radii: PackedFloat64Array) -> PackedFloat64Array:
-	var g: PackedFloat64Array = native.wheel_ground(pts, radii)
+		radii: PackedFloat64Array, eye := Vector3.INF) -> PackedFloat64Array:
+	var g: PackedFloat64Array = native.wheel_ground(pts, radii) if not eye.is_finite() \
+		else native.drawn_wheel_ground(pts, radii,
+			Terrain.tree_eye if Terrain.tree_eye.is_finite() else eye, eye)
 	# The holes blown in the ground, which the extension does not know about
 	# (`Craters`; `height_at` adds them). Without them a car blown up on the
 	# road sat level over the crater its own explosion had dug, and anything
@@ -1528,6 +1536,27 @@ func wheel_ground(pts: PackedVector3Array,
 		g[i * 5 + 3] = n.z
 	return g
 
+
+## Where the camera is, for a vehicle at `at` that is near enough to it to be
+## seen on the drawn ground rather than the field (`wheel_ground`); INF
+## otherwise. Out past this the mesh is coarse and nobody can tell the
+## difference, and the field is cheaper. Read once a physics step.
+const DRAWN_NEAR := 1200.0
+var _eye_frame := -1
+var _eye_at := Vector3.INF
+
+func vehicle_eye(at: Vector3) -> Vector3:
+	var f: int = Engine.get_physics_frames()
+	if f != _eye_frame:
+		_eye_frame = f
+		_eye_at = Vector3.INF
+		var vp: Viewport = get_viewport() if is_inside_tree() else null
+		var cam: Camera3D = vp.get_camera_3d() if vp != null else null
+		if cam != null and is_instance_valid(cam):
+			_eye_at = cam.global_position
+	if not _eye_at.is_finite() or _eye_at.distance_squared_to(at) > DRAWN_NEAR * DRAWN_NEAR:
+		return Vector3.INF
+	return _eye_at
 
 var decks: Array = []              # landable platforms: {origin, basis, half, y}
 

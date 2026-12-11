@@ -1002,6 +1002,141 @@ impl Terra {
         PackedFloat64Array::from(out.as_slice())
     }
 
+    /// `wheel_ground` on the ground as it is drawn: the terrain mesh's own
+    /// triangle under each point, at the detail the mesh has there, morphed
+    /// the way the ground shader morphs it, and that triangle's slope. Same
+    /// rows. `tree_eye` is where the terrain tree was last laid out from,
+    /// which says what detail is drawn where; `cam` is the camera this step,
+    /// which says how far each vertex is blended towards the level above.
+    ///
+    /// The field is the ground everything is computed from and the mesh is it
+    /// sampled every 7.5 to 30 metres near the eye and drawn flat between.
+    /// Where the field bends inside a cell -- the side of an embankment, a
+    /// cutting, a bank -- the two are a metre and more apart, and a car on
+    /// the field was seen sunk to its axles in grass it was not touching. The
+    /// man on foot stands on the drawn ground (`Terrain.drawn_ground`); now a
+    /// vehicle near the eye does too.
+    ///
+    /// And on the morph, not the bare level: the shader slides every vertex
+    /// towards the coarser level's surface as the camera draws away from it
+    /// (`vertex()` in terrain.gd), so the drawn ground never jumps when the
+    /// detail changes. Read off the bare level, the car's ground jumped
+    /// where the picture did not.
+    ///
+    /// A flight deck, or anywhere outside the tree, is the field as before.
+    #[func]
+    fn drawn_wheel_ground(&self, pts: PackedVector3Array, radii: PackedFloat64Array,
+            tree_eye: Vector3, cam: Vector3) -> PackedFloat64Array {
+        const E: f32 = 3.0;
+        // Mirrors `SPLIT_K` in the ground shader: a vertex starts towards the
+        // level above at SPLIT_K of its chunk's spans and is all the way there
+        // at twice that.
+        const SPLIT_K: f32 = 2.0;
+        let g = world::Ground::now();
+        let d = world::Ground::land().drawn();
+        let e = [tree_eye.x, tree_eye.y, tree_eye.z];
+        let p = pts.as_slice();
+        let r = radii.as_slice();
+        let mut out = vec![0f64; p.len() * 5];
+        // The level above's surface at a vertex of ours: its cells are two of
+        // ours, on a grid that lines up with ours, split on the same diagonal.
+        let parent = |vx: f32, vz: f32, cell: f32| -> f32 {
+            let big = cell * 2.0;
+            let x0 = (vx / big).floor() * big;
+            let z0 = (vz / big).floor() * big;
+            let tx = (vx - x0) / big;
+            let tz = (vz - z0) / big;
+            if tx < 1e-4 && tz < 1e-4 {
+                return d.world_y(vx, vz);
+            }
+            let h00 = d.world_y(x0, z0);
+            let h10 = d.world_y(x0 + big, z0);
+            let h11 = d.world_y(x0 + big, z0 + big);
+            let h01 = d.world_y(x0, z0 + big);
+            if tz <= tx {
+                h00 + (h10 - h00) * tx + (h11 - h10) * tz
+            } else {
+                h00 + (h11 - h01) * tx + (h01 - h00) * tz
+            }
+        };
+        for (k, w) in p.iter().enumerate() {
+            let rad = r.get(k).copied().unwrap_or(0.0);
+            let depth = if tree::in_root(w.x, w.z) && !g.on_deck(w.x, w.z) {
+                tree::depth_at(w.x, w.z, e)
+            } else {
+                0
+            };
+            if depth <= 0 {
+                // the field, as `wheel_ground`
+                let h = g.height(w.x, w.z);
+                out[k * 5] = h;
+                if h + rad <= w.y as f64 {
+                    continue;
+                }
+                let dx = (g.height(w.x - E, w.z) - g.height(w.x + E, w.z)) as f32;
+                let dz = (g.height(w.x, w.z - E) - g.height(w.x, w.z + E)) as f32;
+                let dy = 2.0 * E;
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                let inv = if len > 0.0 { 1.0 / len } else { 0.0 };
+                out[k * 5 + 1] = (dx * inv) as f64;
+                out[k * 5 + 2] = (dy * inv) as f64;
+                out[k * 5 + 3] = (dz * inv) as f64;
+                out[k * 5 + 4] = g.grip(w.x, w.z) as f64;
+                continue;
+            }
+            let cell = chunk::ROOT_SPAN / ((1u64 << depth) as f32 * chunk::CELLS as f32);
+            let span = cell * chunk::CELLS as f32;
+            let lo = SPLIT_K * span;
+            let x0 = (w.x / cell).floor() * cell;
+            let z0 = (w.z / cell).floor() * cell;
+            let tx = (w.x - x0) / cell;
+            let tz = (w.z - z0) / cell;
+            // the triangle's three corners, as (x, z) offsets in cells: the
+            // chunk splits each cell (0,0)-(1,1), as `surfaces_at` has it
+            let lower = tz <= tx;
+            let corners: [(f32, f32); 3] = if lower {
+                [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+            } else {
+                [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            };
+            let mut hv = [0f32; 3];
+            for (c, &(ox, oz)) in corners.iter().enumerate() {
+                let vx = x0 + ox * cell;
+                let vz = z0 + oz * cell;
+                let h = d.world_y(vx, vz);
+                // How far the shader has it blended towards the level above:
+                // from the vertex as the mesh holds it, which on the flat
+                // world is before the planet's curve is taken off (`at`, not
+                // `world_y`; on the planet they are the same).
+                let dxc = vx - cam.x;
+                let dyc = d.at(vx, vz) - cam.y;
+                let dzc = vz - cam.z;
+                let dist = (dxc * dxc + dyc * dyc + dzc * dzc).sqrt();
+                let m = ((dist - lo) / lo.max(1.0)).clamp(0.0, 1.0);
+                hv[c] = if m > 0.0 { h + m * (parent(vx, vz, cell) - h) } else { h };
+            }
+            // rise per cell across and along, on the morphed triangle
+            let (sx, sz) = if lower {
+                (hv[1] - hv[0], hv[2] - hv[1])
+            } else {
+                (hv[1] - hv[2], hv[2] - hv[0])
+            };
+            let h = (hv[0] + sx * tx + sz * tz) as f64;
+            out[k * 5] = h;
+            if h + rad <= w.y as f64 {
+                continue;
+            }
+            let nx = -sx / cell;
+            let nz = -sz / cell;
+            let len = (nx * nx + 1.0 + nz * nz).sqrt();
+            out[k * 5 + 1] = (nx / len) as f64;
+            out[k * 5 + 2] = (1.0 / len) as f64;
+            out[k * 5 + 3] = (nz / len) as f64;
+            out[k * 5 + 4] = g.grip(w.x, w.z) as f64;
+        }
+        PackedFloat64Array::from(out.as_slice())
+    }
+
     /// The nearest point on any of a set of lines, for each of a set of points.
     ///
     /// `lines` is a flat run of ax, az, bx, bz. Which trunk road a town's own

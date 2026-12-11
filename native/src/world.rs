@@ -927,6 +927,11 @@ impl Ground {
     /// The script asks the runway of every aerodrome and then the taxiway loop
     /// of every aerodrome; one pass over them answers the same, because any
     /// hit at all is the same answer.
+    /// Is there a moving platform -- a flight deck -- under this point?
+    pub fn on_deck(&self, x: f32, z: f32) -> bool {
+        deck_height(&self.decks, x, z).is_some()
+    }
+
     pub fn grip(&self, x: f32, z: f32) -> f32 {
         if deck_height(&self.decks, x, z).is_some() {
             return 1.0;

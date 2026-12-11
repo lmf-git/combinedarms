@@ -188,7 +188,7 @@ pub struct Leaf {
 }
 
 #[inline]
-fn in_root(x: f32, z: f32) -> bool {
+pub fn in_root(x: f32, z: f32) -> bool {
     let h = crate::chunk::ROOT_SPAN * 0.5;
     x.abs() < h && z.abs() < h
 }

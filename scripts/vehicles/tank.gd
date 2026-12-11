@@ -1533,6 +1533,9 @@ func _crashed(at: Vector3, n: Vector3, hit: float, building: bool) -> void:
 var _floor_pts := PackedVector3Array()
 var _floor_wp := PackedVector3Array()
 var _floor_r := PackedFloat64Array()
+## The camera, when this is near enough to it to stand on the ground as it
+## is drawn; INF otherwise (`Sim.vehicle_eye`). Set each step with the wheels.
+var _eye := Vector3.INF
 
 func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: float) -> void:
 	if _floor_pts.is_empty():
@@ -1556,7 +1559,7 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 		_floor_r.fill(0.0)
 	for i in _floor_pts.size():
 		_floor_wp[i] = xf * _floor_pts[i]
-	var gnd := Sim.wheel_ground(_floor_wp, _floor_r)
+	var gnd := Sim.wheel_ground(_floor_wp, _floor_r, _eye)
 	var decks: bool = not Sim.roads.road_bridges.is_empty()
 	var deepest: float = bottomed
 	var hits := 0
@@ -2033,7 +2036,9 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 	# forty-five thousand a frame for a sector's garrison at 120 Hz.
 	for i in nw:
 		_w_wp[i] = xf * _w_lp[i]
-	var gnd := Sim.wheel_ground(_w_wp, _w_r)
+	# the ground as it is drawn, near the camera (`Sim.vehicle_eye`)
+	_eye = Sim.vehicle_eye(xf.origin)
+	var gnd := Sim.wheel_ground(_w_wp, _w_r, _eye)
 	# and a bridge deck under any wheel that is up at its level: the field
 	# does not know about decks, so without this a tank that reached the
 	# abutment drove off into the air and down to the valley floor

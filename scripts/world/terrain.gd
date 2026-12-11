@@ -920,6 +920,10 @@ func _in_box_of(box: Vector2, c: Vector2, r: float) -> bool:
 ## detail has not.
 var _live: Dictionary = {}
 var _centre := Vector3(1e12, 0.0, 1e12)
+## Where the tree that is drawn was last laid out from: what decides which
+## detail the ground has where, for anything that has to stand on the ground
+## as it is drawn (`Sim.wheel_ground`). INF before the first.
+static var tree_eye := Vector3.INF
 var _pending: Array = []
 var _retire: Dictionary = {}
 ## The batch currently out with the worker pool: the jobs, a slot per job for
@@ -1403,6 +1407,7 @@ func recentre(eye: Vector3, immediate := false) -> void:
 	_pending.sort_custom(func(p: Array, q: Array) -> bool:
 		return _job_dist(p[1], eye) < _job_dist(q[1], eye))
 	_centre = eye
+	tree_eye = eye
 	if immediate:
 		flush_pending()
 
