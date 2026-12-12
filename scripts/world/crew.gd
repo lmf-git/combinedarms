@@ -621,7 +621,11 @@ func on_walker_died(where: Vector3) -> void:
 		world.hud.aircraft = null
 		world.veil.aircraft = null
 	if is_instance_valid(fight):
-		var by: Node = world.walker.last_attacker if is_instance_valid(world.walker) else null
+		var by: Variant = world.walker.last_attacker if is_instance_valid(world.walker) else null
+		# The one who did it may be gone already (a grenade that blew, a man
+		# freed the same frame): a freed object cannot go on as a Node.
+		if not is_instance_valid(by):
+			by = null
 		# In a session the round that did it was fired on the host, and only
 		# its name came over with the damage.
 		var net_by: String = String(world.walker.get_meta("net_by", "")) \

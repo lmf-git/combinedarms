@@ -1580,7 +1580,18 @@ func _die_body(big: bool) -> void:
 	# its smoke hangs where it was, not gone with it
 	Effects.leave_smoke(_trail, _trail.lifetime if is_instance_valid(_trail) else 0.0)
 	Effects.leave_smoke(_ribbon, RIBBON_LIFE)
+	# The men round where it went off are put down to whoever fired it. Left
+	# to the blast, a rocket that burst beside a man rather than on him was
+	# credited to whatever `Effects.credit` held -- the man who called the
+	# helicopter in, or nobody -- and the feed said only "explosion".
+	var was_credit: Node = Effects.credit
+	var was_cause: String = KillFeed.cause
+	if is_instance_valid(_from_who()):
+		Effects.credit = _from_who()
+		KillFeed.cause = "missile"
 	Effects.explosion(get_tree().current_scene, global_position, 9.0 if big else 4.0)
+	Effects.credit = was_credit
+	KillFeed.cause = was_cause
 	if ws["kind"] != "bomb" and Sim.debug_weapons:
 		var near := 9999.0
 		var nn := "-"

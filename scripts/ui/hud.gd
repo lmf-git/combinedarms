@@ -1964,11 +1964,13 @@ func _draw_kills(vp: Vector2, y0: float) -> float:
 		var wsplit: Array = KillFeed.split(String(kl["w"]))
 		var weapon: String = wsplit[0]
 		var walled: bool = wsplit[1]
+		var boom: bool = wsplit[2]
 		var gun_w: float = KillFeed.icon_width(weapon, ICON_H)
 		var head: bool = kl["h"]
 		var head_w: float = ICON_H * 1.6 + 4.0 if head else 0.0
 		var wall_w: float = ICON_H * 1.6 + 4.0 if walled else 0.0
-		var total: float = vw + 10.0 + gun_w + wall_w + head_w + 10.0 + kw + 16.0
+		var boom_w: float = KillFeed.icon_width("explosion", ICON_H) + 4.0 if boom else 0.0
+		var total: float = vw + 10.0 + gun_w + boom_w + wall_w + head_w + 10.0 + kw + 16.0
 		var left: float = right - total
 		var mine: bool = killer == "YOU" or victim == "YOU"
 		var bg := Color(0.0, 0.0, 0.0, 0.42 * a)
@@ -1986,6 +1988,9 @@ func _draw_kills(vp: Vector2, y0: float) -> float:
 		var mid: float = y + (ROW - 3.0) * 0.5
 		KillFeed.draw_icon(self, weapon, Vector2(cx, mid), ICON_H, Color(0.95, 0.95, 0.92, a))
 		cx += gun_w + 4.0
+		if boom:
+			KillFeed.draw_icon(self, "explosion", Vector2(cx, mid), ICON_H, Color(1.0, 0.62, 0.28, a))
+			cx += boom_w
 		if walled:
 			KillFeed.draw_icon(self, "wall", Vector2(cx, mid), ICON_H, Color(0.62, 0.86, 1.0, a))
 			cx += wall_w

@@ -873,7 +873,7 @@ func _on_died(who: Soldier, killer: Node, head: bool) -> void:
 	soldiers.erase(who)
 	_feed(killer, who.callsign, who.team, who.last_cause, head)
 	if (killer != null and is_instance_valid(killer) and killer is Aircraft) \
-			or who.last_cause in ["air", "strafe", "strike", "nuke"]:
+			or String(KillFeed.split(who.last_cause)[0]) in ["air", "strafe", "strike", "nuke"]:
 		_note_air_kill(who.team)
 	var by_player: bool = killer != null and is_instance_valid(killer) \
 		and (killer == player or (not is_instance_valid(player) and killer == streaks.caller()))

@@ -235,8 +235,68 @@ func _maws(delta: float) -> void:
 			counter_incoming()
 			return
 
+## The man or machine it is working, and since when (`_life_t`). Rescanned
+## four times a second and taking whatever scored best that instant, it swung
+## from one man to the next and back again, the gun with it, faster than
+## anyone could follow -- and hit nothing, because it never stayed on one.
+var _foe: Node3D = null
+var _foe_since := 0.0
+var _foe_seen := 0.0
+var _foe_look_t := 0.0
+## How long it stays on one before it will take another.
+const FOE_HOLD := 4.0
+## How long out of its sight before it gives him up.
+const FOE_LOST := 1.5
+
 func _find_enemy() -> Node3D:
-	return _held("any", _scan_enemy)
+	var best: Node3D = _held("any", _scan_enemy)
+	if _foe_ok(_foe):
+		_foe_look_t -= get_physics_process_delta_time()
+		if _foe_look_t <= 0.0:
+			_foe_look_t = 0.4
+			var at: Vector3 = Soldier.chest_of(_foe) if _foe is Soldier \
+				else _foe.global_position + Vector3(0, 2.0, 0)
+			if Firearm.can_see(global_position, at):
+				_foe_seen = _life_t
+		var lost: bool = _life_t - _foe_seen > FOE_LOST
+		if not lost and (best == _foe or best == null or _life_t - _foe_since < FOE_HOLD):
+			return _foe
+	if best != _foe:
+		_foe = best
+		_foe_since = _life_t
+		_foe_seen = _life_t
+		_foe_look_t = 0.4
+	return _foe
+
+func _foe_ok(n: Node3D) -> bool:
+	return n != null and is_instance_valid(n) and not n.is_queued_for_deletion() \
+		and (not n.has_method("is_alive") or n.is_alive())
+
+## The chin gun's line, swung toward where it is wanted at a turret's pace
+## rather than snapped there. Returns whether it is on.
+var _lay := Vector3.ZERO
+var _scatter := Vector3.ZERO
+var _scatter_t := 0.0
+const SLEW := 1.1          # rad/s
+const LAID := 0.05         # rad
+
+func _lay_gun(at: Vector3, delta: float) -> bool:
+	_scatter_t -= delta
+	if _scatter_t <= 0.0:
+		_scatter_t = randf_range(0.5, 0.9)
+		_scatter = Vector3(randfn(0.0, 0.6), 0.0, randfn(0.0, 0.6))
+	var to: Vector3 = at + _scatter - global_position
+	var dist: float = to.length()
+	if dist < 0.5:
+		return false
+	var want: Vector3 = to / dist
+	if _lay == Vector3.ZERO:
+		_lay = -global_transform.basis.z
+	var ang: float = _lay.angle_to(want)
+	var step: float = SLEW * delta
+	_lay = want if ang <= step else _lay.slerp(want, step / ang).normalized()
+	gun_aim = global_position + _lay * dist
+	return ang < LAID
 
 func _scan_enemy() -> Node3D:
 	# Whatever is the most danger to it first, then what it is for: the air
@@ -331,10 +391,10 @@ func _shoot(foe: Node3D, delta: float) -> void:
 	# somewhere the turret will reach. Waiting for the nose to come within
 	# five degrees of a man under a hovering helicopter, it never fired.
 	if foe is Soldier:
-		gun_aim = Soldier.chest_of(foe) + Vector3(randfn(0.0, 0.6), 0.0, randfn(0.0, 0.6))
+		var laid: bool = _lay_gun(Soldier.chest_of(foe), delta)
 		var dm: float = global_position.distance_to(foe.global_position)
 		_burst_t += delta
-		if dm < 1100.0 and fmod(_burst_t, 2.2) < 0.8:
+		if laid and dm < 1100.0 and fmod(_burst_t, 2.2) < 0.8:
 			fire_gun(get_tree().current_scene)
 		# and over a fight, a pair of rockets into him now and then
 		var rel_s: Vector3 = foe.global_position - global_position
@@ -353,6 +413,7 @@ func _shoot(foe: Node3D, delta: float) -> void:
 	if arena != null and foe is Tank:
 		_strike_armour(foe, d, ang, delta)
 		return
+	_lay = Vector3.ZERO
 	if d < 1300.0 and ang < 5.0:
 		fire_gun(get_tree().current_scene)
 	if _fire_wait > 0.0 or ang > 16.0:
@@ -375,9 +436,9 @@ func _shoot(foe: Node3D, delta: float) -> void:
 ## tank but the air to air missiles -- which it does not carry -- so it hovered
 ## in front of the armour and did nothing.
 func _strike_armour(foe: Node3D, d: float, ang: float, delta: float) -> void:
-	gun_aim = foe.global_position + Vector3(0, 1.5, 0)
+	var laid: bool = _lay_gun(foe.global_position + Vector3(0, 1.5, 0), delta)
 	_burst_t += delta
-	if d < 1500.0 and fmod(_burst_t, 2.4) < 1.0:
+	if laid and d < 1500.0 and fmod(_burst_t, 2.4) < 1.0:
 		fire_gun(get_tree().current_scene)
 	if _fire_wait > 0.0 or ang > 20.0 or d > 7000.0:
 		return

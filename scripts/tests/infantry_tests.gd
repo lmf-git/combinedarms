@@ -6575,8 +6575,8 @@ func _run_feed_test() -> void:
 	KillFeed.cause = ""
 	heli.free()
 	print("[feed] a missile from the attack helicopter: %s" % w4)
-	if w4 != "heli":
-		bad.append("the attack helicopter's kill was not put down to it")
+	if w4 != "heli|boom":
+		bad.append("the attack helicopter's rocket kill was not put down to it with a blast")
 	for id in ["switchblade", "nuke", "wp", "dogs", "strike", "carpet", "strafe", "gunship",
 			"chopper", "cruise", "barrage", "missile"]:
 		if KillFeed.streak_of(id) == "":

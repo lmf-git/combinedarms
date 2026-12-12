@@ -37,11 +37,26 @@ static func weapon_of(from: Node) -> String:
 	var w: String = _weapon_of(from)
 	return w + "|wall" if wall else w
 
+## Causes that are a blast rather than a weapon of their own. One of these
+## put down to someone who can be named goes in the feed as what he had --
+## the killstreak, the gun, the vehicle -- and a burst beside it: "heli|boom".
+const BLAST := ["explosion", "missile"]
+
 static func _weapon_of(from: Node) -> String:
-	if from != null and is_instance_valid(from) and from.has_meta("streak"):
-		return String(from.get_meta("streak"))
+	var known: bool = from != null and is_instance_valid(from)
+	var boom: String = "|boom" if BLAST.has(cause) else ""
+	if known and from.has_meta("streak"):
+		return String(from.get_meta("streak")) + boom
+	if boom != "" and known:
+		var base: String = _carried(from)
+		if base != "" and base != "explosion":
+			return base + boom
 	if cause != "":
 		return cause
+	return _carried(from)
+
+## What `from` itself fights with, cause aside.
+static func _carried(from: Node) -> String:
 	if from == null or not is_instance_valid(from):
 		return "explosion"
 	if from is Soldier:
@@ -54,11 +69,17 @@ static func _weapon_of(from: Node) -> String:
 		return "air"
 	return "explosion"
 
-## A weapon as the feed carries it: [what did it, through a wall].
+## A weapon as the feed carries it: [what did it, through a wall, by a blast].
 static func split(weapon: String) -> Array:
+	var walled := false
+	var boom := false
 	if weapon.ends_with("|wall"):
-		return [weapon.substr(0, weapon.length() - 5), true]
-	return [weapon, false]
+		walled = true
+		weapon = weapon.substr(0, weapon.length() - 5)
+	if weapon.ends_with("|boom"):
+		boom = true
+		weapon = weapon.substr(0, weapon.length() - 5)
+	return [weapon, walled, boom]
 
 ## A name to put in the feed for whoever this is.
 static func name_of(n: Node, player: Node = null) -> String:
