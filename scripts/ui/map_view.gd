@@ -1446,7 +1446,7 @@ func draw_autoland(proj: Callable, vp: Vector2) -> void:
 	if world == null or not is_instance_valid(world):
 		return
 	var pl: Variant = world.get("player")
-	if not (pl is PlayerJet) or not is_instance_valid(pl):
+	if not is_instance_valid(pl) or not (pl is PlayerJet):
 		return
 	var plan: Dictionary = (pl as PlayerJet).autoland_plan()
 	if plan.is_empty():

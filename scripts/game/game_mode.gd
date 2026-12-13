@@ -393,7 +393,7 @@ static func _dry_spot(at: Vector3, r0: float, r1: float) -> Vector3:
 ## other side's end of the field.
 func _assign_ground_goals() -> void:
 	for n in get_tree().get_nodes_in_group("hittable"):
-		if not (n is Tank) or not is_instance_valid(n):
+		if not is_instance_valid(n) or not (n is Tank):
 			continue
 		var t := n as Tank
 		if not t.ai or not t.alive or t.occupied or t.has_meta("zone_asset") \
