@@ -40,6 +40,17 @@ var _gun: Node3D = null
 var _muzzle: Node3D = null
 var _dead_t := 0.0
 
+## Another machine's sentry, drawn here (`NetSentries`): it turns and fires as
+## that one does, its rounds hurt nothing, and a hit on it goes back there.
+var ghost := false
+var net_owner := 0
+var net_key := 0
+## Rounds it has fired, as last heard.
+var net_shots := 0
+var _net_yaw := 0.0
+var _net_pitch := 0.0
+var _net_owed := 0
+
 func _ready() -> void:
 	add_to_group("sentries")
 	_yaw = facing
@@ -84,6 +95,10 @@ func hit_radius() -> float:
 func take_hit(amount: float, from: Node = null) -> void:
 	if not alive:
 		return
+	if ghost:
+		if Sim.net != null and Sim.net.active:
+			Sim.net.sentries.report_hit(self, amount)
+		return
 	health -= amount
 	if health <= 0.0:
 		_destroyed(from)
@@ -99,10 +114,44 @@ func _destroyed(_by: Node) -> void:
 	if is_instance_valid(_head):
 		_head.rotation = Vector3(-0.6, _head.rotation.y, 0.4)
 
+## What its owner's machine says: how the gun is laid, how many rounds it has
+## fired, whether it still stands.
+func net_picture(yaw: float, pitch: float, shots: int, up: bool) -> void:
+	_net_yaw = yaw
+	_net_pitch = pitch
+	var more: int = (shots - net_shots) & 0xFFFF
+	net_shots = shots
+	# a packet ten times a second, a round every twelfth of one: a few owed
+	# at once, and no more than that made up after a lost packet
+	_net_owed = mini(_net_owed + more, 4)
+	if not up and alive:
+		_destroyed(null)
+
+func _ghost_tick(delta: float) -> void:
+	_yaw = _yaw + clampf(wrapf(_net_yaw - _yaw, -PI, PI), -TURN * 2.0 * delta, TURN * 2.0 * delta)
+	_pitch = move_toward(_pitch, _net_pitch, TURN * 2.0 * delta)
+	_apply()
+	_cd = maxf(_cd - delta, 0.0)
+	if _net_owed <= 0 or _cd > 0.0 or not is_instance_valid(_muzzle):
+		return
+	_net_owed -= 1
+	_cd = CYCLE
+	var world := get_tree().current_scene
+	var dir: Vector3 = -_gun.global_transform.basis.z
+	var g: Dictionary = Firearm.spec(GUN)
+	Effects.muzzle_flash(world, _muzzle.global_position + dir * 0.1, dir, 0.2)
+	Firearm.report(world, g, _muzzle.global_position)
+	Effects.bullet(world, _muzzle.global_position, dir * float(g["muzzle"]), null, 0.0, team,
+		1.0, 3.5, Firearm.drag_of(g), 0.0)
+
 func _physics_process(delta: float) -> void:
+	if ghost and alive:
+		_ghost_tick(delta)
+		return
 	if not alive:
 		_dead_t += delta
-		if _dead_t > 12.0:
+		# a picture goes when its owner's sentry stops being sent
+		if _dead_t > 12.0 and not ghost:
 			queue_free()
 		return
 	_cd = maxf(_cd - delta, 0.0)

@@ -119,7 +119,22 @@ func need(aim: Vector3) -> Vector2:
 ## loop and the trigger both call, so the barrels you watch are the ones the
 ## rounds leave.
 func lay(aim: Vector3) -> bool:
+	_laid(aim)
 	return train(lead(aim, _port_centre()))
+
+## Where the battery was last laid, and when: what goes over the network so
+## everyone else's copy of the gunship lays its barrels the same way
+## (`Aircraft.gun_mark`).
+var _laid_at := Vector3.INF
+var _laid_ms := -100000
+
+func _laid(aim: Vector3) -> void:
+	_laid_at = aim
+	_laid_ms = Time.get_ticks_msec()
+
+## The mark the battery is on, or INF if it has not been laid on one lately.
+func mark() -> Vector3:
+	return _laid_at if Time.get_ticks_msec() - _laid_ms < 600 else Vector3.INF
 
 ## Where a gun fires from: its own ports if it names them (a helicopter's
 ## chin gun and its rocket pods are not in the same place), else the
@@ -181,6 +196,7 @@ func fire(world: Node, aim: Vector3) -> bool:
 	var gid := String(g.get("id", ""))
 	if g.is_empty() or float(cd.get(gid, 0.0)) > 0.0 or not ac.alive:
 		return false
+	_laid(aim)
 	var ports: Array = _ports_of(g)
 	var pick: int = randi() % ports.size()
 	var muzzle: Vector3 = ac.global_transform * (ports[pick] as Vector3)

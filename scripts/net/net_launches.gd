@@ -241,6 +241,13 @@ func share_streak(which: String, at: Vector3, x: Dictionary) -> void:
 	_send({"k": "streak", "call": which, "at": at, "x": x, "team": link.lt(0),
 		"by": "p:%d" % link.my_id})
 
+## An EMP set off here, for every other machine to run as well
+## (`Killstreaks.emp_burst`): each takes out what it runs itself.
+func share_emp(at: Vector3) -> void:
+	if not link.active:
+		return
+	_send({"k": "emp", "o": at, "team": link.lt(0), "by": "p:%d" % link.my_id})
+
 ## The ATTACK HELICOPTER for a player on another machine is flown by the host,
 ## on that player's side, so it is one aircraft on every screen (it reaches
 ## the others as AI, like any other the host flies).
@@ -269,6 +276,17 @@ func net_launch(d: Dictionary) -> void:
 	var who := String(d.get("by", "x"))
 	if who == "p:%d" % link.my_id:
 		return                        # our own, passed back
+	if String(d.get("k", "")) == "emp":
+		var efight = world.get("cqb")
+		if efight != null and is_instance_valid(efight):
+			var epid := int(who.split(":")[1]) if who.begins_with("p:") else 0
+			var eteam: int = link.lt(int(d.get("team", 1)))
+			efight.streaks.emp_burst(d.get("o", Vector3.ZERO), eteam,
+				NetLink.live(link.foot_ghosts, epid))
+			Sim.report("%s set off an EMP" % link.name_of(epid),
+				Sim.Ev.GOOD if eteam == 0 else Sim.Ev.BAD)
+			drawn += 1
+		return
 	if String(d.get("k", "")) == "streak":
 		var fight = world.get("cqb")
 		if fight != null and is_instance_valid(fight):

@@ -134,6 +134,10 @@ static func _attack_heli(o: Dictionary) -> Dictionary:
 	"shape": {
 		"paint": o["paint"], "dark": o["dark"],
 		"glass": o["glass"],
+		# the gun under the chin, on a turret, drawn (`JetFactory._add_chin_gun`)
+		# and laid where the sight looks (`Aircraft._aim_chin`)
+		"chin_gun": {"pos": o["gun_pos"], "length": float(o.get("gun_len", 1.7)),
+			"r": float(o.get("gun_r", 0.05))},
 		"sections": [
 			[-5.4, 0.35, 0.45, 0.10, 2.2],
 			[-4.2, 0.72, 0.80, 0.05, 2.4],

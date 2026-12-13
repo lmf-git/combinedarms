@@ -1300,6 +1300,7 @@ void fragment() {
 		root.add_child(f)
 	out["crew"] = crew
 	_hang_on_wings(root, out, sh)
+	_add_chin_gun(root, sh, mat_dark, out)
 	# what only this airframe has, drawn by its own model file
 	# (`scripts/aircraft/models/`, `JetSpec.details_of`)
 	var dt: GDScript = JetSpec.details_of(String(spec.get("id", "")))
@@ -1408,6 +1409,99 @@ static func _hang_on_wings(root: Node3D, out: Dictionary, sh: Dictionary) -> voi
 		root.remove_child(nd)
 		wing.add_child(nd)
 		nd.transform = wing.transform.affine_inverse() * keep
+
+## An attack helicopter's gun under its chin. A mount down from the belly,
+## a turret on it that turns (yaw), a cradle in the turret that elevates
+## (pitch), and in the cradle the gun, which slides back when it fires. The
+## rounds come out of the end of it (`Aircraft.gun_muzzle`). Before this the
+## tracer came out of the air under the nose, from no gun at all.
+static func _add_chin_gun(root: Node3D, sh: Dictionary, mat_dark: Material, out: Dictionary) -> void:
+	if not sh.has("chin_gun"):
+		return
+	var cg: Dictionary = sh["chin_gun"]
+	var at: Vector3 = cg["pos"]
+	var length: float = float(cg.get("length", 1.7))
+	var br: float = float(cg.get("r", 0.05))
+	var mat_gun := MeshKit.mat(Color(0.09, 0.09, 0.09), 0.5, 0.55)
+	# the post down from the belly to the turret
+	var mount := MeshInstance3D.new()
+	mount.name = "ChinMount"
+	var mc := CylinderMesh.new()
+	mc.top_radius = 0.16
+	mc.bottom_radius = 0.20
+	mc.height = 0.34
+	mc.radial_segments = 10
+	mount.mesh = mc
+	mount.material_override = mat_dark
+	mount.position = at + Vector3(0, 0.22, 0)
+	root.add_child(mount)
+	var yaw := Node3D.new()
+	yaw.name = "ChinTurret"
+	yaw.position = at
+	root.add_child(yaw)
+	var ring := MeshInstance3D.new()
+	var rc := CylinderMesh.new()
+	rc.top_radius = 0.24
+	rc.bottom_radius = 0.22
+	rc.height = 0.14
+	rc.radial_segments = 12
+	ring.mesh = rc
+	ring.material_override = mat_dark
+	ring.position = Vector3(0, 0.06, 0)
+	yaw.add_child(ring)
+	var pitch := Node3D.new()
+	pitch.name = "ChinCradle"
+	yaw.add_child(pitch)
+	# the cradle either side of the breech
+	var box := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.30, 0.22, 0.62)
+	box.mesh = bm
+	box.material_override = mat_dark
+	box.position = Vector3(0, -0.06, 0.02)
+	pitch.add_child(box)
+	var gun := Node3D.new()
+	gun.name = "ChinGun"
+	pitch.add_child(gun)
+	var barrel := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = br
+	cm.bottom_radius = br * 1.25
+	cm.height = length
+	cm.radial_segments = 8
+	barrel.mesh = cm
+	barrel.material_override = mat_gun
+	barrel.rotation_degrees = Vector3(-90, 0, 0)
+	barrel.position = Vector3(0, -0.05, -length * 0.5)
+	gun.add_child(barrel)
+	# the jacket over the back half of it, and the muzzle on the end
+	var jacket := MeshInstance3D.new()
+	var jm := CylinderMesh.new()
+	jm.top_radius = br * 1.9
+	jm.bottom_radius = br * 2.1
+	jm.height = length * 0.45
+	jm.radial_segments = 8
+	jacket.mesh = jm
+	jacket.material_override = mat_gun
+	jacket.rotation_degrees = Vector3(-90, 0, 0)
+	jacket.position = Vector3(0, -0.05, -length * 0.25)
+	gun.add_child(jacket)
+	var brake := MeshInstance3D.new()
+	var km := CylinderMesh.new()
+	km.top_radius = br * 1.6
+	km.bottom_radius = br * 1.6
+	km.height = 0.12
+	km.radial_segments = 8
+	brake.mesh = km
+	brake.material_override = mat_gun
+	brake.rotation_degrees = Vector3(-90, 0, 0)
+	brake.position = Vector3(0, -0.05, -length + 0.06)
+	gun.add_child(brake)
+	var tip := Node3D.new()
+	tip.name = "ChinMuzzle"
+	tip.position = Vector3(0, -0.05, -length - 0.05)
+	gun.add_child(tip)
+	out["chin_gun"] = {"yaw": yaw, "pitch": pitch, "gun": gun, "tip": tip}
 
 ## The sensor turret under a drone's chin: a gimballed ball with a window in
 ## it, which is the drone's whole reason for being up there. Optional -- a

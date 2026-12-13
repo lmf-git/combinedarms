@@ -254,6 +254,7 @@ func setup(id: String) -> void:
 	_props = _model.get("props", [])
 	_burners = _model.get("burners", [])
 	_rotors = _model.get("rotors", [])
+	_chin = _model.get("chin_gun", {})
 	for f in _model.get("crew", []):
 		crew.append({"node": f, "alive": true})
 	if not crew.is_empty():
@@ -594,6 +595,7 @@ func _tick_physics(delta: float) -> void:
 	if ghost:
 		# remote aircraft still animate their moving parts, they just do not fly
 		_animate_paced(delta)
+		_ghost_gun(delta)
 		return
 	if wrecked:
 		_wreck_t += delta
@@ -608,6 +610,8 @@ func _tick_physics(delta: float) -> void:
 	var _pp := Sim.prof_at()
 	if crew_dead:
 		_limp(delta)
+		if emp_dead:
+			throttle = 0.0
 	else:
 		_pilot(delta)
 	Sim.prof_end(&"air.pilot", _pp)
@@ -808,6 +812,7 @@ func _animate(delta: float) -> void:
 				deg_to_rad(22.0) * clampf(_vis_pitch, -1.0, 1.0))
 		else:
 			tail.rotation.x = sd * clampf(_vis_pitch + _vis_roll * 0.45 * float(pair[1]), -1.0, 1.0)
+	_aim_chin(delta)
 	if not _rotors.is_empty():
 		_rotor_spin += delta * (6.0 + power * 26.0)
 		for r in _rotors:
@@ -2223,6 +2228,9 @@ func fire() -> String:
 var _muzzle_local := Vector3.INF
 
 func gun_muzzle() -> Vector3:
+	# on a turret: the end of the barrel, wherever the turret has it
+	if not _chin.is_empty() and is_instance_valid(_chin["tip"]):
+		return global_transform.affine_inverse() * (_chin["tip"] as Node3D).global_position
 	if _muzzle_local != Vector3.INF:
 		return _muzzle_local
 	var gp: Vector3 = (spec.get("gun", {}) as Dictionary).get("pos", Vector3.ZERO)
@@ -2251,11 +2259,112 @@ func gun_muzzle() -> Vector3:
 ## player's sensor holding a point, for the crew with no sensor page.
 var gun_aim := Vector3.INF
 
+## When the gun last fired, in ms (`Time.get_ticks_msec`).
+var _last_shot_ms := -100000
+## On another machine's copy: its gun is firing over there (`NetLink`).
+var remote_firing := false
+
+## Whether the gun is firing just now, for the network.
+func gun_firing() -> bool:
+	return Time.get_ticks_msec() - _last_shot_ms < 200
+
+## A ghost's gun, firing while the one it stands for is: tracer and flash and
+## the sound from the end of its barrel, and no harm in any of it.
+func _ghost_gun(delta: float) -> void:
+	# a gunship's battery laid on the mark its owner's is on; the shells
+	# themselves come over on their own (`NetLaunches.share`)
+	if bool(spec.get("gunship", false)):
+		if gun_aim != Vector3.INF:
+			battery.lay(gun_aim)
+		return
+	gun_cd = maxf(gun_cd - delta, 0.0)
+	_gun_snd = maxf(_gun_snd - delta, 0.0)
+	if _gun_snd <= 0.0 and is_instance_valid(_gun_audio) and _gun_audio.playing:
+		_gun_audio.stop()
+	if remote_firing and alive and visible:
+		fire_gun(get_tree().current_scene)
+
+## The turret under an attack helicopter's chin, as `JetFactory._add_chin_gun`
+## built it -- {yaw, pitch, gun, tip} -- or empty.
+var _chin: Dictionary = {}
+## How far back the gun is from its last round, 1 just fired, easing to 0.
+var _chin_kick := 0.0
+## How fast the turret swings to where it is wanted, rad/s.
+const CHIN_SLEW := 3.5
+
+## Which way a helicopter's gun wants to point from `muzzle`, in the world,
+## or ZERO for straight ahead. It looks where the sight looks: with the
+## sensor up and holding something, or a gunner's mark, the rounds go there
+## -- raised for the drop over the distance -- as long as it is somewhere the
+## mount can reach: not up through the disc, and not behind.
+func _gun_want(muzzle: Vector3) -> Vector3:
+	var mark: Vector3 = gun_mark()
+	if mark == Vector3.INF:
+		return Vector3.ZERO
+	var v: float = float((spec.get("gun", {}) as Dictionary).get("muzzle", 800.0))
+	var to: Vector3 = mark - muzzle
+	var tof: float = to.length() / maxf(v, 1.0)
+	to += Vector3.UP * 4.9 * tof * tof - linear_velocity * tof
+	var want: Vector3 = to.normalized()
+	var b := global_transform.basis.orthonormalized()
+	if want.dot(-b.z) > -0.35 and want.dot(b.y) < 0.2:
+		return want
+	return Vector3.ZERO
+
+## The point a helicopter's gun is laid on, in the world, or INF: a gunner's
+## mark, or what the sensor is holding. What goes over the network for the
+## turret on everyone else's copy (`NetLink.net_state`, `net_ai_state`).
+func gun_mark() -> Vector3:
+	# a gunship's side battery: wherever it was last laid
+	if bool(spec.get("gunship", false)):
+		return battery.mark()
+	if not bool(spec.get("rotary", false)):
+		return Vector3.INF
+	if gun_aim != Vector3.INF:
+		return gun_aim
+	var sight: Variant = get("pod") if "pod" in self else null
+	if sight != null and is_instance_valid(sight) and bool(sight.get("active")) \
+			and sight.get("platform") == self:
+		return sight.call("aim_point")
+	return Vector3.INF
+
+## Swing the chin turret toward where the gun wants to point, `delta` at its
+## slew rate (0 snaps it there, for the instant a round goes), and run the
+## barrel back and forward again after each round.
+func _aim_chin(delta: float) -> void:
+	if _chin.is_empty():
+		return
+	var yaw_n: Node3D = _chin["yaw"]
+	var pitch_n: Node3D = _chin["pitch"]
+	if not is_instance_valid(yaw_n) or not is_instance_valid(pitch_n):
+		_chin = {}
+		return
+	var want: Vector3 = _gun_want(yaw_n.global_position)
+	var ty := 0.0
+	# stowed, the barrel droops a little, fore and aft
+	var tp := deg_to_rad(-4.0)
+	if want != Vector3.ZERO:
+		var loc: Vector3 = global_transform.basis.orthonormalized().inverse() * want
+		ty = clampf(atan2(-loc.x, -loc.z), deg_to_rad(-110.0), deg_to_rad(110.0))
+		tp = clampf(atan2(loc.y, Vector2(loc.x, loc.z).length()), deg_to_rad(-60.0), deg_to_rad(11.0))
+	if delta <= 0.0:
+		yaw_n.rotation.y = ty
+		pitch_n.rotation.x = tp
+	else:
+		var step: float = CHIN_SLEW * delta
+		yaw_n.rotation.y = move_toward(yaw_n.rotation.y, ty, step)
+		pitch_n.rotation.x = move_toward(pitch_n.rotation.x, tp, step)
+		_chin_kick = move_toward(_chin_kick, 0.0, delta * 9.0)
+	var gun_n: Node3D = _chin["gun"]
+	if is_instance_valid(gun_n):
+		gun_n.position.z = 0.09 * _chin_kick
+
 func fire_gun(world: Node) -> bool:
 	if ammo <= 0 or gun_cd > 0.0 or not alive or crew_dead:
 		return false
 	if not spec.has("gun"):
 		return false
+	_last_shot_ms = Time.get_ticks_msec()
 	var g: Dictionary = spec["gun"]
 	# One tracer stands for four rounds on a fast gun, so a 6000 rpm cannon is
 	# not drawing a hundred of them a second. A slow one fires every round:
@@ -2263,30 +2372,22 @@ func fire_gun(world: Node) -> bool:
 	# chin gun read as single pops and short bursts rather than a gun firing.
 	var per: int = 4 if float(g["rpm"]) >= 1500.0 else 1
 	gun_cd = 60.0 / float(g["rpm"]) * float(per)
-	ammo = maxi(ammo - per, 0)
+	if not ghost:
+		ammo = maxi(ammo - per, 0)
+	_aim_chin(0.0)
 	var muzzle := global_transform * gun_muzzle()
 	var dir := -global_transform.basis.z
 	var v: float = g["muzzle"]
-	# A helicopter's gun is on a turret under the chin and it looks where the
-	# sight looks. With the sensor up and holding something, the rounds go
-	# there -- raised for the drop over the distance -- as long as it is
-	# somewhere the mount can reach: not up through the disc, and not behind.
-	if bool(spec.get("rotary", false)) and ("pod" in self or gun_aim != Vector3.INF):
-		var sight: Variant = get("pod") if "pod" in self else null
-		var mark: Vector3 = gun_aim
-		if mark == Vector3.INF and sight != null and is_instance_valid(sight) \
-				and bool(sight.get("active")) and sight.get("platform") == self:
-			mark = sight.call("aim_point")
-		if mark != Vector3.INF:
-			var to: Vector3 = mark - muzzle
-			var tof: float = to.length() / maxf(v, 1.0)
-			to += Vector3.UP * 4.9 * tof * tof - linear_velocity * tof
-			var want: Vector3 = to.normalized()
-			var b := global_transform.basis.orthonormalized()
-			if want.dot(-b.z) > -0.35 and want.dot(b.y) < 0.2:
-				dir = want
-	Effects.tracer(world, muzzle, dir * v + linear_velocity, self, g["damage"] * float(per),
-		team, float(g.get("he", 0.0)))
+	var want: Vector3 = _gun_want(muzzle)
+	if want != Vector3.ZERO:
+		dir = want
+	_chin_kick = 1.0
+	var shot: Tracer = Effects.tracer(world, muzzle, dir * v + linear_velocity, self,
+		g["damage"] * float(per), team, float(g.get("he", 0.0)))
+	# Another machine's aircraft: its rounds are drawn here, and whatever they
+	# do is done on the machine that fired them.
+	if ghost:
+		shot.harmless = true
 	Effects.muzzle_flash(world, muzzle, dir, 1.1)
 	# The one gun in the game you could not hear. The tank's coaxial, the
 	# gunship's battery and the man on foot all make a noise when they fire;
@@ -3078,6 +3179,17 @@ func _lose_crew(by: Node) -> void:
 	if not _died_sent:
 		_died_sent = true
 		died.emit(self)
+
+## Knocked out by an EMP (`Killstreaks.emp_burst`): engines, controls and
+## the crew's instruments all dead, and it comes down.
+var emp_dead := false
+
+func emp_kill(by: Node = null) -> void:
+	if ghost or not alive or emp_dead:
+		return
+	emp_dead = true
+	throttle = 0.0
+	_lose_crew(by)
 
 ## Nobody flying it: the stick goes where a slumped man puts it, a little
 ## forward and drifting into a bank, and nothing else changes.

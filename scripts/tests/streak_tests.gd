@@ -271,6 +271,23 @@ func _run_drop_test() -> void:
 	foe_st.arena = cq
 	world.add_child(foe_st)
 	foe_st.global_position = here + fwd * 40.0
+	# and inside its radius: a tank of theirs, a helicopter of theirs and a
+	# warhead of theirs on its way in; a tank of theirs well outside it
+	var e_at: Vector3 = here + fwd * 120.0
+	e_at.y = Sim.height_at(e_at.x, e_at.z) + 1.0
+	var foe_tk: Tank = world._spawn_tank(e_at, 0.0, 1, "t90") if world.has_method("_spawn_tank") else null
+	var far_at: Vector3 = here + fwd * (Killstreaks.EMP_RADIUS + 400.0)
+	far_at.y = Sim.height_at(far_at.x, far_at.z) + 1.0
+	var far_tk: Tank = world._spawn_tank(far_at, 0.0, 1, "t90") if world.has_method("_spawn_tank") else null
+	var foe_heli: AIHeli = cq.streaks.spawn_streak_heli(1, -fwd)
+	foe_heli.global_position = here + fwd * 200.0 + Vector3(0, 120, 0)
+	foe_heli.inbound = false
+	cq.streaks._pic_team = 1
+	cq.streaks._picturing = true
+	cq.streaks.add_nuke(30.0, here + fwd * 60.0, 300.0, false)
+	cq.streaks._picturing = false
+	cq.streaks._pic_team = 0
+	var nukes_before: int = cq.streaks.nukes.size()
 	await world.get_tree().physics_frame
 	cq.streaks.bank["emp"] = 1
 	var emp_ok: bool = cq.streaks.call_in("emp")
@@ -284,6 +301,18 @@ func _run_drop_test() -> void:
 		float(Killstreaks.jammed[1])])
 	if not emp_ok or foe_st.alive or float(Killstreaks.emp_t[1]) <= 0.0:
 		bad.append("the EMP did not take their systems down")
+	print("[drop] EMP radius: their tank %s, far tank %s, their helicopter %s, warheads %d -> %d" % [
+		"knocked out" if foe_tk == null or not foe_tk.alive else "STILL UP",
+		"untouched" if far_tk == null or far_tk.alive else "KNOCKED OUT",
+		"down" if foe_heli.emp_dead else "STILL FLYING", nukes_before, cq.streaks.nukes.size()])
+	if foe_tk != null and foe_tk.alive:
+		bad.append("the EMP left a vehicle of theirs inside it running")
+	if far_tk != null and not far_tk.alive:
+		bad.append("the EMP reached a vehicle well outside it")
+	if not foe_heli.emp_dead:
+		bad.append("the EMP left a helicopter of theirs inside it flying")
+	if cq.streaks.nukes.size() >= nukes_before:
+		bad.append("the EMP left their warhead coming in")
 	# white phosphorus on one of theirs: he burns
 	var victim: Soldier = null
 	for sd in cq.soldiers:

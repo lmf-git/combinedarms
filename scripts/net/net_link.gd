@@ -62,11 +62,13 @@ var status := "offline"
 var ships := NetShips.new(self)
 var units := NetUnits.new(self)
 var launches := NetLaunches.new(self)
+var sentries := NetSentries.new(self)
 
 func _init() -> void:
 	add_child(ships)
 	add_child(units)
 	add_child(launches)
+	add_child(sentries)
 
 # --------------------------------------------------------------------------
 ## Where the game is listening. Always PORT; kept as a variable only so the
@@ -359,6 +361,7 @@ func leave() -> void:
 	for d in [ghosts, foot_ghosts, veh_ghosts, ai_ghosts]:
 		_free_all(d)
 	units.clear(not is_host)
+	sentries.clear()
 	_gen_loaded = -1
 	match_gen = 0
 	ships.reset()
@@ -560,7 +563,12 @@ func _make_ghost(id: int, jet_id: String, team: int, lo: Array = []) -> void:
 
 ## Packed state: position, orientation, velocity and the animation flags.
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float, flags: int) -> void:
+##
+## `aim` is where the gun under a helicopter's chin is laid (`Aircraft.gun_mark`),
+## or INF: without it the turret on everyone else's copy sat facing forward
+## while the rounds went out sideways.
+func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float, flags: int,
+		aim := Vector3.INF) -> void:
 	rx += 1
 	var g: Aircraft = live(ghosts, id) as Aircraft
 	if g == null or not is_instance_valid(g):
@@ -581,6 +589,10 @@ func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float,
 	g.linear_velocity = vel
 	g.throttle = thr
 	g.power = thr
+	g.gun_aim = aim
+	g.remote_firing = (flags & 256) != 0 and (flags & 16) == 0
+	if bool(g.spec.get("gunship", false)):
+		g.selected = (flags >> 9) & 15
 	if (flags & 16) != 0:
 		if g.alive:
 			g.alive = false
@@ -600,7 +612,7 @@ func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float,
 	else:
 		g.set_bays(false)
 	if is_host:
-		rpc("net_state", id, pos, rot, vel, thr, flags)
+		rpc("net_state", id, pos, rot, vel, thr, flags, aim)
 
 ## On-foot players, including anyone riding in someone else's cargo hold. The
 ## hold owner is sent as a peer id so the passenger stays attached to the right
@@ -796,8 +808,10 @@ func net_ai_roster(idx: PackedInt32Array, kinds: PackedStringArray,
 		ai_ghosts[key] = g
 
 @rpc("authority", "call_remote", "unreliable_ordered")
+## `aim`: where each one's chin gun is laid, INF for none (`Aircraft.gun_mark`).
 func net_ai_state(idx: PackedInt32Array, pos: PackedVector3Array,
-		rot: PackedFloat32Array, vel: PackedVector3Array, alive: PackedByteArray) -> void:
+		rot: PackedFloat32Array, vel: PackedVector3Array, alive: PackedByteArray,
+		aim := PackedVector3Array()) -> void:
 	if is_host or world == null:
 		return
 	for i in idx.size():
@@ -805,6 +819,7 @@ func net_ai_state(idx: PackedInt32Array, pos: PackedVector3Array,
 		if g == null or not is_instance_valid(g):
 			continue
 		if alive[i] == 0:
+			g.remote_firing = false
 			if g.alive:
 				g.alive = false
 				g.visible = false
@@ -820,6 +835,8 @@ func net_ai_state(idx: PackedInt32Array, pos: PackedVector3Array,
 			* Quaternion(Vector3.RIGHT, rot[i * 2 + 1]))
 		g.set_meta("net_vel", vel[i])
 		g.linear_velocity = vel[i]
+		g.gun_aim = aim[i] if i < aim.size() else Vector3.INF
+		g.remote_firing = (alive[i] & 2) != 0
 
 @rpc("authority", "call_remote", "reliable")
 func net_ai_gone(idx: PackedInt32Array) -> void:
@@ -1178,6 +1195,8 @@ func _send(_delta: float) -> void:
 	# own state or the handshake never completes.
 	if is_host and roster.size() <= 1:
 		return
+	# every machine sends the sentries it put down (`NetSentries`)
+	sentries.publish(RATE)
 	# the host publishes the AI and objective state a few times a second
 	if is_host:
 		_ai_acc += RATE
@@ -1272,10 +1291,15 @@ func _send(_delta: float) -> void:
 	# shut on every screen but his, and nobody could walk into its hold.
 	if bool(p.get("ramp_open")):
 		flags |= 128
+	# the gun going, so his copy fires it too (`Aircraft._ghost_gun`)
+	if p.gun_firing():
+		flags |= 256
+	# which of a gunship's guns is up, so its copy lays that gun's solution
+	flags |= (clampi(p.selected, 0, 15)) << 9
 	tx += 1
 	rpc("net_state", my_id, p.global_position,
 		p.global_transform.basis.get_rotation_quaternion(), p.linear_velocity,
-		p.throttle, flags)
+		p.throttle, flags, p.gun_mark())
 
 ## A ghost moved one physics tick: dead reckoned along its last reported
 ## velocity and eased onto its last reported pose, `rate` being how hard.
@@ -1323,6 +1347,7 @@ func _publish_ai() -> void:
 	var rot := PackedFloat32Array()
 	var vel := PackedVector3Array()
 	var alive := PackedByteArray()
+	var aim := PackedVector3Array()
 	for key in now:
 		var n: Node3D = now[key]
 		launches.watch(n)
@@ -1337,11 +1362,13 @@ func _publish_ai() -> void:
 		rot.append(atan2(-b.z.x, b.z.z))
 		rot.append(asin(clampf(-b.z.y, -1.0, 1.0)))
 		vel.append(n.linear_velocity)
-		alive.append(1)
+		# 2: the gun is going (`Aircraft._ghost_gun`)
+		alive.append(1 | (2 if n is Aircraft and (n as Aircraft).gun_firing() else 0))
+		aim.append((n as Aircraft).gun_mark() if n is Aircraft else Vector3.INF)
 	if new_idx.size() > 0:
 		rpc("net_ai_roster", new_idx, new_kinds, new_teams)
 	if idx.size() > 0:
-		rpc("net_ai_state", idx, pos, rot, vel, alive)
+		rpc("net_ai_state", idx, pos, rot, vel, alive, aim)
 
 func _kind_of(n: Node) -> String:
 	for id in JetSpec.ids():
@@ -1573,6 +1600,7 @@ func match_reset() -> void:
 	for d in [ai_ghosts, veh_ghosts, foot_ghosts]:
 		_free_all(d)
 	units.clear(true)
+	sentries.clear()
 	ai_kinds.clear()
 	_ai_seen.clear()
 	# A client that started again on its own -- taking an aeroplane from the

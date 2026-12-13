@@ -125,6 +125,8 @@ func _physics_process(delta: float) -> void:
 			var sw := Switchblade.new()
 			sw.team = 0
 			sw.picture = picture
+			if has_meta("streak_team"):
+				sw.set_meta("streak_team", get_meta("streak_team"))
 			sw.arena = arena
 			sw.owner_node = arena.player if is_instance_valid(arena) else null
 			sw.centre = drone_centre

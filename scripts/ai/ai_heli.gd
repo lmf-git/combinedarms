@@ -258,19 +258,24 @@ func _find_enemy() -> Node3D:
 				else _foe.global_position + Vector3(0, 2.0, 0)
 			if Firearm.can_see(global_position, at):
 				_foe_seen = _life_t
-		var lost: bool = _life_t - _foe_seen > FOE_LOST
-		if not lost and (best == _foe or best == null or _life_t - _foe_since < FOE_HOLD):
+		var gone: bool = _life_t - _foe_seen > FOE_LOST
+		if not gone and (best == _foe or best == null or _life_t - _foe_since < FOE_HOLD):
 			return _foe
-	if best != _foe:
+	if not is_instance_valid(_foe) or best != _foe:
 		_foe = best
 		_foe_since = _life_t
 		_foe_seen = _life_t
 		_foe_look_t = 0.4
 	return _foe
 
-func _foe_ok(n: Node3D) -> bool:
-	return n != null and is_instance_valid(n) and not n.is_queued_for_deletion() \
-		and (not n.has_method("is_alive") or n.is_alive())
+## A Variant: what it was holding may have been freed since, and a freed
+## object handed to a typed argument is an error before it can be looked at.
+func _foe_ok(n: Variant) -> bool:
+	if n == null or not is_instance_valid(n):
+		return false
+	var nd := n as Node3D
+	return nd != null and not nd.is_queued_for_deletion() \
+		and (not nd.has_method("is_alive") or nd.is_alive())
 
 ## The chin gun's line, swung toward where it is wanted at a turret's pace
 ## rather than snapped there. Returns whether it is on.

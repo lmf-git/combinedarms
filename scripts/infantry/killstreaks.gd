@@ -80,6 +80,11 @@ static var jammed := {0: 0.0, 1: 0.0}
 ## jammed with it. By team.
 static var emp_t := {0: 0.0, 1: 0.0}
 const EMP_TIME := 60.0
+## How far round the man who sets it off the EMP takes things out of the sky
+## and off the road: aircraft, vehicles, and whatever is coming down inside it
+## (`emp_burst`). Measured flat, so an aircraft overhead is inside it at any
+## height.
+const EMP_RADIUS := 700.0
 const JAM_TIME := 45.0
 
 ## What a counter-UAV keeps on the ground.
@@ -144,6 +149,9 @@ const PICTURED := ["strike_at", "strafe_at", "mortar_at", "carpet_at", "wp_at", 
 var _picturing := false
 var _pic_caller: Node3D = null
 var _pic_yaw := 0.0
+## Whose a picture being drawn is, in this machine's frame: what everything it
+## makes is marked with ("streak_team"), so an EMP knows whose it is.
+var _pic_team := 0
 
 ## What can only be done by a man standing in the street.
 const FOOT_STREAKS := ["jugg", "dogs", "sentry", "vest"]
@@ -599,6 +607,7 @@ func call_picture(which: String, at: Vector3, x: Dictionary, who: String, friend
 	fight.world.add_child(_pic_caller)
 	_pic_caller.global_position = x.get("cpos", at)
 	_pic_yaw = float(x.get("cyaw", 0.0))
+	_pic_team = 0 if friendly else 1
 	var made: Array = []
 	var catch_it := func(n: Node) -> void: made.append(n)
 	fight.world.child_entered_tree.connect(catch_it)
@@ -613,6 +622,7 @@ func call_picture(which: String, at: Vector3, x: Dictionary, who: String, friend
 	for n in made:
 		if not is_instance_valid(n):
 			continue
+		(n as Node).set_meta("streak_team", _pic_team)
 		if "picture" in n:
 			n.set("picture", true)
 		elif n is Missile:
@@ -742,20 +752,11 @@ func call_in(id: String) -> bool:
 				Sim.Ev.GOOD)
 			return true
 		"emp":
-			emp_t[1] = EMP_TIME
-			jammed[1] = maxf(float(jammed[1]), EMP_TIME)
-			var killed := 0
-			# everything of theirs that runs on electricity and is out there
-			for grp in ["sentries", "drones"]:
-				for n in fight.get_tree().get_nodes_in_group(grp):
-					if not is_instance_valid(n) or int(n.get("team")) == 0:
-						continue
-					if n.has_method("take_hit"):
-						n.take_hit(100000.0, fight.player)
-					else:
-						(n as Node).queue_free()
-					killed += 1
-			Effects.emp_flash(fight.world, caller().global_position)
+			var e_at: Vector3 = caller().global_position
+			var killed: int = emp_burst(e_at, 0, fight.player if is_instance_valid(fight.player) else null)
+			# and on every other machine, which each take out what they run
+			if Sim.net != null and Sim.net.active:
+				Sim.net.launches.share_emp(e_at)
 			Sim.report("EMP — their sights and electronics are dead for a minute%s" % (
 				"; %d of their systems knocked out" % killed if killed > 0 else ""), Sim.Ev.GOOD)
 			return true
@@ -1032,6 +1033,149 @@ func call_in(id: String) -> bool:
 
 ## The map came back with a place. Spend the streak on it, if it is still
 ## there to spend.
+## An EMP going off at `at`, set off by `team` (this machine's frame), `by`
+## whoever did it here if anyone. Run on every machine in a session
+## (`NetLaunches.share_emp`): each takes out what it runs itself, and the rest
+## goes on the machine that runs it and comes over as it always does.
+##
+## Everywhere, for a minute: the other side's sights and electronics, and
+## nothing of theirs gets into the air. Their sentries and drones, wherever
+## they are. And inside `EMP_RADIUS`: their aircraft lose everything and come
+## down, their vehicles are knocked out, and whatever of theirs is coming down
+## there -- shells, rockets, missiles, mortar rounds, a strike or a gun run on
+## its way in, a cruise missile, a nuclear warhead -- is dead in the air and
+## goes off as nothing. Returns how many things it took out.
+func emp_burst(at: Vector3, team: int, by: Node = null) -> int:
+	var foe: int = 1 - team
+	emp_t[foe] = EMP_TIME
+	jammed[foe] = maxf(float(jammed[foe]), EMP_TIME)
+	Effects.emp_flash(fight.world, at)
+	var net_on: bool = Sim.net != null and Sim.net.active
+	var tree := fight.get_tree()
+	var killed := 0
+	var was_cause: String = KillFeed.cause
+	KillFeed.cause = "emp"
+	# sentries and drones, wherever they are; a picture of another machine's
+	# sentry is taken out there
+	for grp in ["sentries", "drones"]:
+		for n in tree.get_nodes_in_group(grp):
+			if not is_instance_valid(n) or _side_of(n) == team:
+				continue
+			if n is SentryTurret and (n as SentryTurret).ghost:
+				continue
+			if n.has_method("take_hit"):
+				n.take_hit(100000.0, by)
+			else:
+				(n as Node).queue_free()
+			killed += 1
+	# aircraft: everything in them dead, and down they come
+	var air: Array = tree.get_nodes_in_group("hittable")
+	for k in ["player", "called_gunship"]:
+		var a: Variant = fight.world.get(k)
+		if a != null and is_instance_valid(a):
+			air.append(a)
+	var seen := {}
+	for n in air:
+		if not is_instance_valid(n) or not (n is Aircraft) or seen.has(n):
+			continue
+		seen[n] = true
+		var ac := n as Aircraft
+		if ac.ghost or not ac.alive or ac.emp_dead or ac.team == team or not _in_emp(ac.global_position, at):
+			continue
+		ac.emp_kill(by)
+		killed += 1
+	# vehicles, each by the machine that runs it
+	for v in tree.get_nodes_in_group("vehicles"):
+		var t := v as Tank
+		if t == null or not t.alive or t.team == team or not _in_emp(t.global_position, at):
+			continue
+		if net_on and (t.has_meta("net_id") or (not Sim.net.is_host
+				and (t.has_meta("net_unit") or t.has_meta("zone_asset")))):
+			continue
+		t.take_hit(1.0e6, by)
+		killed += 1
+	# what is coming down: rounds and missiles in the air
+	for m in tree.get_nodes_in_group("missiles"):
+		var ms := m as Missile
+		if ms == null or ms.dead or _side_of(ms) == team:
+			continue
+		var going: Vector3 = ms.target.global_position if is_instance_valid(ms.target) else ms._last_aim
+		if _in_emp(ms.global_position, at) or (going != Vector3.INF and _in_emp(going, at)):
+			ms.take_hit(0.0, by)
+			killed += 1
+	for s in tree.get_nodes_in_group("shells"):
+		var sh := s as GunShell
+		if sh == null or _side_of(sh) == team:
+			continue
+		var aim: Vector3 = sh.get_meta("aim", sh.global_position)
+		if _in_emp(sh.global_position, at) or _in_emp(aim, at):
+			Effects.explosion(fight.world, sh.global_position, 2.0, false, false)
+			sh.queue_free()
+			killed += 1
+	for i in tree.get_nodes_in_group("icbm"):
+		var ib := i as Icbm
+		if ib == null or ib.dead or _side_of(ib) == team:
+			continue
+		if _in_emp(ib.global_position, at) or _in_emp(ib._mark_point(), at):
+			ib._end(false)
+			killed += 1
+	for n2 in fight.world.get_children():
+		if not is_instance_valid(n2) or (n2 as Node).is_queued_for_deletion() or _side_of(n2) == team:
+			continue
+		var hit := false
+		if n2 is MortarRound:
+			hit = _in_emp((n2 as MortarRound).to, at) or _in_emp((n2 as MortarRound).global_position, at)
+		elif n2 is CarpetRun:
+			hit = _in_emp((n2 as CarpetRun).to, at) or _in_emp((n2 as CarpetRun).from, at) \
+				or _in_emp((n2 as CarpetRun).global_position, at)
+		elif n2 is GunRun:
+			hit = _in_emp((n2 as GunRun).to, at) or _in_emp((n2 as GunRun).from, at) \
+				or _in_emp((n2 as GunRun).global_position, at)
+		elif n2 is CarpetBomb:
+			hit = _in_emp((n2 as CarpetBomb).global_position, at)
+		elif n2 is CruiseMissile:
+			hit = _in_emp((n2 as CruiseMissile).target, at) \
+				or _in_emp((n2 as CruiseMissile).global_position, at)
+		if hit:
+			# dead in the air: a puff where it was, and nothing where it was going
+			Effects.explosion(fight.world, (n2 as Node3D).global_position, 3.0, false, false)
+			(n2 as Node).queue_free()
+			killed += 1
+	# nuclear warheads on their way to somewhere inside it
+	var still: Array = []
+	for nk in nukes:
+		var side: int = int(nk[8]) if nk.size() > 8 else 0
+		var body: Variant = nk[6] if nk.size() > 6 else null
+		var now_at: Vector3 = _warhead_at(nk) if nk.size() > 5 else (nk[1] as Vector3)
+		if side != team and (_in_emp(nk[1], at) or _in_emp(now_at, at)):
+			if body != null and is_instance_valid(body):
+				Effects.explosion(fight.world, (body as Node3D).global_position, 6.0, false, false)
+				(body as Node).queue_free()
+			Sim.report("a nuclear warhead was killed in the air by the EMP",
+				Sim.Ev.GOOD if team == 0 else Sim.Ev.BAD)
+			killed += 1
+			continue
+		still.append(nk)
+	nukes = still
+	KillFeed.cause = was_cause
+	return killed
+
+func _in_emp(p: Vector3, at: Vector3) -> bool:
+	return Vector2(p.x - at.x, p.z - at.z).length() < EMP_RADIUS
+
+## Whose something is, in this machine's frame: what a picture was marked
+## with, or its own side, or the side of whoever fired it; ours if nothing
+## says (what this machine fires itself).
+static func _side_of(n: Node) -> int:
+	if n.has_meta("streak_team"):
+		return int(n.get_meta("streak_team"))
+	if "team" in n:
+		return int(n.get("team"))
+	var sh: Variant = n.get("shooter") if "shooter" in n else null
+	if sh != null and is_instance_valid(sh) and "team" in sh:
+		return int((sh as Node).get("team"))
+	return 0
+
 func picked(id: String, at: Vector3) -> void:
 	_picking = false
 	if int(bank.get(id, 0)) <= 0 or caller() == null:
@@ -1080,7 +1224,8 @@ func add_nuke(eta: float, at: Vector3, lethal: float, strategic: bool) -> void:
 	var rv := _warhead_body(strategic)
 	fight.world.add_child(rv)
 	rv.global_position = from
-	nukes.append([eta, at, lethal, strategic, from, eta, rv, _picturing])
+	nukes.append([eta, at, lethal, strategic, from, eta, rv, _picturing,
+		_pic_team if _picturing else 0])
 
 ## Where a warhead is on its track now: straight down the line, so it is where
 ## the map says and arrives when the countdown says.
