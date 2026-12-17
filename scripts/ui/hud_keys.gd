@@ -164,6 +164,8 @@ func _foot_keys() -> Array:
 			["R", "reload"],
 			["G", "grenade"],
 			["X", "flashbang"],
+			["Y", "equipment: set down a claymore or a mine, throw C4"],
+			["Y (hold)", "set off your C4"],
 			["L", "IR laser on / off  ( seen only through night vision )"],
 		]],
 	]

@@ -687,7 +687,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 				else tones[_rng.randi() % tones.size()]
 			_place_mesh(at, yaw, StreetCars.car(style, paint, faction))
 			CarLids.attach(_last_mesh, style, paint)
-			_glaze_prop(_last_mesh, StreetCars.glazing(style), style)
+			_glaze_prop(_last_mesh, StreetCars.prop_glazing(style), style + "|prop")
 			var parts: Array = StreetCars.solids(style)
 			var ids := PackedInt32Array()
 			for si in parts.size():

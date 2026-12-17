@@ -46,6 +46,7 @@ var looks := {}
 var _look_t := 0.0
 var _redress := {}
 var veh_ghosts := {}          # peer id -> Tank driven by a remote player
+var veh_looks := {}           # peer id -> [kind, paint, faction] of what he drives
 var ai_ghosts := {}           # ai index -> Aircraft stand-in on a client
 var ai_kinds := {}            # ai index -> airframe id, from the roster
 var _acc := 0.0
@@ -828,6 +829,65 @@ func net_damage(id: int, ev: Array) -> void:
 		rpc("net_damage", id, ev)
 	DamageSync.apply(ev)
 
+## What has happened to the cars being driven, sent on like the town's
+## damage (`CarSync`); and what this machine's player is driving, its kind and
+## its paint, with everything that has happened to it -- when he gets into
+## it, and every few seconds after for whoever has joined or built a fresh
+## copy of it since.
+var _car_t := 0.0
+var _car_look_t := 0.0
+var _car_look_of := 0
+
+func _tick_cars(delta: float) -> void:
+	_car_t += delta
+	if _car_t >= 0.1 and not CarSync.out.is_empty():
+		_car_t = 0.0
+		var ev: Array = CarSync.take()
+		if is_host:
+			rpc("net_cars", my_id, ev)
+		else:
+			rpc_id(1, "net_cars", my_id, ev)
+	_car_look_t -= delta
+	var tk = world.get("tank") if world != null else null
+	if not (tk is Tank) or not is_instance_valid(tk):
+		return
+	var t: Tank = tk
+	if t.get_instance_id() == _car_look_of and _car_look_t > 0.0:
+		return
+	_car_look_of = t.get_instance_id()
+	_car_look_t = 4.0
+	var hist: Array = CarSync.log_of(t)
+	if is_host:
+		rpc("net_vlook", my_id, t.kind, t.paint, t.faction_look, hist)
+	else:
+		rpc_id(1, "net_vlook", my_id, t.kind, t.paint, t.faction_look, hist)
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_cars(id: int, ev: Array) -> void:
+	if id == my_id:
+		return
+	if is_host:
+		rpc("net_cars", id, ev)
+	CarSync.apply(ev)
+
+## What peer `id` is driving. A copy of the wrong thing is thrown away for
+## the next pose to build again (`net_vehicle`); one of the right thing is
+## caught up on what has happened to it.
+@rpc("any_peer", "call_remote", "reliable")
+func net_vlook(id: int, kind: String, paint: Color, faction: String, hist: Array) -> void:
+	if id == my_id:
+		return
+	if is_host:
+		rpc("net_vlook", id, kind, paint, faction, hist)
+	veh_looks[id] = [kind, paint, faction]
+	var t: Tank = live(veh_ghosts, id) as Tank
+	if t != null and (t.kind != kind or not t.paint.is_equal_approx(paint)):
+		t.queue_free()
+		veh_ghosts.erase(id)
+		return
+	if t != null and not hist.is_empty():
+		CarSync.apply(hist)
+
 ## A fuel drum gone up here: everybody else shows the blast and loses the
 ## drum, without hurting anyone again (`ExplosiveBarrel`). Through the host,
 ## like everything else a client says.
@@ -974,7 +1034,14 @@ func net_vehicle(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, turret: f
 	var t: Tank = live(veh_ghosts, id) as Tank
 	if t == null or not is_instance_valid(t):
 		t = Tank.new()
-		t.setup(peer_team(id))
+		# as what he is driving, if it has been said: a car, in its paint
+		var look: Array = veh_looks.get(id, [])
+		if look.size() == 3:
+			t.paint = look[1]
+			t.faction_look = look[2]
+			t.setup(peer_team(id), String(look[0]))
+		else:
+			t.setup(peer_team(id))
 		t.name = "Armour %d" % id
 		t.make_picture()
 		t.set_meta("net_id", id)
@@ -1168,6 +1235,7 @@ func _physics_process(delta: float) -> void:
 	var _pn := Sim.prof_at()
 	_tick_net(delta)
 	_tick_damage(delta)
+	_tick_cars(delta)
 	_tick_foot_ghosts(delta)
 	units.tick(delta)
 	Sim.prof_end(&"net.total", _pn)

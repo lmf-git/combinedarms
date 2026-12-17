@@ -16,6 +16,14 @@ signal town_changed(i: int)
 ## Where FREE FLIGHT starts has been changed (`StartSpot`).
 signal start_changed()
 
+## FREE FLIGHT's spacecraft: id, name, a line, the blurb.
+const SPACECRAFT := [
+	["space:starship", "STARSHIP", "gravity field, warp drive", "Hovers on its gravity field (R lifts, F sinks, G turns it off, X damps its way), an engine that never runs dry on SHIFT, and a warp drive: K picks where -- a low orbit round the planet, round the moon, or out to the other planets -- and J goes. The drive wants you above 20 km."],
+	["space:rocket", "Three stage rocket", "a capsule on top", "Newton's gravity and nothing else. From orbit, you have the third stage and the capsule: burn against the way you are going to come down, drop the stage, and bring the capsule home under its parachute. From the pad, fly it up yourself, or H flies it."],
+	["space:lunar", "Moon rocket", "three stages and a spacecraft", "From orbit, with the third stage still most of the way full: a burn of three kilometres a second sends you to the moon, five days out on time warp (. and ,), and the spacecraft stops you there. H flies any part of it."],
+]
+## The match each one is flown in.
+const SPACE_MATCH := {"starship": "starship", "rocket": "launch", "lunar": "moon"}
 const MISSIONS := [
 	["campaign", "CAMPAIGN", "The story. Five scripted missions over three days — on foot with a squad, in the lead tank, on the gunship's guns, in a jet — played in order, each one opening the next."],
 	["free", "FREE FLIGHT", "No threats. Pick where you start under START: airborne short of the field with a full tank, cold on any runway on the map — firewall it, rotate around 150 kt, gear up with G — on the carrier's catapult in anything that fits her deck, or, in something that drives, in any town or city."],
@@ -33,6 +41,7 @@ const MISSIONS := [
 	["ffa", "FREE FOR ALL", "Hostile. Everyone shoots everyone; twelve kills wins."],
 	["launch", "SPACE LAUNCH", "No threats. On the pad in a three stage rocket with a capsule on top. Newton's gravity and nothing else: fly it to orbit by hand, come round the planet, and bring the capsule home under its parachute."],
 	["moon", "MOON SHOT", "No threats. On the pad in the big one: three stages and a spacecraft, three thousand tonnes. Orbit first; then a burn of three kilometres a second sends it to the moon, five days out on time warp, and another stops it there. H flies any part of it for you."],
+	["starship", "STARSHIP", "No threats. On the pad in a starship: a gravity field to hover on, an engine that never runs dry, and a warp drive. Lift off, climb above the air, and jump -- to a low orbit round the planet, round the moon, or out to the other planets and back."],
 	["race", "RACE", "No threats. You and three others in cars, along the road out of the field: through every ring to the finish, against the clock and against them. Take any car, or anything else with wheels or tracks."],
 	["police", "POLICE ESCAPE", "Hostile. The race's road, and the police after you on it: a patrol car on your tail with a man leaning out shooting, roadblocks to thread and stingers that take your tyres. Shoot back out of your window. Reach the last ring, and don't get stopped with them on you."],
 	["carrier", "CARRIER TRAP", "No threats. Three miles behind the boat with the hook down."],
@@ -136,7 +145,7 @@ func _ready() -> void:
 	frow.add_theme_constant_override("h_separation", 6)
 	frow.add_theme_constant_override("v_separation", 6)
 	inner.add_child(frow)
-	var facs := [["", "ALL"], ["ground", "GROUND"], ["sea", "NAVAL"]]
+	var facs := [["", "ALL"], ["ground", "GROUND"], ["sea", "NAVAL"], ["space", "SPACE"]]
 	for f in JetSpec.FACTIONS:
 		facs.append([f, str(JetSpec.FACTIONS[f]["name"]).split(" ")[0]])
 	for f in facs:
@@ -448,6 +457,10 @@ func _select_faction(f: String) -> void:
 	if f == "sea":
 		_select("sea:" + _crewable_ships()[0])
 		return
+	if f == "space":
+		if mission_id == "free":
+			_select(String(SPACECRAFT[0][0]))
+		return
 	var list := JetSpec.ids_for(faction)
 	if list.size() > 0 and not list.has(jet_id):
 		_select(list[0])
@@ -519,6 +532,24 @@ func _rebuild_cards() -> void:
 	for c in _grid.get_children():
 		c.queue_free()
 	_cards.clear()
+	# Spacecraft, under their own tab: flown in FREE FLIGHT, from orbit or
+	# from the pad (`launch_args` turns the pick into the rocket's own match)
+	if faction == "space":
+		for c in SPACECRAFT:
+			var sb := Button.new()
+			sb.custom_minimum_size = Vector2(152, 62)
+			sb.text = "%s\n%s" % [String(c[1]), String(c[2])]
+			sb.add_theme_font_size_override("font_size", 12)
+			sb.disabled = mission_id != "free"
+			sb.pressed.connect(_select.bind(String(c[0])))
+			_grid.add_child(sb)
+			_cards[String(c[0])] = sb
+		if mission_id != "free":
+			var nl := Label.new()
+			nl.text = "Spacecraft are flown\nin FREE FLIGHT"
+			nl.add_theme_font_size_override("font_size", 12)
+			_grid.add_child(nl)
+		return
 	# aircraft first, then everything that drives, so the ground fleet is visible
 	# without having to know the GROUND tab exists
 	# a ship you can take command of: the ones with a gun on the foredeck
@@ -680,13 +711,17 @@ func _fill_start() -> void:
 	if _start_row == null:
 		return
 	var drives: bool = jet_id.begins_with("veh:")
+	var space: bool = jet_id.begins_with("space:")
 	var on: bool = mission_id == "free" and not jet_id.begins_with("sea:") and jet_id != "foot"
 	_start_row.visible = on
 	if not on:
 		return
 	_start_opts.clear()
 	_start_pick.clear()
-	if drives:
+	if space:
+		_start_opts.append({"where": "orbit", "label": "In orbit, %d km up" % int(LaunchVehicle.ORBIT_START_H / 1000.0)})
+		_start_opts.append({"where": "pad", "label": "On the launch pad by the field"})
+	elif drives:
 		if Scenery.current != null:
 			var sites: Array = Scenery.current.sites
 			for i in sites.size():
@@ -696,10 +731,11 @@ func _fill_start() -> void:
 						"city" if float(t["r"]) > 1200.0 else ("town" if float(t["r"]) > 600.0 else "village")]})
 	else:
 		_start_opts.append({"where": "air", "label": "In the air, short of the home field"})
-	for r in StartSpot.runway_choices():
-		_start_opts.append({"where": "runway", "field": int(r[1]), "end": int(r[2]), "label": String(r[0])})
+	if not space:
+		for r in StartSpot.runway_choices():
+			_start_opts.append({"where": "runway", "field": int(r[1]), "end": int(r[2]), "label": String(r[0])})
 	# on the boat's catapult, for anything that fits her deck
-	if not drives and JetSpec.deck_launch(jet_id):
+	if not drives and not space and JetSpec.deck_launch(jet_id):
 		for r in StartSpot.carrier_choices():
 			_start_opts.append({"where": "carrier", "cat": int(r[1]), "label": String(r[0])})
 	if _start_opts.is_empty():
@@ -839,6 +875,14 @@ func launch_args() -> Array:
 	var id: String = "foot" if mode_takes(mission_id) == "none" else jet_id
 	var m: String = mission_id
 	StartSpot.pending = false
+	LaunchVehicle.orbit_start = false
+	# a spacecraft is its own match: in orbit, or on the pad by the field
+	if m == "free" and id.begins_with("space:"):
+		LaunchVehicle.orbit_start = StartSpot.where != "pad"
+		# With an aeroplane, as the rocket matches always were: it waits on the
+		# ramp. Handed "foot", the match put a man on the flight line and gave
+		# him the camera while the keys still flew the ship.
+		return ["f16", String(SPACE_MATCH[id.substr(6)])]
 	if m == "free":
 		if id.begins_with("veh:"):
 			StartSpot.pending = StartSpot.where != "air"
@@ -849,8 +893,19 @@ func launch_args() -> Array:
 	return [id, m]
 
 func _select(id: String) -> void:
+	if id.begins_with("space:") and mission_id != "free":
+		id = "f22"
 	jet_id = id
 	_fill_start()
+	if id.begins_with("space:"):
+		for k in _cards:
+			_cards[k].modulate = Color(1, 1, 1) if k != id else Color(0.55, 1.0, 0.75)
+		for c in SPACECRAFT:
+			if String(c[0]) == id:
+				_blurb.text = "%s\n\n%s" % [String(c[1]), String(c[3])]
+		for c in _stats.get_children():
+			c.queue_free()
+		return
 	if id == "foot":
 		for k in _cards:
 			_cards[k].modulate = Color(1, 1, 1) if k != id else Color(0.55, 1.0, 0.75)

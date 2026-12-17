@@ -197,6 +197,21 @@ static func _shape(ci: CanvasItem, id: String, o: Vector2, h: float, c: Color) -
 			_poly(ci, o, s, [-0.22, -0.55, 0.22, -0.55, 0.22, -0.30, -0.22, -0.30], c)
 			_poly(ci, o, s, [0.22, -0.55, 0.62, -0.30, 0.70, 0.30, 0.58, 0.30, 0.50, -0.22, 0.18, -0.42], c)
 			ci.draw_arc(o + Vector2(-0.42, -0.62) * s, 0.20 * s, 0.0, TAU, 12, c, maxf(1.0, s * 0.12))
+		"claymore":
+			# the curved box on its legs, and the fan it throws
+			_poly(ci, o, s, [-0.9, -0.55, 0.0, -0.75, 0.9, -0.55, 0.9, 0.15, 0.0, -0.05, -0.9, 0.15], c)
+			var lw2: float = maxf(1.2, s * 0.12)
+			ci.draw_line(o + Vector2(-0.6, 0.1) * s, o + Vector2(-0.8, 0.8) * s, c, lw2)
+			ci.draw_line(o + Vector2(0.6, 0.1) * s, o + Vector2(0.8, 0.8) * s, c, lw2)
+		"mine":
+			# a buried disc, the ground over it, the plate on top
+			_poly(ci, o, s, [-1.0, 0.15, 1.0, 0.15, 0.85, 0.55, -0.85, 0.55], c)
+			_poly(ci, o, s, [-0.35, -0.15, 0.35, -0.15, 0.35, 0.15, -0.35, 0.15], c)
+			ci.draw_line(o + Vector2(-1.4, 0.15) * s, o + Vector2(1.4, 0.15) * s, c, maxf(1.0, s * 0.1))
+		"c4":
+			# the block, and its detonator's wire
+			_poly(ci, o, s, [-1.0, -0.35, 1.0, -0.35, 1.0, 0.45, -1.0, 0.45], c)
+			ci.draw_arc(o + Vector2(0.5, -0.55) * s, 0.25 * s, PI, TAU, 8, c, maxf(1.0, s * 0.12))
 		"tank", "roadkill":
 			_poly(ci, o, s, [-1.5, 0.15, 1.5, 0.15, 1.25, 0.70, -1.25, 0.70], c)
 			_poly(ci, o, s, [-0.85, 0.15, -0.65, -0.35, 0.45, -0.35, 0.70, 0.15], c)

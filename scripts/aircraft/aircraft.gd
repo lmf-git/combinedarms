@@ -411,6 +411,15 @@ func target_cost(n: Node3D, look: Vector3, reach: float) -> float:
 func hull_distance(p: Vector3) -> float:
 	return MeshKit.box_distance(bounds, global_transform.affine_inverse() * p)
 
+## Kilograms of explosive still on it: what is left on the rails and in the
+## bays, the charge about a third of each store's weight.
+func explosive_aboard() -> float:
+	var kg := 0.0
+	for s in stores:
+		if not s["gone"]:
+			kg += float(WeaponSpec.get_spec(s["weapon"]).get("mass", 0.0)) * 0.35
+	return kg
+
 func _refresh_mass() -> void:
 	var m: float = spec["mass"] + fuel
 	for s in stores:
@@ -601,12 +610,16 @@ func _tick_physics(delta: float) -> void:
 		_wreck_t += delta
 		var g := Sim.height_at(global_position.x, global_position.z)
 		if global_position.y - g < 3.0 or _wreck_t > 24.0:
-			Effects.explosion(get_tree().current_scene, global_position, 26.0)
+			Effects.explosion(get_tree().current_scene, global_position, 26.0, true, true, -1.0, false)
+			# the hole it leaves: its weight at the speed it hit, the bombs
+			# and missiles still on it, its fuel (`Craters.wreck`)
+			Craters.wreck(global_position, mass, linear_velocity.length(), explosive_aboard(), fuel)
 			queue_free()
 		return
 	if not alive:
 		return
 	_life_t += delta
+	_rest_on_ramp(delta)
 	var _pp := Sim.prof_at()
 	if crew_dead:
 		_limp(delta)
@@ -2778,7 +2791,45 @@ func _damage(amount: float, _cause := "") -> void:
 	if health <= 0.0:
 		explode()
 
+## Parked on the ground with nobody in it, nothing running and not moving:
+## held where it stands instead of a whole flight model, wheels and all, every
+## tick of the match for an aeroplane that is going nowhere -- three of them
+## on the ramp under a moon shot were a third of its physics. Let go the moment
+## anybody gets in, the engine is started or it is hit. Not on a carrier's
+## deck: she moves, and a held aeroplane would be left behind in the air.
+var _air_rest := 0.0
+var _air_held := false
+const AIR_REST_AFTER := 2.0
+
+func _rest_on_ramp(delta: float) -> void:
+	var may: bool = get("active") == false and not bool(get("unattended")) and on_ground \
+		and throttle <= 0.0 and cat_state == "" and not ghost
+	if may and not _air_held:
+		var p: Vector3 = global_position
+		var ground: float = Sim.height_at(p.x, p.z)
+		may = ground > Sim.sea_surface(p.x, p.z) and p.y - ground < 8.0
+	if _air_held:
+		if not may or not freeze:
+			_air_held = false
+			_air_rest = 0.0
+			freeze = false
+		return
+	if may and linear_velocity.length_squared() < 0.0025 and angular_velocity.length_squared() < 0.0004:
+		_air_rest += delta
+		if _air_rest > AIR_REST_AFTER:
+			_air_held = true
+			freeze = true
+	else:
+		_air_rest = 0.0
+
+func wake_from_rest() -> void:
+	_air_rest = 0.0
+	if _air_held:
+		_air_held = false
+		freeze = false
+
 func take_hit(amount: float, _from: Node = null) -> void:
+	wake_from_rest()
 	# A ghost is a picture of an aircraft somebody else is simulating; it has no
 	# authority over its own state. Report the hit and let the owner apply it,
 	# or the shooter watches a kill that never happened.

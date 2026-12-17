@@ -16,5 +16,5 @@ const SPEC := {"faction": "civil", "name": "Saloon car", "class": "lav", "civil"
 			 "style": "saloon", "hull": Color(0.42, 0.44, 0.47),
 			 "hp": 34.0, "power": 95_000.0, "top": 50.0, "gun": 0.0, "reach": 0.0,
 			 "muzzle": 0.0, "reload": 0.0, "blast": 0.0, "mass": 1400.0,
-			 "chassis": {"len": 4.50, "wide": 1.82, "tall": 1.44, "wb": 2.70,
+			 "chassis": {"len": 4.75, "wide": 1.82, "tall": 1.44, "wb": 2.85,
 					 "track": 0.80, "r": 0.32, "mount": "car"}}

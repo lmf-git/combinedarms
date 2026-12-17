@@ -29,6 +29,12 @@ var _stage := 0
 var _fx: Array = []
 var _dent_t := 0.0
 var _soot := false
+## How far the frame itself has been bent: each end kinked (pitch, yaw) on
+## its crumple line, and the middle bowed in from the side.
+var _kink := {"f": Vector2.ZERO, "b": Vector2.ZERO}
+var _bow := 0.0
+const KINK_MAX := 0.075
+const BOW_MAX := 0.07
 
 func _init(t: Tank) -> void:
 	tank = t
@@ -37,13 +43,14 @@ func _init(t: Tank) -> void:
 func _ready() -> void:
 	max_hp = maxf(tank.health, 1.0)
 	_body = tank.get_node_or_null("Chassis") as MeshInstance3D
-	for c in tank.get_children():
-		if c is MeshInstance3D and String(c.name).begins_with("Glass"):
-			var m: Mesh = (c as MeshInstance3D).mesh
-			var mid := Vector3.ZERO
-			if m != null:
-				mid = m.get_aabb().get_center() + (c as Node3D).position
-			_glass.append([c, mid])
+	# the panes in the body, and those in the doors (`CarPanels`)
+	var inv: Transform3D = tank.global_transform.affine_inverse()
+	for c in tank.find_children("Glass*", "MeshInstance3D", true, false):
+		var m: Mesh = (c as MeshInstance3D).mesh
+		var mid: Vector3 = inv * (c as Node3D).global_position
+		if m != null:
+			mid = inv * ((c as Node3D).global_transform * m.get_aabb().get_center())
+		_glass.append([c, mid])
 
 func _process(delta: float) -> void:
 	_dent_t = maxf(_dent_t - delta, 0.0)
@@ -67,15 +74,35 @@ func _own_body() -> bool:
 
 ## A knock at `at` (world), the body driven in along `dir` (world, into the
 ## car) by something closing at `speed` m/s.
-func dent(at: Vector3, dir: Vector3, speed: float) -> void:
-	if speed < 2.5 or not tank.alive or _dent_t > 0.0:
+func dent(at: Vector3, dir: Vector3, speed: float, force := false) -> void:
+	if speed < 2.5 or not tank.alive or (_dent_t > 0.0 and not force):
+		return
+	dent_local(tank.to_local(at), tank.global_basis.inverse() * dir, speed, true)
+
+## The same, in the car's own frame. Everything after this is worked from
+## these numbers alone, which are what is sent: tens of kilometres out a
+## round trip through the world is millimetres out, and a knock a hair
+## inside the crumple line on one machine was a hair outside it on another.
+func dent_local(lp: Vector3, ld: Vector3, speed: float, force := false) -> void:
+	if speed < 2.5 or not tank.alive or (_dent_t > 0.0 and not force):
 		return
 	_dent_t = DENT_GAP
+	# Knocked, it is off its brakes: a parked car is frozen, and what hangs
+	# off it would never swing or drag. (A ghost is never parked this way.)
+	if tank._parked:
+		tank.unpark()
+	# the same knock on every other machine in the match (`CarSync`)
+	CarSync.knocked(tank, lp, ld, speed)
+	if not is_instance_valid(_body):
+		return
+	var bx: Transform3D = _body.transform.affine_inverse()
+	var p: Vector3 = bx * lp
+	var d: Vector3 = bx.basis * ld
+	var parts := CarParts.of(tank)
+	if parts != null:
+		parts.knock_local(p, d, speed, lp)
 	if not _own_body():
 		return
-	var inv: Transform3D = _body.global_transform.affine_inverse()
-	var p: Vector3 = inv * at
-	var d: Vector3 = (inv.basis * dir)
 	if d.length_squared() < 1e-6:
 		return
 	d = d.normalized()
@@ -83,6 +110,7 @@ func dent(at: Vector3, dir: Vector3, speed: float) -> void:
 	# be a little outside the panel it struck, or inside it
 	var ab: AABB = _mesh.get_aabb()
 	p = p.clamp(ab.position, ab.end)
+	_bend_frame(p, d, speed)
 	var reach: float = clampf(0.35 + speed * 0.035, 0.4, 1.4)
 	var depth: float = clampf(speed * 0.011, 0.02, 0.28)
 	for s in _mesh.get_surface_count():
@@ -118,6 +146,95 @@ func dent(at: Vector3, dir: Vector3, speed: float) -> void:
 		_break_glass(p, hard)
 	if speed > 12.0 and not _soot:
 		_scuff()
+
+## A knock hard enough bends more than the panel it landed on: into either
+## end, that end kinks down and round on its crumple line, the bonnet left
+## standing proud of it; into the side, the whole car bows in about it. What
+## hangs on the body -- lids, lamps, doors, bumpers, the glass -- goes with it.
+func _bend_frame(p: Vector3, d: Vector3, speed: float) -> void:
+	if speed < 9.0:
+		return
+	var cp := CarPanels.of(tank)
+	if cp == null:
+		return
+	var e: float = (speed - 9.0) * 0.0045
+	var warp := Callable()
+	if p.z < cp._bonnet_z - 0.2 and d.z > 0.3:
+		warp = _kink_warp("f", cp._bonnet_z, -1.0, e, d.x)
+	elif p.z > cp._tail_z + 0.1 and d.z < -0.3:
+		warp = _kink_warp("b", cp._tail_z, 1.0, e, d.x)
+	elif absf(d.x) > 0.6:
+		var add: float = minf(_bow + e, BOW_MAX) - _bow
+		_bow += add
+		if add > 1e-4:
+			var push := Vector3(signf(d.x) * add, 0, 0)
+			var span: float = _mesh.get_aabb().size.z * 0.45
+			var pz: float = p.z
+			warp = func(q: Vector3) -> Vector3:
+				var t: float = (q.z - pz) / span
+				return q + push * maxf(1.0 - t * t, 0.0)
+	if warp.is_valid():
+		_warp_all(warp)
+
+## The end `key` kinked by `e` more, about its line at `hz`, round towards
+## `side`: the warp that does it, or an invalid one at its limit.
+func _kink_warp(key: String, hz: float, end: float, e: float, side: float) -> Callable:
+	var was: Vector2 = _kink[key]
+	var now := Vector2(minf(was.x + e, KINK_MAX), clampf(was.y + e * side, -KINK_MAX, KINK_MAX))
+	_kink[key] = now
+	var dl: Vector2 = now - was
+	if dl.length() < 1e-4:
+		return Callable()
+	var b := Basis(Vector3.UP, end * dl.y) * Basis(Vector3.RIGHT, end * dl.x)
+	var h := Vector3(0, 0.5, hz)
+	return func(q: Vector3) -> Vector3:
+		var w: float = clampf((q.z - hz) * end / 0.35, 0.0, 1.0)
+		if w <= 0.0:
+			return q
+		return q.lerp(h + b * (q - h), w)
+
+## Every corner of the body through `warp`, and all that hangs on it.
+func _warp_all(warp: Callable) -> void:
+	var all_arr: Array = []
+	var mats: Array = []
+	for s in _mesh.get_surface_count():
+		var arr: Array = _mesh.surface_get_arrays(s)
+		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		for i in v.size():
+			v[i] = warp.call(v[i])
+		arr[Mesh.ARRAY_VERTEX] = v
+		_renormal(arr)
+		all_arr.append(arr)
+		mats.append(_mesh.surface_get_material(s))
+	for i in _rest.size():
+		_rest[i] = warp.call(_rest[i])
+	_mesh.clear_surfaces()
+	for k in all_arr.size():
+		_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, all_arr[k])
+		_mesh.surface_set_material(k, mats[k])
+	# the lids on their hinges, and anything else hung straight on the body
+	var lids := _body.get_node_or_null("Lids")
+	if lids != null:
+		for c in lids.get_children():
+			(c as Node3D).position = warp.call((c as Node3D).position)
+	for c in _body.get_children():
+		if c is MeshInstance3D:
+			(c as Node3D).position = warp.call((c as Node3D).position)
+	var cp := CarPanels.of(tank)
+	if cp != null:
+		cp.carry(warp)
+	var parts := CarParts.of(tank)
+	if parts != null:
+		parts.carry(warp)
+	# the fixed glass is the car's own, not the body's: by its middle
+	for c in tank.get_children():
+		if c is MeshInstance3D and String(c.name).begins_with("Glass") and (c as MeshInstance3D).mesh != null:
+			var g := c as MeshInstance3D
+			var mid: Vector3 = g.position - _body.position + g.mesh.get_aabb().get_center()
+			g.position += (warp.call(mid) as Vector3) - mid
+	for gl in _glass:
+		if is_instance_valid(gl[0]) and (gl[0] as Node).get_parent() == tank:
+			gl[1] = (warp.call((gl[1] as Vector3) - _body.position) as Vector3) + _body.position
 
 ## Normals for the bent surface: the car is drawn flat shaded, three corners to
 ## a face, so each face's own.

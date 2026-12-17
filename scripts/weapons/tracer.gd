@@ -369,6 +369,7 @@ func _fly(delta: float) -> void:
 	var dirt_t: float = _ground_t(from, to)
 	var end: Vector3 = to if minf(wall_t, dirt_t) >= 1.0 else from.lerp(to, minf(wall_t, dirt_t))
 	Firearm.Frag.struck(get_tree(), from, end)
+	Charge.struck(get_tree(), from, end)
 	global_position = end
 	if vel.length_squared() > 1.0:
 		look_at(end + vel, Vector3.UP)
@@ -441,7 +442,7 @@ func _fly(delta: float) -> void:
 			_struck.append(rh[1])
 			var rat: Vector3 = from.lerp(end, float(rh[0]))
 			(rh[1] as Ragdoll).struck(String(rh[2]), rat, end - from, dmg * 2.0)
-			Effects.blood(get_tree().current_scene, rat)
+			Effects.blood(get_tree().current_scene, rat, vel.normalized())
 			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, end - from, dmg)
 	if wall_t < 1.0 and wall_t <= dirt_t:
 		ended_at = end
@@ -580,6 +581,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		stop = from.lerp(to_in, cut)
 	# a grenade in the air, or on the ground, in the round's way
 	Firearm.Frag.struck(get_tree(), from, stop)
+	Charge.struck(get_tree(), from, stop)
 	var best: Node = null
 	var best_t := 2.0
 	var best_k := 0.0
@@ -698,7 +700,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			_struck.append(rh[1])
 			var rat: Vector3 = from.lerp(rag_to, float(rh[0]))
 			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, dmg)
-			Effects.blood(world, rat)
+			Effects.blood(world, rat, vel.normalized())
 			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, stop - from, dmg)
 	# into the inside of the aircraft he is in, and nobody in the way: the
 	# aircraft takes it, where the round met it -- the wall he can see, not
@@ -777,7 +779,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			# it -- the engine, the radiator, the fuel -- a magazine or two,
 			# not one. The tyre it went into, if it went into one.
 			best.take_hit(dmg * best_k * CAR_ROUND, shooter if is_instance_valid(shooter) else null)
-			(best as Tank).round_at(where)
+			(best as Tank).round_at(where, dmg * best_k)
 		elif best.has_method("take_hit") and not plate:
 			best.take_hit(dmg * best_k, shooter if is_instance_valid(shooter) else null)
 		elif heavy and best is Tank:
@@ -786,7 +788,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		# a range board is paper on a post, not a man
 		var flesh: bool = best.has_method("bullet_hit") and not best.is_in_group("range_target")
 		if flesh:
-			Effects.blood(world, where)
+			Effects.blood(world, where, vel.normalized())
 			# ridden on the bullet camera: what it went through in him
 			_xray(best)
 		else:
@@ -906,7 +908,13 @@ func _rag_wound(rd: Ragdoll, k: String, at: Vector3, dir: Vector3, power: float)
 	var part: String = String((Ragdoll.SEG.get(k, ["", 0, "", "torso"]) as Array)[3])
 	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(), Organs.harm(part, path))
 	if v != null:
-		v.ride_on(cam)
+		v.ride_on(cam, self)
+
+## Held where it is, not flying and not drawn, while the camera rides its way
+## through a man (`WoundView`); and let go again, on as it was.
+func hold_still(on: bool) -> void:
+	set_physics_process(not on)
+	visible = not on
 
 ## The round being ridden has gone into a man: his insides, and its way
 ## through them, for the camera to hold on (`WoundView`).
@@ -923,4 +931,4 @@ func _xray(who: Node) -> void:
 	# and the camera rides on through him with it, slowed right down
 	var v: WoundView = WoundView.show_hit(world, fig, Organs.harm(fig.last_part, fig.last_path))
 	if v != null:
-		v.ride_on(cam)
+		v.ride_on(cam, self)

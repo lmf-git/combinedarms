@@ -330,9 +330,17 @@ func _bite(v: Node3D) -> void:
 	dir.y = 0.0
 	dir = dir.normalized() if dir.length() > 0.01 else Vector3(-sin(yaw), 0.0, -cos(yaw))
 	if v is Tank:
-		# beating on the bodywork: loud, and nothing more
-		Sfx.play_at(get_tree().current_scene, "impact_hard",
-			global_position + dir + Vector3(0, 1.0, 0), -10.0, randf_range(0.7, 0.9), 40.0)
+		# beating on the bodywork, where he is at it: the lamps, a door, the
+		# glass, the radiator (`CarPanels.melee`)
+		var t := v as Tank
+		var lp: Vector3 = t.to_local(global_position + Vector3(0, 1.0, 0))
+		var at: Vector3 = t.to_global(lp.clamp(t.bounds.position, t.bounds.end))
+		var cp := CarPanels.of(t)
+		if cp != null:
+			cp.melee(at, dir, bite, self)
+		else:
+			Sfx.play_at(get_tree().current_scene, "impact_hard", at, -10.0, randf_range(0.7, 0.9), 40.0)
+			t.take_hit(bite * 0.1, self)
 		return
 	bites += 1
 	Sfx.play_at(get_tree().current_scene, "hit_body", v.global_position + Vector3(0, 1.1, 0),

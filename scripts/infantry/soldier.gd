@@ -1353,6 +1353,7 @@ func _pose(delta: float, moved: Vector3) -> void:
 	body.in_ready = 1.0 if busy or _alert > 0.0 and moved.length() < 4.9 else 0.0
 	body.in_ads = 1.0 if state == FIGHT else 0.0
 	body.in_reload = (1.0 - clampf(_reload / _reload_span, 0.0, 1.0)) if _reload > 0.0 else -1.0
+	body.in_rounds = _rounds
 	body.in_foot_ik = far < 45.0
 	if _melee_t >= 0.0:
 		body.in_action = "stab"

@@ -26,6 +26,23 @@ func parse_arg(a: String) -> bool:
 			DisplayServer.window_set_vsync_mode(
 				DisplayServer.VSYNC_DISABLED)
 		Engine.max_fps = 0
+	elif a == "--autofly":
+		# H a few seconds in: the mission flies itself, for --fpslog to watch
+		_autofly = 4.0
+	elif a.begins_with("--menuspace="):
+		# --menuspace=starship:orbit -- the hangar's own LAUNCH, as clicked:
+		# FREE FLIGHT, the SPACE tab, the craft and where it starts
+		world.get_tree().create_timer(2.0, true).timeout.connect(_menu_space.bind(a.substr(12)))
+		_orbit_check = 9.0
+		_orbit_want = a.ends_with(":orbit")
+	elif a == "--orbitstart":
+		# what FREE FLIGHT's "in orbit" start sets, for the rocket matches
+		LaunchVehicle.orbit_start = true
+		_orbit_check = 4.0
+	elif a.begins_with("--starshiptest="):
+		_ship_dir = a.substr(15)
+	elif a == "--bodycount":
+		_body_count = true
 	elif a == "--cloudtest":
 		_cloud_test = true
 	elif a.begins_with("--skyshot="):
@@ -96,14 +113,130 @@ var _fps_t := 0.0
 var _fps_n := 0
 var _fps_sum := 0.0
 
+## What is being simulated, every three seconds: --bodycount.
+var _body_count := false
+var _bc_t := 0.0
+
+func _count_bodies(delta: float) -> void:
+	_bc_t += delta
+	if _bc_t < 3.0:
+		return
+	_bc_t = 0.0
+	var tanks := 0
+	var awake := 0
+	var why := {}
+	var air := 0
+	var air_awake := PackedStringArray()
+	for n in world.get_tree().root.find_children("*", "RigidBody3D", true, false):
+		if n is Tank:
+			tanks += 1
+			var t := n as Tank
+			if not t.freeze:
+				awake += 1
+				var k := "%s%s%s%s" % ["occ " if t.occupied else "", "ai " if t.ai else "",
+					"dead " if not t.alive else "", "rest%.0f" % t._rest_t]
+				why[k] = int(why.get(k, 0)) + 1
+				if t.ai and t._rest_t < 0.5 and int(why[k]) <= 3:
+					var cam := world.get_viewport().get_camera_3d()
+					print("[bodies]   %s %s: v %.2f w %.2f thr %.2f steer %.2f, %.0f km off, frozen %s" % [t.name, t.kind,
+						t.linear_velocity.length(), t.angular_velocity.length(), t.in_throttle, t.in_steer,
+						cam.global_position.distance_to(t.global_position) / 1000.0, str(t.freeze)])
+		elif n.has_method("set_autopilot"):
+			air += 1
+			if not (n as RigidBody3D).freeze and not (n as RigidBody3D).sleeping:
+				air_awake.append("%s(%s)" % [n.name, String(n.get("spec").get("id", "?")) if n.get("spec") is Dictionary else "?"])
+	print("[bodies] %.0f s: tanks %d, awake %d %s; aircraft %d, awake %s" % [
+		Time.get_ticks_msec() / 1000.0, tanks, awake, str(why), air, str(air_awake)])
+
+var _autofly := 0.0
+var _ship_dir := ""
+var _orbit_check := 0.0
+var _orbit_want := true
+
+func _menu_space(arg: String) -> void:
+	var bits := arg.split(":")
+	var m = world.menu
+	m.mission_id = "free"
+	m._select_faction("space")
+	m._select("space:" + bits[0])
+	StartSpot.where = "orbit" if bits.size() < 2 or bits[1] == "orbit" else "pad"
+	print("[menuspace] picked %s, start %s, args %s" % [m.jet_id, StartSpot.where, str(m.launch_args())])
+	m._launch.pressed.emit()
+var _ship_t := 0.0
+var _ship_step := 0
+## The starship: up off the pad on its lift, then the drive -- home orbit, the
+## moon, three of the planets and home again -- a picture at each.
+const SHIP_PLAN := [
+	[3.0, "shot", "pad"], [3.2, "lift", ""], [8.0, "shot", "hover"], [8.2, "stop", ""],
+	[9.0, "arrive", "EARTH ORBIT"], [11.0, "shot", "earth_orbit"],
+	[12.0, "warp", "MOON ORBIT"], [13.8, "shot", "warping"], [17.0, "shot", "moon_orbit"],
+	[18.0, "arrive", "MARS"], [20.0, "shot", "mars"],
+	[21.0, "arrive", "SATURN"], [23.0, "shot", "saturn"],
+	[24.0, "arrive", "JUPITER"], [26.0, "shot", "jupiter"],
+	[27.0, "arrive", "VENUS"], [29.0, "shot", "venus"],
+	[30.0, "arrive", "EARTH ORBIT"], [33.0, "shot", "home_again"], [34.0, "end", ""],
+]
+
+func _tick_ship(delta: float) -> void:
+	var ship: Starship = world.rocket as Starship
+	if ship == null:
+		return
+	_ship_t += delta
+	while _ship_step < SHIP_PLAN.size() and _ship_t >= float(SHIP_PLAN[_ship_step][0]):
+		var st: Array = SHIP_PLAN[_ship_step]
+		_ship_step += 1
+		var what: String = st[2]
+		match String(st[1]):
+			"shot":
+				DirAccess.make_dir_recursive_absolute(_ship_dir)
+				world.get_viewport().get_texture().get_image().save_png(_ship_dir + "/" + what + ".png")
+				print("[starship] %s: alt %.1f km, landed %s, away '%s' -- %s" % [what, ship.alt() / 1000.0,
+					str(ship.landed), Sim.away, " | ".join(ship.readout())])
+			"lift":
+				Input.action_press(&"stovl")
+			"stop":
+				Input.action_release(&"stovl")
+			"arrive":
+				ship._arrive(what)
+			"warp":
+				ship.dest = Starship.DESTS.find(what)
+				ship.engage_warp()
+			"end":
+				print("[starship] RESULT %s" % ("ok" if ship.alive and Sim.away == "" else "FAIL"))
+				world.get_tree().quit()
+
 func tick_fps_log(delta: float) -> void:
+	if _ship_dir != "":
+		_tick_ship(delta)
+	if _orbit_check > 0.0:
+		_orbit_check -= delta
+		if _orbit_check <= 0.0 and is_instance_valid(world.rocket):
+			print("[orbitstart] %s" % " | ".join(world.rocket.readout()))
+			var cam_ok: bool = world.get_viewport().get_camera_3d() == world.rocket.cam
+			var placed: bool = (world.rocket.alt() > 400000.0 and not world.rocket.landed) if _orbit_want \
+				else (world.rocket.landed and world.rocket.alt() < 5000.0)
+			print("[orbitstart] camera is the ship's: %s, on foot: %s, in rocket: %s" % [str(cam_ok),
+				str(world.on_foot), str(world.missions.in_rocket())])
+			print("[orbitstart] RESULT %s" % ("ok" if placed and cam_ok and not world.on_foot
+				and world.missions.in_rocket() else "FAIL"))
+			world.get_tree().quit()
+	if _autofly > 0.0:
+		_autofly -= delta
+		if _autofly <= 0.0:
+			harness._press(KEY_H)
+			print("[autofly] H pressed")
+	if _body_count:
+		_count_bodies(delta)
 	if _fps_log:
 		_fps_clock += delta
+		_fps_t += delta
 		_fps_sum += Engine.get_frames_per_second()
 		_fps_n += 1
 		if _fps_t >= 2.0:
-			print("[perf] fps=%5.1f  draw calls=%5d  objects=%5d  prims=%8d  mem=%4d MB" % [
-				_fps_sum / float(maxi(_fps_n, 1)),
+			var eye := world.get_viewport().get_camera_3d()
+			var alt: float = eye.global_position.y - Sim.height_at(eye.global_position.x, eye.global_position.z) if eye != null else 0.0
+			print("[perf] %5.0f s alt %7.1f km fps=%5.1f  draw calls=%5d  objects=%5d  prims=%8d  mem=%4d MB" % [
+				_fps_clock, alt / 1000.0, _fps_sum / float(maxi(_fps_n, 1)),
 				int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 				int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
 				int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)),

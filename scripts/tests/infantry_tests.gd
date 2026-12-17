@@ -6,6 +6,10 @@ extends TestSuite
 
 ## Claims the command-line flags this group owns; false if `a` is not one.
 func parse_arg(a: String) -> bool:
+	if a.begins_with("--fparms="):
+		_fpa = a.substr(9)
+		world.street_fight.skip_deploy = true
+		return true
 	if a == "--obstest":
 		_obs_test = true
 	elif a == "--gibtest":
@@ -4299,6 +4303,14 @@ func _tick_cqb_test(delta: float) -> void:
 				and String(fit_2["sight"]) == "dot" and bool(fit_2["grip"])
 				and String(bc["primary"]) == "fifty" and bench_ui._bench == 0) else "FAILED"])
 		print("[cqb] bench reads:\n%s" % bench_ui._stats.text)
+		# the equipment, picked on the menu, written into the class
+		var ei: int = Charge.KINDS.find("c4")
+		bench_ui._equip.select(ei)
+		bench_ui._equip.item_selected.emit(ei)
+		print("[cqb] equipment: the class now %s, the second's sight left %s -> %s" % [
+			Charge.of(bc), String(Firearm.setup_for(bc, String(bc["second"]))["sight"]),
+			"ok" if (Charge.of(bc) == "c4"
+				and String(Firearm.setup_for(bc, String(bc["second"]))["sight"]) == "dot") else "FAILED"])
 		bc.clear()
 		bc.merge(bc_was)
 		CqbMatch.class_pick = pick_was
@@ -8866,3 +8878,105 @@ func _run_wheel_test() -> void:
 	print("[wheels] %d wheels off, %d in the air" % [n, bad])
 	print("[wheels] RESULT: %s" % ("ok" if n > 0 and bad == 0 else "FAILED"))
 	world.get_tree().quit()
+
+#region --fparms
+## His own arms in first person, from beside them as well as from his eye:
+## sleeve, wrist, glove and fingers, on a rifle and on a pistol.
+## --preset=cqb:foot --fparms=DIR (windowed).
+var _fpa := ""
+
+func tick_fp_arms() -> void:
+	if _fpa == "" or not is_instance_valid(world.walker) or not world.walker.is_inside_tree():
+		return
+	var dir: String = _fpa
+	_fpa = ""
+	_fp_arms_run(dir)
+
+func _fp_arms_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	world.cqb.set_process(false)
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd):
+			(sd as Node).set_process(false)
+			(sd as Node3D).global_position += Vector3(0, -500, 0)
+	var w: Walker = world.walker
+	for id in ["carbine", "pistol"]:
+		var gi: int = Firearm.index_of(id)
+		w.slots[0] = gi
+		w._rounds[gi] = 10
+		w._take_up(gi)
+		for i in 150:
+			await world.get_tree().physics_frame
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/%s_eye.png" % [dir, id])
+		var b: Pilot = w.body
+		for side in ["r", "l"]:
+			var fo: Node3D = b.fore_r if side == "r" else b.fore_l
+			var wr: Vector3 = fo.to_global(Vector3(0, -0.275, 0))
+			var bas: Basis = w.cam.global_transform.basis
+			var eye: Vector3 = wr + bas.x * (0.75 if side == "r" else -0.75) + bas.y * 0.15 + bas.z * 0.10
+			var cam := Camera3D.new()
+			cam.near = 0.01
+			cam.fov = 50.0
+			world.add_child(cam)
+			cam.global_transform = Transform3D(Basis.looking_at(wr - eye, Vector3.UP), eye)
+			cam.make_current()
+			for i in 6:
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/%s_side_%s.png" % [dir, id, side])
+			cam.queue_free()
+			w.cam.make_current()
+			var hd: Dictionary = b._hand_r if side == "r" else b._hand_l
+			var off: float = ((hd["palm"] as Node3D).position - Vector3(0, -0.05, 0)).length()
+			print("[fparms] %s %s: the palm %.3f m off the end of the wrist" % [id, side, off])
+			print("[fparms] %s %s: skinned %s, hands sculpted %s, live %s" % [id, side, str(b._skinned),
+				str(b._hands_sculpted), str((b._hand_r if side == "r" else b._hand_l).get("live"))])
+	# the revolver: three shots turn the cylinder half round; the reload
+	# opens it, throws six out, puts six in and shuts it
+	var ri: int = Firearm.index_of("revolver")
+	w.slots[0] = ri
+	w._rounds[ri] = 6
+	w._take_up(ri)
+	for i in 120:
+		await world.get_tree().physics_frame
+	var rb: Pilot = w.body
+	var cyl := rb.gun_node.get_node_or_null("Crane/Cylinder") as Node3D
+	var crane := rb.gun_node.get_node_or_null("Crane") as Node3D
+	var rbad := ""
+	if cyl == null:
+		rbad = "no cylinder"
+	else:
+		for k in 3:
+			rb.kick(0.3)
+			for i in 20:
+				await world.get_tree().process_frame
+		print("[fparms] revolver: three shots, the cylinder turned %.0f deg" % rad_to_deg(cyl.rotation.z))
+		if absf(cyl.rotation.z - PI) > 0.05:
+			rbad = "the cylinder did not turn a chamber a shot"
+		var cases0: int = Effects._cases_live
+		w.ammo = 0
+		w.arms._begin_reload(w.gun_spec())
+		var opened := 0.0
+		var emptied := false
+		var shot_i := 0
+		while w.reloading > 0.0:
+			await world.get_tree().process_frame
+			opened = maxf(opened, crane.rotation.z)
+			if Effects._cases_live >= cases0 + 6:
+				emptied = true
+			var p: float = rb.in_reload
+			if shot_i < 3 and p >= [0.2, 0.5, 0.7][shot_i]:
+				await RenderingServer.frame_post_draw
+				world.get_viewport().get_texture().get_image().save_png("%s/revolver_reload_%d.png" % [dir, shot_i])
+				shot_i += 1
+		for i in 10:
+			await world.get_tree().process_frame
+		print("[fparms] revolver reload: crane out to %.0f deg, empties thrown %s, shut %s, cylinder %.0f deg" % [
+			rad_to_deg(opened), str(emptied), str(absf(crane.rotation.z) < 0.01), rad_to_deg(cyl.rotation.z)])
+		if opened < 1.2 or not emptied or absf(crane.rotation.z) > 0.01:
+			rbad = "the reload did not open it, empty it and shut it"
+	print("[fparms] revolver: %s" % ("ok" if rbad == "" else rbad))
+	print("[fparms] RESULT: done")
+	world.get_tree().quit()
+#endregion

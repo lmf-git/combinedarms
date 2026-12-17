@@ -154,9 +154,13 @@ static func _refile() -> void:
 static func blast(pos: Vector3, radius: float) -> void:
 	if radius < 4.0:
 		return
-	var r: float = clampf(radius * 0.22, 0.8, 30.0)
+	_dig_at(pos, clampf(radius * 0.22, 0.8, 30.0))
+
+## Dug `r` across at `pos`, if it went off on open ground: not in the air,
+## on a deck, in the sea, or on something built over the ground.
+static func _dig_at(pos: Vector3, r: float) -> void:
 	var g: float = Sim.height_at(pos.x, pos.z)
-	if pos.y - g > r * 1.2:
+	if pos.y - g > maxf(r * 1.2, 3.0):
 		return                                # an air burst
 	if not Sim.decks.is_empty() and Sim.deck_height(pos.x, pos.z) > -1e8:
 		return
@@ -168,6 +172,31 @@ static func blast(pos: Vector3, radius: float) -> void:
 	if Sim.roads.bridge_floor(pos.x, pos.z, pos.y + 0.3) > g + 1.0:
 		return
 	dig(Vector3(pos.x, g, pos.z), r, r * 0.32)
+
+## Kilograms of TNT a kilogram of fuel is worth to the ground: it burns, it
+## does not detonate -- a fireball, and very little hole.
+const FUEL_TNT := 0.01
+## TNT's energy, joules a kilogram.
+const TNT_J := 4.184e6
+
+## What a vehicle going up leaves in the ground: by what it was worth in
+## explosive -- its own weight going `speed` into the ground, `explosive` kg
+## of warheads and charges aboard, `fuel` kg of fuel -- the radius of a crater
+## from a surface burst, a metre for a kilogram and growing as its cube root.
+## A car burning out where it stood leaves a scorch and no hole; a tank whose
+## rounds go up, a few metres; an airliner flown into the ground at speed,
+## the size of a house. Returns the radius (0 for none).
+static func wreck(pos: Vector3, mass: float, speed: float, explosive := 0.0, fuel := 0.0) -> float:
+	var r: float = wreck_r(mass, speed, explosive, fuel)
+	if r > 0.0:
+		_dig_at(pos, r)
+	return r
+
+## The radius `wreck` digs, or 0.
+static func wreck_r(mass: float, speed: float, explosive := 0.0, fuel := 0.0) -> float:
+	var tnt: float = 0.5 * mass * speed * speed / TNT_J + maxf(explosive, 0.0) + maxf(fuel, 0.0) * FUEL_TNT
+	var r: float = minf(0.95 * pow(maxf(tnt, 0.0), 1.0 / 3.0), 30.0)
+	return r if r >= 1.2 else 0.0
 
 ## A nuclear burst on the ground at `at`, killing out to `lethal`: a crater out
 ## of all proportion to a shell's. The tactical one is ninety metres across and

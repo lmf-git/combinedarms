@@ -102,7 +102,25 @@ static func dims(style: String) -> Dictionary:
 				"lean": 0.06, "cargo": true}, true)
 		"taxi":
 			d.merge({"roof": 1.48}, true)
+	# Stretched from the numbers above, which were a size short of the cars
+	# they are: the bonnet a little longer, the wheels further apart, the
+	# tail and the glass over it carried back with the back of the car.
+	var s: float = float(STRETCH.get(style, 0.0))
+	if s > 0.0:
+		d["len"] = float(d["len"]) + s
+		d["wb"] = float(d["wb"]) + s * 0.6
+		for k in ["ws0", "ws1"]:
+			d[k] = float(d[k]) - s * 0.15
+		for k in ["rs0", "rs1", "tail"]:
+			d[k] = float(d[k]) + s * 0.5
 	return d
+
+## How much longer each style is than its base numbers (`dims`).
+const STRETCH := {"saloon": 0.25, "police": 0.25, "taxi": 0.25, "hatch": 0.25, "estate": 0.2, "suv": 0.2}
+
+## Hatch, estate and SUV: the whole back opens, the rear window with it.
+static func hatchback(style: String) -> bool:
+	return style in ["hatch", "estate", "suv"]
 
 ## The solid boxes of a car of `style`, in its own frame: [size, centre].
 static func solids(style: String) -> Array:
@@ -118,8 +136,12 @@ static func solids(style: String) -> Array:
 ## back the front seats are: [centre, normal, seat z], by "style|faction".
 static var steering := {}
 
-static func car(style: String, paint: Color, faction := "", wheels := true) -> ArrayMesh:
-	var key := "%s|%s|%s%s" % [style, paint.to_html(false), faction, "" if wheels else "|bare"]
+## `doors` false leaves the doors out of it, for a car that has them hung
+## on their hinges as pieces of their own (`CarPanels`, `doors_of`).
+static func car(style: String, paint: Color, faction := "", wheels := true, doors := true,
+		loose := false) -> ArrayMesh:
+	var key := "%s|%s|%s%s%s%s" % [style, paint.to_html(false), faction, "" if wheels else "|bare",
+		"" if doors else "|nodoor", "|loose" if loose else ""]
 	if _cache.has(key):
 		return _cache[key]
 	# a police car is a saloon in livery, with the lights on the roof
@@ -152,6 +174,11 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 	var lo: float = minf(cl + 0.30, belt - 0.25)
 	var steps: Array = _cabin_floor(wz, r, cab_f, cab_b, lo, belt)
 	p.append(Vector2(front + 0.06, cl + 0.10))
+	# Between the wheels the body has no arches and is open deep under the
+	# bonnet, for the engine; the two bands outside it carry the arches and
+	# stand solid either side of the engine, as the inner wings do. `pm` is
+	# the middle's outline, `p` the sides'.
+	var pm := PackedVector2Array([Vector2(front + 0.06, cl + 0.10), Vector2(front + 0.20, cl)])
 	# under it, with the arches cut out of the sill
 	for zc in wz:
 		var ra: float = r + 0.07
@@ -160,6 +187,8 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 			var a: float = PI - PI * float(k) / 8.0
 			p.append(Vector2(float(zc) + ra * cos(a), maxf(r + ra * sin(a) * 0.92, cl)))
 		p.append(Vector2(float(zc) + ra, cl))
+	pm.append(Vector2(back - 0.20, cl))
+	var arch_end: int = p.size()
 	p.append(Vector2(back - 0.06, cl + 0.10))
 	p.append(Vector2(back, cl + 0.42))
 	# the tail: a boot, a hatch, or the back of a van or a pickup's bed --
@@ -185,24 +214,51 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 		p.append(Vector2(float(sg[1]), float(sg[2])))
 		p.append(Vector2(float(sg[0]), float(sg[2])))
 	p.append(Vector2(cab_f, belt))
+	# the middle's outline: the sides' from the back of the arches on
+	for i in range(arch_end, p.size()):
+		pm.append(p[i])
 	# the bonnet, falling away to the nose: let in under its lid
 	for q in (geo[0]["chain"] as Array):
 		p.append((q as Vector2) + (geo[0]["o"] as Vector2) * LID_IN)
 	p.append(Vector2(front, cl + 0.40))
+	# and in the middle, under the bonnet, the engine bay: down from the
+	# bulkhead to its floor, forward to the radiator, up to the nose
+	var bay: Dictionary = engine_bay(d)
+	var chain0: Array = geo[0]["chain"]
+	var o0: Vector2 = geo[0]["o"]
+	pm.append((chain0[0] as Vector2) + o0 * LID_IN)
+	pm.append(Vector2(float(bay["z1"]), float(bay["floor"])))
+	pm.append(Vector2(float(bay["z0"]), float(bay["floor"])))
+	pm.append(Vector2(float(bay["z0"]), float((chain0[-1] as Vector2).y) - LID_IN))
+	pm.append((chain0[-1] as Vector2) + o0 * LID_IN)
+	pm.append(Vector2(front, cl + 0.40))
+	var cw: float = float(bay["half"])
 	st.set_color(paint)
-	_extrude(st, p, hw, hw)
+	_extrude(st, pm, cw, cw)
+	for sx in [-1.0, 1.0]:
+		var th: float = (hw - cw) * 0.5
+		var tk := PackedFloat32Array()
+		tk.resize(p.size())
+		tk.fill(th)
+		MeshKit.prism(st, p, Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0), tk,
+			Vector3(sx * (cw + th), 0, 0))
+	_engine(st, bay)
 	# and under each lid, dark: the shut line, and what is under it opened
+	# (not the bonnet's: under that is the engine)
 	st.set_color(TRIM)
 	for g in geo:
-		if g.has("chain"):
+		if g.has("chain") and String(g["kind"]) != "bonnet":
 			_extrude(st, _lid_poly(g, LID_T, LID_IN), hw - 0.006, hw - 0.006)
 	# the doors, standing up either side of the cabin's well -- a piece a
 	# step of its floor, so they fill the well's side and no more: one box
 	# down to the lowest step stood over the wheel arches, its face in the
 	# body side's own plane, and the two fought over every pixel
+	# (hung apart, `door_geom`: only the quarter panel behind the back door,
+	# from where it ends over the back wheel)
+	var qz: float = -INF if doors else quarter_z(style)
 	for sx in [-1.0, 1.0]:
 		for sg in steps:
-			var z0: float = float(sg[0])
+			var z0: float = maxf(float(sg[0]), qz)
 			var z1: float = float(sg[1])
 			var y0: float = float(sg[2])
 			if z1 - z0 < 0.005 or belt - y0 < 0.005:
@@ -254,20 +310,24 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 		MeshKit.box(st, Vector3(hw * 2.0 - 0.18, 0.02, back - rs0 - 0.14), Vector3(0, belt + 0.03, (rs0 + back) * 0.5))
 	# ---- the trim ----
 	st.set_color(TRIM)
-	# bumpers, front and back, and the sills between the wheels
-	MeshKit.box(st, Vector3(hw * 2.0 + 0.02, 0.20, 0.14), Vector3(0, cl + 0.22, front + 0.03))
-	MeshKit.box(st, Vector3(hw * 2.0 + 0.02, 0.20, 0.14), Vector3(0, cl + 0.22, back - 0.03))
+	# bumpers, front and back, the mirrors and the exhaust: part of the body
+	# on a parked car, and parts of their own on one that is driven, to be
+	# knocked loose and off (`CarParts`)
+	if not loose:
+		for part in loose_parts(style, faction):
+			_part_into(st, part, d, paint, faction, Vector3.ZERO)
+		st.set_color(TRIM)
+	# the sills between the wheels
 	for sx in [-1.0, 1.0]:
 		MeshKit.box(st, Vector3(0.04, 0.10, wz[1] - wz[0] - (r + 0.07) * 2.0), Vector3(sx * (hw + 0.005),
 			cl + 0.08, (float(wz[0]) + float(wz[1])) * 0.5))
 		# a strip along the bottom of the windows, door handles, a mirror
-		MeshKit.box(st, Vector3(0.03, 0.03, rs0 - ws0),
-			Vector3(sx * (gb + 0.01), belt + 0.01, (ws0 + rs0) * 0.5))
-		for hz in [lerpf(ws1, rs1, 0.30), lerpf(ws1, rs1, 0.72)]:
-			MeshKit.box(st, Vector3(0.03, 0.04, 0.16), Vector3(sx * (hw + 0.01), belt - 0.12, hz))
-		st.set_color(paint)
-		MeshKit.box(st, Vector3(0.16, 0.10, 0.08), Vector3(sx * (gb + 0.10), belt + 0.10, ws0 + 0.12))
-		st.set_color(TRIM)
+		# (the first two on the doors themselves, when they hang apart)
+		if doors:
+			MeshKit.box(st, Vector3(0.03, 0.03, rs0 - ws0),
+				Vector3(sx * (gb + 0.01), belt + 0.01, (ws0 + rs0) * 0.5))
+			for hz in [lerpf(ws1, rs1, 0.30), lerpf(ws1, rs1, 0.72)]:
+				MeshKit.box(st, Vector3(0.03, 0.04, 0.16), Vector3(sx * (hw + 0.01), belt - 0.12, hz))
 	# the grille
 	MeshKit.box(st, Vector3(hw * 0.95, 0.16, 0.04), Vector3(0, belt - 0.32, front + 0.03))
 	# lamps: white at the front, red at the back
@@ -277,9 +337,7 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 	st.set_color(TAIL)
 	for sx in [-1.0, 1.0]:
 		MeshKit.box(st, Vector3(0.30, 0.13, 0.05), Vector3(sx * (hw - 0.20), belt - 0.15, back - 0.01))
-	# number plates: yellow at the back in Britain
-	st.set_color(PLATE)
-	MeshKit.box(st, Vector3(0.52, 0.11, 0.02), Vector3(0, cl + 0.22, front - 0.045))
+	# the back number plate (the front one is on the bumper): yellow in Britain
 	st.set_color(Color(0.92, 0.78, 0.10) if faction == "uk" else PLATE)
 	MeshKit.box(st, Vector3(0.52, 0.11, 0.02), Vector3(0, cl + 0.47, back + 0.01))
 	if police:
@@ -308,6 +366,90 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 	m.surface_set_material(m.get_surface_count() - 1, cabin_material())
 	_cache[key] = m
 	return m
+
+# ------------------------------------------------------------ loose parts
+## The parts of a car that can be knocked loose and off: [{kind, side, at
+## (where it is fixed, the car's frame), ends (the points it hangs from)}].
+## `at` is the frame its mesh is drawn in (`part_mesh`).
+static func loose_parts(style: String, _faction := "") -> Array:
+	var d := dims("saloon" if style == "police" else style)
+	var L: float = d["len"]
+	var hw: float = float(d["w"]) * 0.5
+	var cl: float = d["clear"]
+	var belt: float = d["belt"]
+	var gb: float = hw - 0.05
+	var front: float = -L * 0.5
+	var back: float = L * 0.5
+	var out: Array = []
+	out.append({"kind": "bumper", "side": -1.0, "at": Vector3(0, cl + 0.22, front + 0.03),
+		"ends": [Vector3(-hw + 0.06, cl + 0.22, front + 0.12), Vector3(hw - 0.06, cl + 0.22, front + 0.12)]})
+	out.append({"kind": "bumper", "side": 1.0, "at": Vector3(0, cl + 0.22, back - 0.03),
+		"ends": [Vector3(-hw + 0.06, cl + 0.22, back - 0.12), Vector3(hw - 0.06, cl + 0.22, back - 0.12)]})
+	for sx in [-1.0, 1.0]:
+		var m := Vector3(sx * (gb + 0.03), belt + 0.08, float(d["ws0"]) + 0.12)
+		out.append({"kind": "mirror", "side": sx, "at": m, "ends": [m]})
+	# the exhaust: hung under the floor down the left, out under the back
+	var ex: float = -hw * 0.52
+	var hang := Vector3(ex, cl + 0.06, back - 2.1)
+	out.append({"kind": "exhaust", "side": -1.0, "at": hang,
+		"ends": [hang, Vector3(ex, cl + 0.06, back - 0.45)]})
+	return out
+
+## One part on its own, in its own frame: what `loose_parts` says, drawn
+## about its `at`.
+static func part_mesh(style: String, part: Dictionary, paint: Color, faction := "") -> ArrayMesh:
+	var key := "part|%s|%s|%s|%s|%s" % [style, part["kind"], str(part["side"]), paint.to_html(false), faction]
+	if _cache.has(key):
+		return _cache[key]
+	var st := MeshKit.begin()
+	_part_into(st, part, dims("saloon" if style == "police" else style), paint, faction, -(part["at"] as Vector3))
+	var m: ArrayMesh = MeshKit.finish(st, material())
+	_cache[key] = m
+	return m
+
+static func _part_into(st: SurfaceTool, part: Dictionary, d: Dictionary, paint: Color, _faction: String,
+		o: Vector3) -> void:
+	var hw: float = float(d["w"]) * 0.5
+	var at: Vector3 = (part["at"] as Vector3) + o
+	var side: float = part["side"]
+	match String(part["kind"]):
+		"bumper":
+			# the bar across, and round each corner towards the wheels
+			st.set_color(TRIM)
+			MeshKit.box(st, Vector3(hw * 2.0 + 0.02, 0.20, 0.14), at)
+			for sx in [-1.0, 1.0]:
+				MeshKit.box(st, Vector3(0.05, 0.18, 0.30), at + Vector3(sx * (hw - 0.015), -0.01, -side * 0.20))
+			# the rubbing strip, and the plate on the front one
+			st.set_color(Color(0.16, 0.16, 0.17))
+			MeshKit.box(st, Vector3(hw * 2.0 + 0.03, 0.04, 0.15), at + Vector3(0, 0.03, 0))
+			if side < 0.0:
+				st.set_color(PLATE)
+				MeshKit.box(st, Vector3(0.52, 0.11, 0.02), at + Vector3(0, 0, -0.075))
+		"mirror":
+			# a stalk out of the door's corner, the housing in the paint, the
+			# glass facing back
+			st.set_color(TRIM)
+			MeshKit.box(st, Vector3(0.08, 0.03, 0.04), at + Vector3(side * 0.03, -0.02, 0.0))
+			st.set_color(paint)
+			MeshKit.box(st, Vector3(0.15, 0.10, 0.07), at + Vector3(side * 0.12, 0.02, 0.0))
+			st.set_color(Color(0.55, 0.62, 0.68))
+			MeshKit.box(st, Vector3(0.12, 0.075, 0.01), at + Vector3(side * 0.12, 0.02, 0.037))
+		"exhaust":
+			# from the hanger under the floor back to the silencer, then the
+			# tailpipe out under the bumper
+			var steel := Color(0.36, 0.34, 0.32)
+			var back: float = float(d["len"]) * 0.5
+			var y: float = at.y
+			var z_sil: float = back - 0.75 + o.z
+			st.set_color(steel)
+			MeshKit.cone(st, 0.024, 0.024, at.z - 0.25, z_sil - 0.25, Vector3(at.x, y, 0), 8)
+			st.set_color(Color(0.24, 0.23, 0.22))
+			MeshKit.box(st, Vector3(0.24, 0.12, 0.50), Vector3(at.x, y + 0.01, z_sil))
+			st.set_color(steel)
+			MeshKit.cone(st, 0.03, 0.03, z_sil + 0.25, back + 0.05 + o.z, Vector3(at.x, y, 0), 8)
+			# the tailpipe's soot-black mouth
+			st.set_color(Color(0.04, 0.04, 0.04))
+			MeshKit.box(st, Vector3(0.045, 0.045, 0.004), Vector3(at.x, y, back + 0.053 + o.z))
 
 ## How thick a lid is, and how far in under it the body is let in: the
 ## difference is the dark of the shut line.
@@ -339,8 +481,15 @@ static func lid_geom(style: String, d: Dictionary) -> Array:
 		var top := Vector2(back - 0.05, belt - 0.02)
 		var base := Vector2(back, cl + 0.42)
 		var bot: Vector2 = base.lerp(top, 0.14 / maxf(top.y - base.y, 0.2))
+		# the whole back of the car, the rear window in it, hung from the
+		# back of the roof: `chain` is the panel under the glass, the part the
+		# body is let in under; `upper` the frame round the glass
+		var rs0: float = d["rs0"]
+		var rs1: float = d["rs1"]
+		var roof: float = d["roof"]
 		out.append({"kind": "boot", "face": "back", "chain": [bot, top],
-			"o": Vector2(-1, 0), "hinge": top, "open": -1.3})
+			"upper": [top, Vector2(rs0, belt), Vector2(rs1, roof)],
+			"o": Vector2(-1, 0), "hinge": Vector2(rs1, roof), "open": -1.35})
 	elif style == "pickup":
 		out.append({"kind": "tailgate", "box": [Vector3(float(d["w"]), 0.30, 0.08), Vector3(0, 0.15, -0.04)],
 			"hinge": Vector2(back, belt), "open": 1.5})
@@ -358,6 +507,197 @@ static func _lid_poly(g: Dictionary, a: float, b: float) -> PackedVector2Array:
 	return poly
 
 static var _lid_cache := {}
+
+## A car's engine bay, in its frame: from the radiator (`z0`) to the bulkhead
+## (`z1`), its floor, its top under the bonnet, and the half-width of the
+## middle of the body it is let into, between the wheels.
+static func engine_bay(d: Dictionary) -> Dictionary:
+	var L: float = d["len"]
+	var front: float = -L * 0.5
+	var belt: float = d["belt"]
+	var cl: float = d["clear"]
+	var hw: float = float(d["w"]) * 0.5
+	var z1: float = float(d["ws0"]) - 0.02
+	var z0: float = front + 0.24
+	return {"z0": z0, "z1": z1, "floor": cl + 0.20, "top": belt - 0.22 - LID_IN - 0.02,
+		"half": hw - 0.27, "belt": belt}
+
+const ENGINE := Color(0.20, 0.20, 0.21)
+const ENGINE_TOP := Color(0.42, 0.10, 0.08)
+const ALLOY := Color(0.55, 0.56, 0.57)
+
+## The engine in its bay: the block across it with the head and its cover on
+## top, the air box, the battery and the coolant bottle either side, the
+## radiator behind the grille, pipes between them.
+static func _engine(st: SurfaceTool, bay: Dictionary) -> void:
+	var z0: float = bay["z0"]
+	var z1: float = bay["z1"]
+	var fl: float = bay["floor"]
+	var top: float = bay["top"]
+	var half: float = bay["half"]
+	var h: float = maxf(top - fl, 0.12)
+	var zc: float = lerpf(z0, z1, 0.55)
+	var deep: float = minf((z1 - z0) * 0.42, 0.55)
+	# the block, across the car
+	st.set_color(ENGINE)
+	MeshKit.box(st, Vector3(half * 1.15, h * 0.62, deep), Vector3(-half * 0.08, fl + h * 0.31, zc))
+	# the sump under it, and the gearbox off its end
+	MeshKit.box(st, Vector3(half * 0.95, h * 0.12, deep * 0.8), Vector3(-half * 0.08, fl + h * 0.06, zc))
+	MeshKit.box(st, Vector3(half * 0.42, h * 0.48, deep * 0.62), Vector3(half * 0.66, fl + h * 0.26, zc + deep * 0.08))
+	# the head, and the cover over the cams with its ribs
+	st.set_color(ALLOY)
+	MeshKit.box(st, Vector3(half * 1.05, h * 0.14, deep * 0.72), Vector3(-half * 0.08, fl + h * 0.69, zc))
+	st.set_color(ENGINE_TOP)
+	MeshKit.box(st, Vector3(half * 0.98, h * 0.14, deep * 0.55), Vector3(-half * 0.08, fl + h * 0.83, zc))
+	st.set_color(ENGINE)
+	for k in 4:
+		var x: float = -half * 0.08 + (float(k) - 1.5) * half * 0.24
+		MeshKit.box(st, Vector3(0.05, h * 0.05, deep * 0.5), Vector3(x, fl + h * 0.92, zc))
+	# the intake along the front of the head, the exhaust manifold behind
+	st.set_color(ALLOY)
+	MeshKit.box(st, Vector3(half * 0.9, h * 0.10, 0.07), Vector3(-half * 0.08, fl + h * 0.62, zc - deep * 0.55))
+	st.set_color(Color(0.30, 0.22, 0.16))
+	MeshKit.box(st, Vector3(half * 0.8, h * 0.12, 0.06), Vector3(-half * 0.08, fl + h * 0.45, zc + deep * 0.55))
+	# the air box, black, on the left, and its hose to the intake
+	st.set_color(Color(0.08, 0.08, 0.09))
+	MeshKit.box(st, Vector3(half * 0.42, h * 0.32, deep * 0.62), Vector3(-half * 0.68, top - h * 0.22, lerpf(z0, z1, 0.25)))
+	MeshKit.box(st, Vector3(0.07, 0.07, deep * 0.5), Vector3(-half * 0.55, top - h * 0.30, lerpf(z0, z1, 0.42)))
+	# the battery on the right: its case and its terminals
+	MeshKit.box(st, Vector3(half * 0.32, h * 0.42, 0.18), Vector3(half * 0.68, fl + h * 0.75, z1 - 0.16))
+	st.set_color(Color(0.75, 0.12, 0.10))
+	MeshKit.box(st, Vector3(0.03, 0.03, 0.03), Vector3(half * 0.6, fl + h * 0.98, z1 - 0.12))
+	st.set_color(Color(0.10, 0.10, 0.10))
+	MeshKit.box(st, Vector3(0.03, 0.03, 0.03), Vector3(half * 0.76, fl + h * 0.98, z1 - 0.12))
+	# the coolant bottle, and the washer bottle's blue cap
+	st.set_color(Color(0.82, 0.80, 0.70))
+	MeshKit.box(st, Vector3(0.12, h * 0.35, 0.12), Vector3(-half * 0.72, fl + h * 0.7, z1 - 0.14))
+	st.set_color(Color(0.15, 0.35, 0.75))
+	MeshKit.box(st, Vector3(0.05, 0.03, 0.05), Vector3(-half * 0.72, fl + h * 0.89, z1 - 0.14))
+	# the radiator across the front, behind the grille, and its top hose
+	st.set_color(Color(0.13, 0.13, 0.14))
+	MeshKit.box(st, Vector3(half * 1.8, h * 0.9, 0.05), Vector3(0, fl + h * 0.47, z0 + 0.05))
+	st.set_color(Color(0.10, 0.10, 0.10))
+	MeshKit.box(st, Vector3(0.06, 0.06, zc - deep * 0.5 - z0 - 0.06), Vector3(-half * 0.3, fl + h * 0.75,
+		(z0 + 0.08 + zc - deep * 0.5) * 0.5))
+
+## Where the back door ends, along z: over the back wheel, a little behind
+## its centre. Behind that the side is the body's (the quarter panel), with
+## its own window.
+static func quarter_z(style: String) -> float:
+	var st: String = "saloon" if style == "police" else style
+	var d := dims(st)
+	var back: float = float(d["len"]) * 0.5
+	var tail_z: float = float(d["tail"]) - 0.05 if st == "saloon" or st == "taxi" else back - 0.10
+	var cab_b: float = minf(float(d["rs0"]), tail_z - 0.02) - 0.04
+	return minf(cab_b, float(d["wb"]) * 0.5 - 0.05 + 0.12)
+
+## The panes that stay in the body of a car whose doors hang apart: the
+## screen, the back window (unless the hatch carries it), and the quarter
+## lights behind the back doors.
+static func fixed_glazing(style: String) -> Array:
+	var d := dims("saloon" if style == "police" else style)
+	var all: Array = glazing(style)
+	var out: Array = [all[0]]
+	if not bool(d["cargo"]) and not hatchback(style):
+		out.append(all[1])
+	var qz: float = quarter_z(style)
+	var first_side: int = 1 if bool(d["cargo"]) else 2
+	for si in 2:
+		var q: Array = all[first_side + si * 2 + 1]
+		var zb: float = minf(qz, (q[1] as Vector3).z)
+		var zt: float = minf(qz, (q[2] as Vector3).z)
+		if (q[1] as Vector3).z - zb > 0.06:
+			out.append([Vector3((q[0] as Vector3).x, (q[0] as Vector3).y, zb), q[1], q[2],
+				Vector3((q[3] as Vector3).x, (q[3] as Vector3).y, zt)])
+	return out
+
+## A parked car's panes: all of them, but for a hatch's back window, which is
+## in the hatch (`lids`).
+static func prop_glazing(style: String) -> Array:
+	var all: Array = glazing(style)
+	if hatchback(style):
+		all = all.duplicate()
+		all.remove_at(1)
+	return all
+
+## Where a car's doors are, in its own frame, the same for every car of a
+## style: [{side, rear, z0, z1, hinge, boxes [[size, centre]...], strip, handle,
+## pane (the window in it, as `glazing` has it)}]. The front door hangs on
+## its front edge from the A pillar, the back one from the B pillar; between
+## them, where the two meet, is `bz`.
+static func door_geom(style: String) -> Array:
+	if style == "police":
+		style = "saloon"
+	var d := dims(style)
+	var L: float = d["len"]
+	var hw: float = float(d["w"]) * 0.5
+	var r: float = d["r"]
+	var wb: float = d["wb"]
+	var cl: float = d["clear"]
+	var belt: float = d["belt"]
+	var back: float = L * 0.5
+	var wz: Array = [-wb * 0.5 - 0.05, wb * 0.5 - 0.05]
+	var rs0: float = d["rs0"]
+	var ws1: float = d["ws1"]
+	var rs1: float = d["rs1"]
+	var tail_z: float = float(d["tail"]) - 0.05 if style == "saloon" or style == "taxi" else back - 0.10
+	var cab_f: float = float(d["ws0"]) + 0.04
+	var cab_b: float = minf(rs0, tail_z - 0.02) - 0.04
+	var lo: float = minf(cl + 0.30, belt - 0.25)
+	var steps: Array = _cabin_floor(wz, r, cab_f, cab_b, lo, belt)
+	var bz: float = lerpf(ws1, rs1, 0.42)
+	var gb: float = hw - 0.05
+	var panes: Array = glazing(style)
+	var first_side: int = 1 if bool(d["cargo"]) else 2
+	var out: Array = []
+	for si in 2:
+		var sx: float = -1.0 if si == 0 else 1.0
+		for rear in [false, true]:
+			var z0: float = cab_f if not rear else bz
+			var z1: float = bz if not rear else minf(cab_b, quarter_z(style))
+			if z1 - z0 < 0.2:
+				continue
+			var boxes: Array = []
+			for sg in steps:
+				var a: float = maxf(float(sg[0]), z0)
+				var b: float = minf(float(sg[1]), z1)
+				var y0: float = float(sg[2])
+				if b - a < 0.005 or belt - y0 < 0.005:
+					continue
+				boxes.append([Vector3(0.06, belt - y0, b - a), Vector3(sx * (hw - 0.03), (belt + y0) * 0.5, (a + b) * 0.5)])
+			var pi: int = first_side + si * 2 + (1 if rear else 0)
+			var pane: Array = panes[pi] if pi < panes.size() else []
+			if rear and pane.size() == 4:
+				# only as far back as the door goes
+				var zb: float = minf(z1, (pane[1] as Vector3).z)
+				var zt: float = minf(z1, (pane[2] as Vector3).z)
+				pane = [pane[0], Vector3((pane[1] as Vector3).x, (pane[1] as Vector3).y, zb),
+					Vector3((pane[2] as Vector3).x, (pane[2] as Vector3).y, zt), pane[3]]
+			out.append({"side": sx, "rear": rear, "z0": z0, "z1": z1,
+				"hinge": Vector3(sx * hw, (lo + belt) * 0.5, z0),
+				"boxes": boxes,
+				"strip": [Vector3(0.03, 0.03, z1 - z0), Vector3(sx * (gb + 0.01), belt + 0.01, (z0 + z1) * 0.5)],
+				"handle": [Vector3(0.03, 0.04, 0.16), Vector3(sx * (hw + 0.01), belt - 0.12,
+					lerpf(z0, z1, 0.72))],
+				"pane": pane})
+	return out
+
+## A door's own mesh, about its hinge.
+static func door_mesh(style: String, paint: Color, g: Dictionary) -> ArrayMesh:
+	var key := "door|%s|%s|%s|%s" % [style, paint.to_html(false), str(g["side"]), str(g["rear"])]
+	if _cache.has(key):
+		return _cache[key]
+	var h: Vector3 = g["hinge"]
+	var st := MeshKit.begin()
+	st.set_color(paint)
+	for b in (g["boxes"] as Array):
+		MeshKit.box(st, b[0], (b[1] as Vector3) - h)
+	st.set_color(TRIM)
+	MeshKit.box(st, g["strip"][0], (g["strip"][1] as Vector3) - h)
+	MeshKit.box(st, g["handle"][0], (g["handle"][1] as Vector3) - h)
+	var m: ArrayMesh = MeshKit.finish(st, material())
+	_cache[key] = m
+	return m
 
 ## The lids of a car, as meshes about their hinges: [{kind, mesh, pivot,
 ## open}] each, the same for every car of one style and paint.
@@ -379,8 +719,32 @@ static func lids(style: String, paint: Color) -> Array:
 			for i in poly.size():
 				poly[i] = poly[i] - h
 			_extrude(st, poly, hw, hw)
+		var pane: Array = []
+		if g.has("upper"):
+			# the frame round the rear window: the sill under it, a rail up
+			# each side, and the top rail under the roof's edge
+			var up: Array = g["upper"]
+			var gb: float = hw - 0.05
+			var gr: float = hw - float(d["lean"])
+			var t0: Vector2 = up[0]
+			var t1: Vector2 = up[1]
+			var t2: Vector2 = up[2]
+			MeshKit.box(st, Vector3(gb * 2.0, 0.05, absf(t0.x - t1.x) + 0.05),
+				Vector3(0, t1.y - 0.01 - h.y, (t0.x + t1.x) * 0.5 - h.x))
+			MeshKit.box(st, Vector3(gr * 2.0 + 0.02, 0.05, 0.07), Vector3(0, t2.y - 0.03 - h.y, t2.x - h.x + 0.02))
+			for sx in [-1.0, 1.0]:
+				var a := Vector3(sx * gb, t1.y, t1.x) - Vector3(0, h.y, h.x)
+				var b := Vector3(sx * gr, t2.y, t2.x) - Vector3(0, h.y, h.x)
+				var inw := Vector3(-sx * 0.07, 0, 0)
+				var n := Vector3(sx, 0, 0)
+				MeshKit.quad_n(st, a, b, b + inw, a + inw, (b - a).cross(Vector3.RIGHT).normalized() * -1.0)
+				MeshKit.quad_n(st, a, b, b + Vector3(0, 0, 0.04), a + Vector3(0, 0, 0.04), n)
+			# and the glass in it, the rear window `glazing` has
+			var q: Array = glazing(style)[1]
+			for v in q:
+				pane.append((v as Vector3) - Vector3(0, h.y, h.x))
 		out.append({"kind": g["kind"], "mesh": MeshKit.finish(st, material()),
-			"pivot": Vector3(0, h.y, h.x), "open": g["open"]})
+			"pivot": Vector3(0, h.y, h.x), "open": g["open"], "pane": pane})
 	_lid_cache[key] = out
 	return out
 
@@ -529,29 +893,89 @@ static func _extrude(st: SurfaceTool, poly: PackedVector2Array, w0: float, w1: f
 		thick.append(lerpf(w0, w1, t))
 	MeshKit.prism(st, poly, Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0), thick)
 
-## A wheel on the axle across x: the tyre, and the hub on the side `side` faces.
+## A wheel on the axle across x, its face to the side `side` faces: a tyre
+## with its shoulders and sidewalls, the rim's lip and its barrel, five
+## spokes from the hub, the brake disc and its caliper behind them, the
+## centre cap and the nuts.
 static func _wheel(st: SurfaceTool, c: Vector3, r: float, w: float, side: float) -> void:
-	var seg := 14
+	var seg := 16
 	var hx: float = w * 0.5
-	st.set_color(TYRE)
-	for k in seg:
-		var a0: float = TAU * float(k) / float(seg)
-		var a1: float = TAU * float(k + 1) / float(seg)
-		var d0 := Vector3(0, sin(a0), cos(a0))
-		var d1 := Vector3(0, sin(a1), cos(a1))
-		var n := (d0 + d1).normalized()
-		MeshKit.quad_n(st, c + d0 * r + Vector3(-hx, 0, 0), c + d1 * r + Vector3(-hx, 0, 0),
-			c + d1 * r + Vector3(hx, 0, 0), c + d0 * r + Vector3(hx, 0, 0), n)
-		# the tyre's wall, and the wheel inside it
-		var o := Vector3(side * hx, 0, 0)
-		var nn := Vector3(side, 0, 0)
-		st.set_color(TYRE)
-		MeshKit.quad_n(st, c + o + d0 * r, c + o + d1 * r, c + o + d1 * r * 0.66, c + o + d0 * r * 0.66, nn)
-		st.set_color(HUB)
-		MeshKit.tri_n(st, c + o * 1.02, c + o * 1.02 + d0 * r * 0.66, c + o * 1.02 + d1 * r * 0.66, nn)
-		st.set_color(TYRE)
-		var oi := -o
-		MeshKit.quad_n(st, c + oi + d0 * r, c + oi + d1 * r, c + oi, c + oi, -nn)
+	var rim: float = r * 0.68
+	# the tyre, in (across, out from the axle) from the inner rim round the
+	# tread to the outer: inside the wheel on the left
+	_lathe(st, c, side, seg, TYRE, [Vector2(-hx * 0.80, rim), Vector2(-hx, r * 0.80), Vector2(-hx * 0.90, r * 0.95),
+		Vector2(-hx * 0.70, r), Vector2(hx * 0.70, r), Vector2(hx * 0.90, r * 0.95), Vector2(hx, r * 0.80),
+		Vector2(hx * 0.84, rim)])
+	# the rim: its lip, and the barrel going in behind the spokes
+	_lathe(st, c, side, seg, HUB, [Vector2(hx * 0.84, rim), Vector2(hx * 0.88, rim * 0.95),
+		Vector2(hx * 0.80, rim * 0.90)])
+	_lathe(st, c, side, seg, RIM_IN, [Vector2(hx * 0.80, rim * 0.90), Vector2(-hx * 0.50, rim * 0.90)])
+	# the back of the wheel, dark, behind everything
+	_lathe(st, c, side, seg, TYRE, [Vector2(-hx * 0.50, rim * 0.90), Vector2(-hx * 0.50, 0.0)])
+	# the brake disc and the caliper over its top
+	_lathe(st, c, side, seg, DISC, [Vector2(-hx * 0.15, rim * 0.80), Vector2(-hx * 0.15, rim * 0.25)])
+	var cal := Vector3(side * -hx * 0.05, rim * 0.62, -rim * 0.20)
+	_box_x(st, c, side, cal, Vector3(hx * 0.45, rim * 0.28, rim * 0.40), CALIPER)
+	# five spokes, from the hub to the rim
+	var face: float = hx * 0.62
+	for k in 5:
+		var a: float = TAU * float(k) / 5.0
+		var dr := Vector3(0, sin(a), cos(a))
+		var tg := Vector3(0, cos(a), -sin(a))
+		var p0: Vector3 = dr * rim * 0.22
+		var p1: Vector3 = dr * rim * 0.88
+		var w0: float = rim * 0.13
+		var w1: float = rim * 0.08
+		var front := Vector3(face, 0, 0)
+		var back := Vector3(face - hx * 0.35, 0, 0)
+		var q: Array = [p0 - tg * w0, p1 - tg * w1, p1 + tg * w1, p0 + tg * w0]
+		_quad_x(st, c, side, [q[0] + front, q[1] + front, q[2] + front, q[3] + front], Vector3(1, 0, 0), HUB)
+		_quad_x(st, c, side, [q[0] + front, q[1] + front, q[1] + back, q[0] + back], -tg, RIM_IN)
+		_quad_x(st, c, side, [q[3] + front, q[2] + front, q[2] + back, q[3] + back], tg, RIM_IN)
+	# the hub, the cap in it and the nuts round it
+	_lathe(st, c, side, seg, HUB, [Vector2(face, rim * 0.26), Vector2(face + hx * 0.06, rim * 0.18),
+		Vector2(face + hx * 0.06, 0.0)])
+	for k in 5:
+		var a2: float = TAU * (float(k) + 0.5) / 5.0
+		var at := Vector3(face + hx * 0.07, sin(a2) * rim * 0.21, cos(a2) * rim * 0.21)
+		_box_x(st, c, side, at, Vector3(hx * 0.06, rim * 0.05, rim * 0.05), RIM_IN)
+
+const RIM_IN := Color(0.32, 0.33, 0.34)
+const DISC := Color(0.45, 0.43, 0.41)
+const CALIPER := Color(0.55, 0.12, 0.10)
+
+## Turned about the axle (x) at `c`: `prof` in (across, out from the axle),
+## the outside of the solid on its left; `side` turns it to face -x.
+static func _lathe(st: SurfaceTool, c: Vector3, side: float, seg: int, col: Color, prof: Array) -> void:
+	st.set_color(col)
+	for i in prof.size() - 1:
+		var p0: Vector2 = prof[i]
+		var p1: Vector2 = prof[i + 1]
+		var d: Vector2 = p1 - p0
+		var n2 := Vector2(-d.y, d.x).normalized()
+		for k in seg:
+			var a0: float = TAU * float(k) / float(seg)
+			var a1: float = TAU * float(k + 1) / float(seg)
+			var r0 := Vector3(0, sin(a0), cos(a0))
+			var r1 := Vector3(0, sin(a1), cos(a1))
+			var rm: Vector3 = (r0 + r1).normalized()
+			var n := Vector3(n2.x * side, 0, 0) + rm * n2.y
+			var xa := Vector3(p0.x * side, 0, 0)
+			var xb := Vector3(p1.x * side, 0, 0)
+			MeshKit.quad_n(st, c + xa + r0 * p0.y, c + xa + r1 * p0.y, c + xb + r1 * p1.y, c + xb + r0 * p1.y,
+				n.normalized() if n.length() > 0.001 else Vector3(side, 0, 0))
+
+## A quad in the wheel's own frame (x out of its face), turned to `side`.
+static func _quad_x(st: SurfaceTool, c: Vector3, side: float, q: Array, n: Vector3, col: Color) -> void:
+	st.set_color(col)
+	var m := Vector3(side, 1, 1)
+	MeshKit.quad_n(st, c + (q[0] as Vector3) * m, c + (q[1] as Vector3) * m, c + (q[2] as Vector3) * m,
+		c + (q[3] as Vector3) * m, n * m)
+
+## A box in the wheel's own frame, turned to `side`.
+static func _box_x(st: SurfaceTool, c: Vector3, side: float, at: Vector3, size: Vector3, col: Color) -> void:
+	st.set_color(col)
+	MeshKit.box(st, size, c + at * Vector3(side, 1, 1))
 
 ## A pillar on side `sx` (-1 or 1) of the glass: a strip `wide` along the line
 ## from `a` to `b`, behind it (`align` 1), in front (-1) or across it (0),

@@ -12,9 +12,7 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	# receiver: a steel box with a rounded top edge
 	GunModel.slab(m, GunModel._p([0.030, -0.046, 0.030, 0.014, 0.014, 0.024, -0.130, 0.024, -0.142, 0.012,
 		-0.142, -0.046]), 0.021)
-	GunModel.blk(m, Vector3(0.010, 0.005, 0.06), Vector3(0, -0.075, -0.004))
-	GunModel.blk(m, Vector3(0.010, 0.030, 0.006), Vector3(0, -0.060, -0.034))
-	GunModel.blk(m, Vector3(0.004, 0.018, 0.006), Vector3(0, -0.058, 0.002))
+	GunModel.trigger_guard(m, -0.052)
 	GunModel.blk(m, Vector3(0.010, 0.005, 0.07), Vector3(0, -0.049, 0.0))
 	# barrel and the magazine tube under it, the cap on its end
 	GunModel.tube(m, 0.0115, 0.0115, -0.142, -ln - 0.02, Vector3(0, 0.004, 0), 10)

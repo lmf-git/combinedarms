@@ -45,6 +45,8 @@ var clouds: CloudShell
 var atmo: Atmosphere
 ## The moon: see `Moon` for why it is not where it is.
 var moon: Moon
+var solar: SolarSystem
+var _away_was := ""
 var weather: Weather
 var _env: Environment
 var _sun: DirectionalLight3D
@@ -457,6 +459,10 @@ func _ready() -> void:
 	moon.name = "Moon"
 	add_child(moon)
 	moon.build()
+	solar = SolarSystem.new()
+	solar.name = "SolarSystem"
+	add_child(solar)
+	solar.build()
 	_mark.call("planet")
 	roster_view = RosterView.new()
 	roster_view.net = net
@@ -847,6 +853,12 @@ func _set_preview(id: String) -> void:
 const SHADOW_FAR := 2600.0
 const SHADOW_NEAR := 900.0
 
+## Which way the sun is from here, in the world's frame: where its light comes
+## from. Straight up if there is no sun yet.
+func sun_toward() -> Vector3:
+	return _sun.global_transform.basis.z if is_instance_valid(_sun) else Vector3.UP
+
+
 func _shadow_reach() -> void:
 	var vc: Camera3D = get_viewport().get_camera_3d()
 	if vc == null or not is_instance_valid(_sun):
@@ -1127,6 +1139,10 @@ func _tick_world(delta: float) -> void:
 				# is carried at a fraction of it.
 				if is_instance_valid(moon) and is_instance_valid(_sun):
 					moon.follow(vc, _sun.global_transform.basis.z)
+				# and the other planets, at the same reach
+				if is_instance_valid(solar) and is_instance_valid(_sun):
+					solar.visiting = Sim.away
+					solar.follow(vc, _sun.global_transform.basis.z)
 		# The same for the cloud: its mesh is only which pixels get to ask.
 		if is_instance_valid(clouds):
 			clouds.follow(get_viewport().get_camera_3d())
@@ -1134,6 +1150,16 @@ func _tick_world(delta: float) -> void:
 	# and the air and the cloud put away for the satellite view's clear air
 	# (only when it changes: the planet tests hide them themselves)
 	var clear: bool = SatView.clear_air and is_instance_valid(sat_view) and sat_view.active()
+	# out at another planet: home, its moon, its air and its cloud put away
+	if Sim.away != _away_was:
+		_away_was = Sim.away
+		var home: bool = Sim.away == ""
+		for n in [planet, moon, atmo, clouds]:
+			if is_instance_valid(n):
+				(n as Node3D).visible = home
+		_air_cleared = not home
+	if Sim.away != "":
+		clear = true
 	if clear != _air_cleared:
 		_air_cleared = clear
 		if is_instance_valid(atmo):
@@ -1374,6 +1400,8 @@ func _start(id: String, mission: String) -> void:
 			missions.setup_launch("orbital")
 		"moon":
 			missions.setup_launch("lunar")
+		"starship":
+			missions.setup_launch("starship")
 		"strike":
 			missions.setup_strike()
 		"free":

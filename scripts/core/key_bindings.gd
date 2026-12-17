@@ -102,6 +102,9 @@ func install() -> void:
 	_add(&"grenade",      [_key(KEY_G)])
 	# X is the wheel brakes in a cockpit
 	_add(&"flashbang",    [_key(KEY_X)])
+	# the equipment -- a claymore, a mine, C4: a tap sets one down or throws
+	# it, holding it sets off the C4 he has out. Y is nothing anywhere else.
+	_add(&"equipment",    [_key(KEY_Y)])
 	# the knife: T cycles targets in a cockpit and does nothing on foot. It
 	# was B, which on foot is also the binoculars (`bay`): every press put
 	# them up and, a frame later, the swing took them down again, and all

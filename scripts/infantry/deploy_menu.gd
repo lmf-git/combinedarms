@@ -44,6 +44,8 @@ var _name_edit: LineEdit
 var _primary: OptionButton
 var _second: OptionButton
 var _side: OptionButton
+## The class's equipment (`Charge`).
+var _equip: OptionButton
 ## Which of the three is on the bench: 0 the primary, 1 the second, 2 the
 ## sidearm.
 var _bench := 0
@@ -316,9 +318,9 @@ func _refresh_class_cards() -> void:
 		(d["name"] as Label).text = String(c["name"])
 		(d["art"] as WeaponArt).ids = [String(c["primary"]), String(c["second"])]
 		(d["art"] as WeaponArt).queue_redraw()
-		(d["weapons"] as Label).text = "%s  +  %s  +  %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
+		(d["weapons"] as Label).text = "%s  +  %s  +  %s  +  %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
 			String(Firearm.spec(String(c["second"]))["name"]),
-			String(Firearm.spec(Firearm.sidearm_of(c))["name"])]
+			String(Firearm.spec(Firearm.sidearm_of(c))["name"]), String(Charge.NAMES[Charge.of(c)])]
 		(d["note"] as Label).text = String(c.get("note", ""))
 		var on: bool = i == CqbMatch.class_pick
 		var b: Button = _class_btns[i]
@@ -346,6 +348,19 @@ func _build_gunsmith_page() -> Control:
 	_primary = _choice(left, "PRIMARY", LONG)
 	_second = _choice(left, "SECOND", SECOND)
 	_side = _choice(left, "SIDEARM", Firearm.SIDEARMS)
+	var erow := HBoxContainer.new()
+	left.add_child(erow)
+	var el := _label("EQUIP", 12, DIM)
+	el.custom_minimum_size = Vector2(70, 0)
+	erow.add_child(el)
+	_equip = OptionButton.new()
+	_equip.custom_minimum_size = Vector2(210, 32)
+	_equip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	erow.add_child(_equip)
+	for ek in Charge.KINDS:
+		_equip.add_item(String(Charge.NAMES[ek]))
+		_equip.set_item_tooltip(_equip.item_count - 1, String(Charge.NOTES[ek]))
+	_equip.item_selected.connect(_equip_changed)
 	left.add_child(_label("ON THE BENCH", 12, DIM))
 	var bench := HBoxContainer.new()
 	bench.add_theme_constant_override("separation", 6)
@@ -722,6 +737,7 @@ func _pick(i: int) -> void:
 	_primary.select(maxi(LONG.find(String(c["primary"])), 0))
 	_second.select(maxi(SECOND.find(String(c["second"])), 0))
 	_side.select(maxi(Firearm.SIDEARMS.find(Firearm.sidearm_of(c)), 0))
+	_equip.select(maxi(Charge.KINDS.find(Charge.of(c)), 0))
 	_name_edit.text = String(c["name"])
 	_filling = false
 	_note.text = String(c.get("note", ""))
@@ -785,6 +801,16 @@ func _to_bench(which: int) -> void:
 	_choke.disabled = not shot
 	_load.disabled = not shot
 	_show_stats(c)
+
+## A different piece of equipment was chosen for the class.
+func _equip_changed(i: int) -> void:
+	if _filling:
+		return
+	var c: Dictionary = CqbMatch.kit_classes()[CqbMatch.class_pick]
+	c["equip"] = Charge.KINDS[clampi(i, 0, Charge.KINDS.size() - 1)]
+	_note.text = String(Charge.NOTES[c["equip"]])
+	_refresh_class_cards()
+	_refresh_summary()
 
 ## A different weapon was chosen for one of the two slots.
 func _weapon_changed() -> void:

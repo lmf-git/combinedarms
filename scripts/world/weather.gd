@@ -684,6 +684,14 @@ func thin_air(env: Environment, alt: float, psm: ShaderMaterial = null) -> void:
 		var rr: float = Sim.PLANET_R * Sim.view_scale / (Sim.PLANET_R + maxf(alt, 0.0))
 		psm.set_shader_parameter("horizon_dip", -sqrt(maxf(1.0 - rr * rr, 0.0)))
 		psm.set_shader_parameter("space_k", smoothstep(80000.0, 600000.0, alt))
+		# Out at another planet (`Sim.away`): only space, all the way round.
+		# The home planet's horizon is not there to start a ground at, and
+		# the dim backdrop is the colour of home's air.
+		if Sim.away != "":
+			psm.set_shader_parameter("top_colour", Color.BLACK)
+			psm.set_shader_parameter("horizon_colour", Color.BLACK)
+			psm.set_shader_parameter("horizon_dip", -1.0)
+			psm.set_shader_parameter("space_k", 1.0)
 	if env == null:
 		return
 	# The usual exponential atmosphere: about eight and a half kilometres to an

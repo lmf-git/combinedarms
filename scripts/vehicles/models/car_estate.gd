@@ -9,5 +9,5 @@ const SPEC := {"faction": "civil", "name": "Estate car", "class": "lav", "civil"
 			 "style": "estate", "hull": Color(0.20, 0.27, 0.40),
 			 "hp": 34.0, "power": 100_000.0, "top": 50.0, "gun": 0.0, "reach": 0.0,
 			 "muzzle": 0.0, "reload": 0.0, "blast": 0.0, "mass": 1500.0,
-			 "chassis": {"len": 4.65, "wide": 1.82, "tall": 1.48, "wb": 2.70,
+			 "chassis": {"len": 4.85, "wide": 1.82, "tall": 1.48, "wb": 2.82,
 					 "track": 0.80, "r": 0.32, "mount": "car"}}

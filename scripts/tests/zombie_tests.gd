@@ -47,6 +47,27 @@ func parse_arg(a: String) -> bool:
 	if a == "--cqbdie":
 		_cd = true
 		return true
+	if a.begins_with("--scopehit="):
+		_sch = a.substr(11)
+		return true
+	if a.begins_with("--pistolshot="):
+		_pss = a.substr(13)
+		return true
+	if a == "--leavecar":
+		_lvc = true
+		return true
+	if a.begins_with("--carsync="):
+		_csy = a.substr(10)
+		return true
+	if a.begins_with("--carwreck="):
+		_cwr = a.substr(11)
+		return true
+	if a.begins_with("--carparts="):
+		_crs = a.substr(11)
+		return true
+	if a.begins_with("--chargetest="):
+		_cht = a.substr(13)
+		return true
 	if a.begins_with("--clothshot="):
 		_cls = a.substr(12)
 		return true
@@ -1173,6 +1194,979 @@ func _shot_shot_run(dir: String) -> void:
 		await _photo(dir, "shot_%s_%dm" % [cases[i][0], int(cases[i][4])], ch + (-fg.global_basis.z).normalized() * 0.9
 			+ Vector3(0, 0.05, 0), ch)
 	print("[shot] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --scopehit
+## On a sniper's scope, a man far off shot: with the weapon camera off and
+## then on, what he is drawn as and whether anything X-rayed is left about
+## him -- the screen as the player sees it, photographed after each.
+## --preset=zombies:foot --scopehit=DIR (windowed).
+var _sch := ""
+
+func tick_scope_hit() -> void:
+	if _sch == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _sch
+	_sch = ""
+	_scope_run(dir)
+
+func _grab(dir: String, nm: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
+
+func _scope_state(z: Variant, tag: String) -> String:
+	var wv: int = 0
+	for c in world.get_children():
+		if c is WoundView:
+			wv += 1
+	if not is_instance_valid(z):
+		return "[scope] %s: gone, %d x-ray views" % [tag, wv]
+	var f: Pilot = (z as Zombie).body
+	var ins: int = 0
+	var shown: int = 0
+	for n in f.find_children("Inside", "MeshInstance3D", true, false):
+		ins += 1
+		if (n as Node3D).is_visible_in_tree():
+			shown += 1
+	return "[scope] %s: alive %s, skinned %s, insides %d (%d shown), %d holes, %d x-ray views, riding %s" % [tag,
+		str((z as Zombie).alive), str(f._skinned), ins, shown, f.holes.size(), wv,
+		str(is_instance_valid(world.cam.weapon_cam))]
+
+func _scope_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 30:
+		await world.get_tree().physics_frame
+	var zl = world.zombie_land
+	zl.set_process(false)
+	for z in zl.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	var w: Walker = world.walker
+	var sn: int = Firearm.index_of("sniper")
+	w.slots[0] = sn
+	w._rounds[sn] = 5
+	w._take_up(sn)
+	var g: Dictionary = Firearm.KIT[sn]
+	var best_yaw := 0.0
+	var reach := 0.0
+	for k in 36:
+		var yv: float = TAU * float(k) / 36.0
+		var e0: Vector3 = w.global_position + Vector3(0, 1.6, 0)
+		var r0: float = Firearm.sight_range(e0, Vector3(-sin(yv), 0.0, -cos(yv)), 400.0)
+		if r0 > reach:
+			reach = r0
+			best_yaw = yv
+	var dist: float = clampf(reach - 20.0, 60.0, 160.0)
+	print("[scope] %.0f m of open line, the man at %.0f m" % [reach, dist])
+	var fwd := Vector3(-sin(best_yaw), 0.0, -cos(best_yaw))
+	w.yaw = best_yaw
+	w.hold_ads = true
+	for i in 120:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	for cam_on in [false, true]:
+		world.weapon_cam_on = cam_on
+		var zat: Vector3 = w.global_position + fwd * (dist + (0.0 if not cam_on else 4.0))
+		var z: Zombie = _held_zombie(zat)
+		var clear: float = Firearm.sight_range(w.global_position + Vector3(0, 1.6, 0),
+			((zat + Vector3(0, 1.3, 0)) - (w.global_position + Vector3(0, 1.6, 0))).normalized(), dist + 10.0)
+		print("[scope] clear line %.0f m of %.0f" % [clear, dist])
+		z.health = 400.0
+		z.set_process(false)
+		for i in 60:
+			await world.get_tree().physics_frame
+		var aim: Vector3 = z.body.torso.global_position + Vector3(0, 0.25, 0)
+		var eye: Vector3 = w.cam.global_position
+		w.pitch = asin(clampf((aim - eye).normalized().y, -1.0, 1.0))
+		for i in 40:
+			await world.get_tree().process_frame
+		var tag := "cam %s" % ("on" if cam_on else "off")
+		await _grab(dir, "%s_before" % tag.replace(" ", "_"))
+		print(_scope_state(z, tag + " before"))
+		eye = w.cam.global_position
+		var hp0: float = _hp(z)
+		var shots: Array = []
+		var was_watch: Callable = Effects.round_watch
+		Effects.round_watch = func(shot: Node3D, shooter: Node) -> void:
+			shots.append(shot)
+			if was_watch.is_valid():
+				was_watch.call(shot, shooter)
+		Firearm.fire(world, w, w.team if "team" in w else 0, g, eye + (aim - eye).normalized() * 0.5,
+			(aim - eye).normalized(), 0.0)
+		Effects.round_watch = was_watch
+		var last := Vector3.INF
+		var saw_xray := false
+		var back_on := false
+		for i in 900:
+			await world.get_tree().process_frame
+			for sh in shots:
+				if is_instance_valid(sh):
+					last = (sh as Node3D).global_position
+			for c in world.get_children():
+				if c is WoundView:
+					saw_xray = true
+			if saw_xray and not shots.is_empty() and is_instance_valid(shots[0]) \
+					and world.cam.weapon_cam == shots[0]:
+				if not back_on:
+					await _grab(dir, "%s_back_on_round" % tag.replace(" ", "_"))
+				back_on = true
+			if i == 40 or i == 120:
+				await _grab(dir, "%s_%d" % [tag.replace(" ", "_"), i])
+				print(_scope_state(z, "%s +%d" % [tag, i]))
+		# and once everything has had time to go
+		for i in 300:
+			await world.get_tree().process_frame
+			if not is_instance_valid(world.cam.weapon_cam) and i > 120:
+				break
+		await _grab(dir, "%s_after" % tag.replace(" ", "_"))
+		var ztc: Vector3 = z.body.torso.global_position if is_instance_valid(z) else Vector3.ZERO
+		print("[scope] %s: %d rounds; last seen %s, %.2f m from his chest line (aim %s, torso %s)" % [tag, shots.size(),
+			str(last), Geometry3D.get_closest_point_to_segment(aim, eye, last).distance_to(aim) if last != Vector3.INF else -1.0,
+			str(aim), str(ztc)])
+		print("[scope] %s: x-ray %s, then back on the round %s" % [tag, str(saw_xray), str(back_on)])
+		if cam_on and not (saw_xray and back_on):
+			bad.append("the camera did not go back onto the round out of him")
+		if not cam_on and saw_xray:
+			bad.append("an x-ray with the weapon camera off")
+		var st: String = _scope_state(z, tag + " after")
+		print(st)
+		if _hp(z) >= hp0:
+			bad.append("%s: the round did not hit him" % tag)
+		if not st.contains(" 0 x-ray"):
+			bad.append("%s: an x-ray view left" % tag)
+		if is_instance_valid(z):
+			z.queue_free()
+		for i in 30:
+			await world.get_tree().physics_frame
+	world.weapon_cam_on = false
+	print("[scope] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --pistolshot
+## The hand guns and two rifles close up, from the right: as they rest, and
+## worked -- the slide (or the bolt) back, the trigger pulled, the hammer
+## down, the magazine out of it with its rounds in it:
+## --preset=zombies:foot --pistolshot=DIR (windowed).
+var _pss := ""
+
+func tick_pistol_shot() -> void:
+	if _pss == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _pss
+	_pss = ""
+	_pistol_run(dir)
+
+func _pistol_run(dir: String) -> void:
+	for i in 30:
+		await world.get_tree().physics_frame
+	world.zombie_land.set_process(false)
+	var bad: Array = []
+	var anchor: Node3D = world.tank
+	if is_instance_valid(world.walker):
+		anchor = world.walker
+	var base: Vector3 = anchor.global_position + Vector3(0, 40, 0)
+	for vid in ["pistol", "glock", "m1911", "deagle", "makarov", "fiveseven", "qsz92", "revolver", "carbine", "ak",
+			"aa20", "aa20:buck4", "aa20:bird", "aa20:slug", "aa20:drum:slug", "shotgun:bird"]:
+		var bits: PackedStringArray = String(vid).split(":")
+		var id: String = bits[0]
+		var g: Dictionary = Firearm.seat_hand(Firearm.spec(id).duplicate())
+		if bits.has("drum"):
+			g["drum"] = true
+			g["mag"] = 20
+		for ld in Firearm.LOADS:
+			if bits.has(ld):
+				Firearm.fit_load(g, ld)
+		id = String(vid).replace(":", "_")
+		var gn: Node3D = Firearm.build(g)
+		world.add_child(gn)
+		gn.global_position = base
+		var hand: bool = g.get("hand", false)
+		var far: float = 0.30 if hand else 0.75
+		var mid := Vector3(0, -0.01, -0.03 if hand else -0.12)
+		var parts: Array = []
+		for nm in ["Slide", "Trigger", "Hammer", "Bolt", "Mag/Rounds"]:
+			if gn.get_node_or_null(nm) != null:
+				parts.append(nm)
+		var rm := gn.get_node_or_null("Mag/Rounds") as MultiMeshInstance3D
+		print("[guns] %s: moving %s, %d rounds drawn" % [id, str(parts),
+			rm.multimesh.instance_count if rm != null else 0])
+		if id == "revolver" and (gn.get_node_or_null("Crane/Cylinder/Rounds") == null):
+			bad.append("the revolver's cylinder has no rounds in it")
+		if id.begins_with("aa20") and not id.contains("drum") and rm == null:
+			bad.append("no shells in the AA-20's box")
+		if hand and id != "revolver" and (gn.get_node_or_null("Slide") == null or rm == null):
+			bad.append("%s has no slide or no rounds" % id)
+		if gn.get_node_or_null("Trigger") == null:
+			bad.append("%s has no trigger of its own" % id)
+		await _photo(dir, "%s_rest" % id, base + mid + Vector3(far, 0.03, 0), base + mid)
+		if id in ["revolver", "deagle"]:
+			await _photo(dir, "%s_left" % id, base + mid + Vector3(-far, 0.03, 0), base + mid)
+			await _photo(dir, "%s_quarter" % id, base + mid + Vector3(far * 1.1, 0.10, -far * 1.1), base + mid)
+		var sl := gn.get_node_or_null("Slide") as Node3D
+		if sl != null:
+			sl.position.z = Pilot.SLIDE_TRAVEL
+		var bo := gn.get_node_or_null("Bolt") as Node3D
+		if bo != null:
+			bo.position.z = Pilot.BOLT_TRAVEL
+		var trg := gn.get_node_or_null("Trigger") as Node3D
+		if trg != null:
+			trg.rotation.x = -0.30
+		var hm := gn.get_node_or_null("Hammer") as Node3D
+		if hm != null:
+			hm.rotation.x = -0.85
+		var mg := gn.get_node_or_null("Mag") as Node3D
+		if mg != null:
+			mg.position = Vector3(0, -0.07, 0.02) if hand else Vector3(0, -0.10, 0)
+		var crn := gn.get_node_or_null("Crane") as Node3D
+		if crn != null:
+			crn.rotation.z = Pilot.CRANE_OPEN
+			(gn.get_node("Crane/Cylinder/Rounds") as Node3D).position.z = 0.024
+		await _photo(dir, "%s_worked" % id, base + mid + Vector3(far, 0.03, 0), base + mid)
+		if crn != null:
+			await _photo(dir, "%s_open_left" % id, base + mid + Vector3(-far, 0.06, -0.05), base + mid)
+		gn.queue_free()
+	print("[guns] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --leavecar
+## FREE FLIGHT in a car: out of it with U, beside it -- not across the field
+## by an aeroplane: --mission=free --jet=veh:car_saloon --leavecar (windowed).
+var _lvc := false
+var _lvc_t := 0.0
+
+func tick_leave_car(delta: float) -> void:
+	if not _lvc:
+		return
+	_lvc_t += delta
+	if _lvc_t < 8.0:
+		return
+	_lvc = false
+	_leave_run()
+
+func _leave_run() -> void:
+	var car = world.tank
+	var pl: Node3D = world.player if is_instance_valid(world.player) else null
+	if car != null:
+		print("[leave] in %s at %s; aircraft %s at %s; on foot %s" % [car.kind, str(car.global_position),
+			str(pl.name) if pl != null else "-", str(pl.global_position) if pl != null else "-", str(world.on_foot)])
+	if car == null:
+		print("[leave] RESULT: FAILED -- not in a car")
+		world.get_tree().quit()
+		return
+	var at: Vector3 = car.global_position
+	# U, as the keyboard does it
+	harness._press(KEY_U)
+	for i in 120:
+		await world.get_tree().physics_frame
+	var w: Node3D = world.walker
+	var d: float = w.global_position.distance_to(at) if is_instance_valid(w) else INF
+	print("[leave] walker at %s, %.1f m from where the car was; car now at %s" % [
+		str(w.global_position if is_instance_valid(w) else Vector3.ZERO), d, str(car.global_position)])
+	print("[leave] RESULT: %s" % ("ok" if d < 5.0 else "FAILED -- out %.0f m away" % d))
+	world.get_tree().quit()
+#endregion
+
+#region --carsync
+## A car's damage as another machine in a match sees it, in one process: this
+## machine's car is the driver's, a second of the same kind and paint stands
+## for his car as a ghost on someone else's screen (`CarSync`), and every
+## event the first sends is played on the second. Hard knocks front and side
+## (the frame kinked and bowed), a bumper torn off by dragging, a door shot
+## off, a lamp out: the two must come out the same, and a third built late
+## and caught up from the log alone, played twice, the same again:
+## --preset=zombies:foot --carsync=DIR (windowed).
+var _csy := ""
+
+class NetStub extends Node:
+	var active := true
+	var my_id := 1
+	var world: Node = null
+	var veh_ghosts := {}
+
+func tick_car_sync() -> void:
+	if _csy == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _csy
+	_csy = ""
+	_sync_run(dir)
+
+func _ghost_of(a: Tank, at: Vector3) -> Tank:
+	var b := Tank.new()
+	b.paint = a.paint
+	b.faction_look = a.faction_look
+	b.setup(a.team, a.kind)
+	b.set_meta("net_id", 2)
+	world.add_child(b)
+	b.global_transform = Transform3D(a.global_basis, at)
+	b.freeze = true
+	return b
+
+## The events `ev` as the machine with ghost id 2 gets them.
+func _as_remote(ev: Array) -> Array:
+	var o: Array = []
+	for e in ev:
+		var c: Array = (e as Array).duplicate()
+		if int(c[1]) == 1:
+			c[1] = 2
+		o.append(c)
+	return o
+
+## How far apart the two cars' damage is: [worst vertex in metres, what
+## differs besides].
+func _car_diff(a: Tank, b: Tank) -> Array:
+	var worst := 0.0
+	var ma: ArrayMesh = a.damage_fx._mesh
+	var mb: ArrayMesh = b.damage_fx._mesh
+	var other: Array = []
+	if (ma == null) != (mb == null):
+		return [INF, ["one body bent, the other not"]]
+	if ma != null:
+		for sfc in ma.get_surface_count():
+			var va: PackedVector3Array = ma.surface_get_arrays(sfc)[Mesh.ARRAY_VERTEX]
+			var vb: PackedVector3Array = mb.surface_get_arrays(sfc)[Mesh.ARRAY_VERTEX]
+			if va.size() != vb.size():
+				other.append("surface %d sizes" % sfc)
+				continue
+			for i in va.size():
+				worst = maxf(worst, va[i].distance_to(vb[i]))
+	if str(a.damage_fx._kink) != str(b.damage_fx._kink) or absf(a.damage_fx._bow - b.damage_fx._bow) > 1e-5:
+		other.append("frame %s %.3f vs %s %.3f" % [str(a.damage_fx._kink), a.damage_fx._bow,
+			str(b.damage_fx._kink), b.damage_fx._bow])
+	if str(a.wheel_tilt.keys()) != str(b.wheel_tilt.keys()) or absf(a.steer_pull - b.steer_pull) > 1e-5:
+		other.append("wheels")
+	var pa := CarParts.of(a)
+	var pb := CarParts.of(b)
+	for i in pa.parts.size():
+		if int(pa.parts[i]["state"]) != int(pb.parts[i]["state"]):
+			other.append("%s%+d %d vs %d" % [pa.parts[i]["kind"], int(pa.parts[i]["side"]),
+				int(pa.parts[i]["state"]), int(pb.parts[i]["state"])])
+	var da := CarPanels.of(a)
+	var db := CarPanels.of(b)
+	for i in da.doors.size():
+		if is_instance_valid(da.doors[i]["piv"]) != is_instance_valid(db.doors[i]["piv"]):
+			other.append("door %d" % i)
+	for i in da.lamps.size():
+		if bool(da.lamps[i]["broken"]) != bool(db.lamps[i]["broken"]):
+			other.append("lamp %d" % i)
+	return [worst, other]
+
+func _sync_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var zl = world.zombie_land
+	zl.set_process(false)
+	for z in zl.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	zl.zombies.clear()
+	var a: Tank = world.tank
+	a.health = 1.0e5
+	a.damage_fx.max_hp = 1.0e5
+	var bx: Vector3 = a.global_basis.x
+	var bz: Vector3 = a.global_basis.z
+	var b := _ghost_of(a, a.global_position + bx * 8.0)
+	b.health = 1.0e5
+	for i in 30:
+		await world.get_tree().physics_frame
+	b.damage_fx.max_hp = 1.0e5
+	var stub := NetStub.new()
+	stub.world = world
+	stub.veh_ghosts = {2: b}
+	CarSync.stand_in = stub
+	CarSync.out.clear()
+	var bad: Array = []
+	var cp := CarParts.of(a)
+	var pn := CarPanels.of(a)
+	# -- the knocks: head on, then the side, then the back corner
+	a.damage_fx.dent(cp.to_global(Vector3(0.1, 0.5, -2.4)), bz, 18.0, true)
+	a.damage_fx.dent(cp.to_global(Vector3(-1.0, 0.7, 0.3)), bx, 14.0, true)
+	a.damage_fx.dent(cp.to_global((cp.find("bumper", 1.0)["ends"][1] as Vector3) + Vector3(0, 0, 0.1)),
+		-bz - bx * 0.3, 12.0, true)
+	# -- a door shot off, a lamp shot out
+	pn._door_off(0, bx)
+	pn._break_lamp(pn.lamps[1])
+	# -- the back bumper dragged till it goes
+	var rb: Dictionary = cp.find("bumper", 1.0)
+	print("[sync] rear bumper state %d after its knock" % int(rb["state"]))
+	for i in 1200:
+		a.linear_velocity = -a.global_basis.z * 12.0 + Vector3(0, a.linear_velocity.y, 0)
+		await world.get_tree().physics_frame
+		if int(rb["state"]) == 2:
+			break
+	a.linear_velocity = Vector3.ZERO
+	# held still from here: a car that drives off and hits something more is
+	# a different car from the one being compared
+	a.freeze = true
+	var ev: Array = CarSync.take()
+	print("[sync] events sent: %s" % str(ev.map(func(e: Array) -> String:
+		return String(e[0]) + ("%.1f@%s" % [float(e[5]), str(e[3])] if String(e[0]) == "k" else ""))))
+	CarSync.apply(_as_remote(ev))
+	for i in 30:
+		await world.get_tree().physics_frame
+	var d1: Array = _car_diff(a, b)
+	print("[sync] ghost after the events: worst vertex %.4f m, else %s" % [float(d1[0]), str(d1[1])])
+	if float(d1[0]) > 0.002 or not (d1[1] as Array).is_empty():
+		bad.append("the ghost does not come out the same")
+	# -- one built late, caught up from the driver's log; then the log again
+	var c := _ghost_of(a, a.global_position - bx * 8.0)
+	c.health = 1.0e5
+	for i in 30:
+		await world.get_tree().physics_frame
+	c.damage_fx.max_hp = 1.0e5
+	stub.veh_ghosts = {2: c}
+	var late: Array = CarSync.take()
+	print("[sync] after the compare: %s" % str(late.map(func(e: Array) -> String:
+		return String(e[0]) + ("%.1f@%s" % [float(e[5]), str(e[3])] if String(e[0]) == "k" else ""))))
+	var hist: Array = _as_remote(CarSync.log_of(a))
+	CarSync.apply(hist)
+	for i in 10:
+		await world.get_tree().physics_frame
+	CarSync.apply(hist)
+	for i in 30:
+		await world.get_tree().physics_frame
+	var d2: Array = _car_diff(a, c)
+	print("[sync] late ghost from the log (%d events, played twice): worst vertex %.4f m, else %s" % [
+		hist.size(), float(d2[0]), str(d2[1])])
+	if float(d2[0]) > 0.002 or not (d2[1] as Array).is_empty():
+		bad.append("a late ghost is not caught up the same")
+	CarSync.stand_in = null
+	CarSync.out.clear()
+	# the frame, from the front and the side
+	# (the late copy, standing still: it carries the same damage)
+	var ctr: Vector3 = c.global_position + Vector3(0, 0.7, 0)
+	bx = c.global_basis.x
+	bz = c.global_basis.z
+	await _photo(dir, "kinked_front", ctr - bz * 5.5 - bx * 1.2 + Vector3(0, 0.2, 0), ctr - bz * 1.5)
+	await _photo(dir, "front_quarter", ctr - bz * 4.5 - bx * 3.5 + Vector3(0, 0.8, 0), ctr - bz * 1.0)
+	await _photo(dir, "bowed_side", ctr - bx * 6.0 + Vector3(0, 0.3, 0), ctr)
+	await _photo(dir, "top", ctr + Vector3(0, 7.0, 0) + bz * 0.01, ctr)
+	print("[sync] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --carwreck
+## A driven car knocked about: the exhaust smoking with the engine on, a front
+## corner hit so the bumper hangs, dragged until it tears off, a wheel bent
+## and pulling, a mirror folded then snapped, the exhaust knocked down:
+## --preset=zombies:foot --carwreck=DIR (windowed).
+var _cwr := ""
+
+func tick_car_wreck() -> void:
+	if _cwr == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _cwr
+	_cwr = ""
+	_wreck_run(dir)
+
+func _wreck_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var zl = world.zombie_land
+	zl.set_process(false)
+	for z in zl.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	zl.zombies.clear()
+	var car: Tank = world.tank
+	var bad: Array = []
+	var cp := CarParts.of(car)
+	if cp == null:
+		print("[wreck] RESULT: FAILED -- the car has no loose parts")
+		world.get_tree().quit()
+		return
+	car.health = 1.0e5
+	if car.damage_fx != null:
+		car.damage_fx.max_hp = 1.0e5
+	print("[wreck] %s: parts %s" % [car.kind, str(cp.parts.map(func(p: Dictionary) -> String:
+		return "%s%+d" % [p["kind"], int(p["side"])]))])
+	# engine running (he is in it): the exhaust smokes
+	for i in 60:
+		await world.get_tree().process_frame
+	print("[wreck] fumes with him in it: %s" % str(cp._fume_on))
+	if not cp._fume_on:
+		bad.append("no exhaust fumes with the engine running")
+	var ctr: Vector3 = car.global_position + Vector3(0, 0.6, 0)
+	var bx: Vector3 = car.global_basis.x
+	var bz: Vector3 = car.global_basis.z
+	await _photo(dir, "rear", ctr + bz * 5.0 + bx * 2.0 + Vector3(0, 0.6, 0), ctr + bz * 2.0)
+	await _photo(dir, "front", ctr - bz * 5.5 - bx * 2.5 + Vector3(0, 0.8, 0), ctr)
+	world.crew.leave_tank()
+	for i in 30:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.walker):
+		(world.walker as Node3D).global_position = car.global_position + bx * 30.0
+	# -- a front corner into a post at 12 m/s
+	var fb: Dictionary = cp.find("bumper", -1.0)
+	var corner: Vector3 = cp.to_global((fb["ends"][0] as Vector3) + Vector3(0, 0, -0.1))
+	car.damage_fx.dent(corner, bz + bx * 0.4, 12.0)
+	for i in 30:
+		await world.get_tree().physics_frame
+	print("[wreck] front corner hit: bumper state %d clips %s; wheels bent %s, pull %.3f rad" % [
+		int(fb["state"]), str(fb["hp"]), str(car.wheel_tilt.keys()), car.steer_pull])
+	if int(fb["state"]) != 1:
+		bad.append("the bumper does not hang after a corner hit")
+	if car.wheel_tilt.is_empty() or absf(car.steer_pull) < 0.001:
+		bad.append("no wheel bent by the corner hit")
+	for i in 90:
+		await world.get_tree().physics_frame
+	await _photo(dir, "bumper_hanging", ctr - bz * 4.5 - bx * 2.6 + Vector3(0, 0.3, 0), ctr - bz * 1.8)
+	# -- dragged along: sparks, and it tears off
+	var sparked := false
+	var off_at := -1.0
+	for i in 900:
+		car.linear_velocity = -car.global_basis.z * 12.0 + Vector3(0, car.linear_velocity.y, 0)
+		await world.get_tree().physics_frame
+		if cp._sparks != null and cp._sparks.emitting:
+			sparked = true
+		if int(fb["state"]) == 2:
+			off_at = i / 60.0
+			break
+	car.linear_velocity = Vector3.ZERO
+	print("[wreck] dragged: sparks %s, torn off after %.1f s" % [str(sparked), off_at])
+	if not sparked or off_at < 0.0:
+		bad.append("the hanging bumper does not drag and tear off")
+	for i in 60:
+		await world.get_tree().physics_frame
+	ctr = car.global_position + Vector3(0, 0.6, 0)
+	bx = car.global_basis.x
+	bz = car.global_basis.z
+	await _photo(dir, "bumper_gone", ctr - bz * 5.0 - bx * 2.5 + Vector3(0, 0.6, 0), ctr)
+	# -- a mirror: folded by a light knock, off with a hard one
+	var mr: Dictionary = cp.find("mirror", 1.0)
+	var mat: Vector3 = cp.to_global(mr["at"])
+	car.damage_fx.dent(mat, -bx, 4.5)
+	for i in 20:
+		await world.get_tree().physics_frame
+	var folded: int = mr["state"]
+	await _photo(dir, "mirror_folded", mat + bx * 1.4 - bz * 0.8 + Vector3(0, 0.3, 0), mat)
+	car.damage_fx.dent(mat, -bx, 9.0)
+	for i in 20:
+		await world.get_tree().physics_frame
+	print("[wreck] mirror: folded %s, then off %s" % [str(folded == 1), str(int(mr["state"]) == 2)])
+	if folded != 1 or int(mr["state"]) != 2:
+		bad.append("the mirror does not fold and then snap off")
+	# -- the exhaust: a hit low at the back
+	var ex: Dictionary = cp.find("exhaust")
+	var tail: Vector3 = cp.to_global(ex["ends"][1])
+	car.damage_fx.dent(tail + bz * 0.4, -bz, 11.0)
+	for i in 120:
+		await world.get_tree().physics_frame
+	print("[wreck] exhaust after a rear hit: state %d clips %s" % [int(ex["state"]), str(ex["hp"])])
+	if int(ex["state"]) == 0:
+		bad.append("the exhaust is not knocked loose by a hit at the back")
+	await _photo(dir, "exhaust_down", ctr + bz * 4.5 - bx * 2.5 + Vector3(0, 0.1, 0), tail)
+	print("[wreck] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --carparts
+## A car's parts, worked as a man works them: a door opened before he gets
+## in, the bonnet up and down, the lamps lit and shot out, a door shot off its
+## hinges, a bonnet torn off, a zombie at the front and at the side, a parked
+## street car's door opened, and the craters vehicles leave:
+## --preset=zombies:foot --carparts=DIR (windowed).
+var _crs := ""
+
+func tick_car_shot() -> void:
+	if _crs == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _crs
+	_crs = ""
+	_car_run(dir)
+
+func _car_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 30:
+		await world.get_tree().physics_frame
+	var zl = world.zombie_land
+	zl.set_process(false)
+	for z in zl.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	zl.zombies.clear()
+	var w: Walker = world.walker
+	w.health = 1.0e6
+	var bad: Array = []
+	var car: Tank = null
+	for v in world.get_tree().get_nodes_in_group("hittable"):
+		if v is Tank and (v as Tank).alive and CarPanels.of(v) != null and (car == null
+				or (v as Tank).global_position.distance_to(w.global_position)
+				< car.global_position.distance_to(w.global_position)):
+			car = v
+	if car == null:
+		print("[car] RESULT: FAILED -- no car with doors")
+		world.get_tree().quit()
+		return
+	var cp := CarPanels.of(car)
+	var lids: CarLids = cp._lids()
+	print("[car] %s: %d doors, %d lamps, lids %s" % [car.kind, cp.doors.size(), cp.lamps.size(),
+		str(lids.lids.map(func(l: Array) -> String: return String(l[7])))])
+	# -- the door he gets in by: it is opened first (shut them all: he has
+	# just got out of it, and left his open)
+	w.set_physics_process(false)
+	for i in cp.doors.size():
+		cp.open_door(i, false)
+	for i in 60:
+		await world.get_tree().physics_frame
+	var side_at: Vector3 = cp.to_global(Vector3(cp._hw + 0.6, 0.0, (float(cp.doors[0]["z0"]) + float(cp.doors[0]["z1"])) * 0.5) * Vector3(-1, 1, 1))
+	side_at.y = Sim.height_at(side_at.x, side_at.z)
+	w.global_position = side_at
+	var p0: String = CarPanels.prompt_for(w, car)
+	var used: bool = CarPanels.use_by(w, car)
+	for i in 60:
+		await world.get_tree().physics_frame
+	var p1: String = CarPanels.prompt_for(w, car)
+	print("[car] at the driver's door: \"%s\", U -> opened %s, then \"%s\"" % [p0, str(used), p1])
+	if p0 != "U   open the door" or not used or p1 != "U   get in":
+		bad.append("a shut door is not opened before getting in")
+	var ctr: Vector3 = car.global_position + Vector3(0, 0.9, 0)
+	await _photo(dir, "car_door", ctr + car.global_basis.x * -4.0 + car.global_basis.z * -2.5 + Vector3(0, 1.0, 0), ctr)
+	# -- in, and the door comes to; out, and the driver's is left open
+	world.crew.board(car)
+	for i in 90:
+		await world.get_tree().physics_frame
+	var shut_in: bool = not cp.door_open(0)
+	world.crew.leave_tank()
+	for i in 60:
+		await world.get_tree().physics_frame
+	var open_out := false
+	for i2 in cp.doors.size():
+		if cp.door_open(i2):
+			open_out = true
+	print("[car] in: the door shut behind him %s; out: a front door left open %s" % [str(shut_in), str(open_out)])
+	if not shut_in or not open_out:
+		bad.append("the doors do not shut after him or open when he gets out")
+	w = world.walker
+	w.set_physics_process(false)
+	w.health = 1.0e6
+	# -- the bonnet up by hand and down again
+	var front_at: Vector3 = cp.to_global(Vector3(0.3, 0.0, cp._bonnet_z - 1.4))
+	front_at.y = Sim.height_at(front_at.x, front_at.z)
+	w.global_position = front_at
+	var pb: String = CarPanels.prompt_for(w, car)
+	CarPanels.use_by(w, car)
+	for i in 90:
+		await world.get_tree().physics_frame
+	var up: bool = lids.is_open("bonnet")
+	await _photo(dir, "car_bonnet", ctr + car.global_basis.z * -5.0 + car.global_basis.x * 1.5 + Vector3(0, 1.2, 0), ctr)
+	CarPanels.use_by(w, car)
+	for i in 120:
+		await world.get_tree().physics_frame
+	var bl: Array = lids.lid("bonnet")
+	print("[car] at the front: \"%s\"; up %s; let down: latched %s at %.2f" % [pb, str(up), str(bl[4]), float(bl[2])])
+	if pb != "U   open the bonnet" or not up or not bool(bl[4]):
+		bad.append("the bonnet does not go up and down with U")
+	# -- the engine under it, from above with the bonnet up; the hatch up from
+	# behind; the side, doors open, for the doors against the wheels; a wheel
+	CarPanels.use_by(w, car)
+	var back_at: Vector3 = cp.to_global(Vector3(0.3, 0.0, cp._tail_z + 1.6))
+	back_at.y = Sim.height_at(back_at.x, back_at.z)
+	w.global_position = back_at
+	var pk: String = CarPanels.prompt_for(w, car)
+	CarPanels.use_by(w, car)
+	for i in cp.doors.size():
+		cp.open_door(i, true)
+	w.global_position = car.global_position + car.global_basis.x * 12.0
+	for i in 120:
+		await world.get_tree().physics_frame
+	print("[car] at the back: \"%s\", the hatch up %s" % [pk, str(lids.is_open("boot"))])
+	if not lids.is_open("boot"):
+		bad.append("the hatch does not open")
+	var bonnet_c: Vector3 = cp.to_global(Vector3(0, 0.6, cp._bonnet_z - 0.7))
+	await _photo(dir, "car_engine", bonnet_c + car.global_basis.z * -1.3 + Vector3(0, 1.3, 0), bonnet_c)
+	var tail_c: Vector3 = cp.to_global(Vector3(0, 0.8, cp._tail_z))
+	await _photo(dir, "car_hatch", tail_c + car.global_basis.z * 3.2 + car.global_basis.x * 1.2 + Vector3(0, 0.9, 0), tail_c)
+	await _photo(dir, "car_side", ctr + car.global_basis.x * -5.5 + Vector3(0, 0.6, 0), ctr)
+	var wh: Vector3 = cp.to_global(Vector3(-cp._hw, 0.35, -1.45))
+	await _photo(dir, "car_wheel", wh + car.global_basis.x * -1.1 + Vector3(0, 0.15, 0), wh)
+	for i in cp.doors.size():
+		cp.open_door(i, false)
+	CarPanels.use_by(w, car)
+	w.global_position = front_at
+	CarPanels.use_by(w, car)
+	for i in 120:
+		await world.get_tree().physics_frame
+	# -- the lamps, lit, and one shot out
+	cp.toggle_lights()
+	var lit: int = CarPanels.spots
+	var lamp_w: Vector3 = cp.to_global(cp.lamps[0]["at"])
+	car.round_at(lamp_w + car.global_basis.z * -0.02, 30.0)
+	print("[car] lamps lit: %d lights; one shot: broken %s, the other %s, lights now %d" % [lit,
+		str(cp.lamps[0]["broken"]), str(cp.lamps[1]["broken"]), CarPanels.spots])
+	if lit < 2 or not bool(cp.lamps[0]["broken"]) or bool(cp.lamps[1]["broken"]) or CarPanels.spots != lit - 1:
+		bad.append("a headlamp is not shot out on its own")
+	await _photo(dir, "car_lamps", ctr + car.global_basis.z * -4.5 + Vector3(0, 0.2, 0), ctr - Vector3(0, 0.4, 0))
+	# -- a door shot off its hinges, round by round
+	var di: int = cp.doors.size() - 1
+	var dr: Dictionary = cp.doors[di]
+	var dp: Vector3 = cp.to_global(Vector3(float(dr["side"]) * cp._hw, 0.5, (float(dr["z0"]) + float(dr["z1"])) * 0.5))
+	var n_off := 0
+	while is_instance_valid(dr["piv"]) and not (dr["piv"] as Node).is_queued_for_deletion() and n_off < 100:
+		car.round_at(dp, 35.0)
+		n_off += 1
+	print("[car] a door off its hinges after %d rifle rounds" % n_off)
+	if n_off >= 100 or n_off < 4:
+		bad.append("a door does not come off, or comes off too soon")
+	# -- the bonnet torn off by blows
+	var n_lid := 0
+	var bon: Vector3 = cp.to_global(Vector3(0, 0.8, cp._bonnet_z - 0.5))
+	while not lids.lid("bonnet").is_empty() and n_lid < 100:
+		lids.kick(bon, 35.0)
+		n_lid += 1
+		await world.get_tree().physics_frame
+	print("[car] the bonnet off after %d rounds into it" % n_lid)
+	if n_lid >= 100:
+		bad.append("the bonnet never comes off")
+	await _photo(dir, "car_torn", ctr + car.global_basis.x * float(dr["side"]) * 4.5 + car.global_basis.z * -2.5
+		+ Vector3(0, 1.4, 0), ctr)
+	# -- a zombie at the front, and one at the side: what each does to it
+	var hp0: float = car.health
+	var zf: Zombie = _held_zombie(cp.to_global(Vector3(0, 0, cp._bonnet_z - 1.6)))
+	for k in 3:
+		zf._bite(car)
+	var by_front: float = hp0 - car.health
+	var hp1: float = car.health
+	var zs: Zombie = _held_zombie(cp.to_global(Vector3(-(cp._hw + 0.7), 0, (float(cp.doors[0]["z0"]) + float(cp.doors[0]["z1"])) * 0.5)))
+	for k in 3:
+		zs._bite(car)
+	var by_side: float = hp1 - car.health
+	print("[car] three bites at the front: %.1f off the car; three at the door: %.1f, the door now %.0f of %.0f" % [
+		by_front, by_side, float(cp.doors[0]["hp"]), CarPanels.DOOR_HP])
+	if by_front <= by_side or by_side <= 0.0 or float(cp.doors[0]["hp"]) >= CarPanels.DOOR_HP:
+		bad.append("a zombie's bites do not hurt the car by where they land")
+	# -- a parked car in the street: its door opened makes it a car of its own
+	var street: MeshInstance3D = null
+	for t in TownSet.live:
+		if not is_instance_valid(t):
+			continue
+		for id in (t as TownSet)._breaks:
+			var e: Array = (t as TownSet)._breaks[id]
+			if String(e[1]) == "car" and is_instance_valid(e[0]) and (e[0] as Node).has_meta("street_car") \
+					and TownSet._drivable(e[0]):
+				street = e[0]
+				break
+		if street != null:
+			break
+	if street == null:
+		print("[car] no parked car in the streets here to try")
+	else:
+		var sp: Vector3 = street.to_global(Vector3(1.6, 0, 0))
+		sp.y = Sim.height_at(sp.x, sp.z)
+		w.global_position = sp
+		var ps: String = CarPanels.prompt_for(w, street)
+		var ok_s: bool = CarPanels.use_by(w, street)
+		for i in 60:
+			await world.get_tree().physics_frame
+		var got: Tank = null
+		for v in world.get_tree().get_nodes_in_group("boardable"):
+			if v is Tank and (v as Tank).global_position.distance_to(sp) < 4.0:
+				got = v
+		var cpg := CarPanels.of(got)
+		var any_open := false
+		if cpg != null:
+			for i in cpg.doors.size():
+				any_open = any_open or cpg.door_open(i)
+		print("[car] a parked car: \"%s\", U -> %s, a car of its own %s with a door open %s" % [ps, str(ok_s),
+			str(got != null), str(any_open)])
+		if not ok_s or got == null or not any_open:
+			bad.append("a parked car's door does not open")
+	# -- the holes they leave
+	var rc: float = Craters.wreck_r(1300.0, 0.0, 0.0, 32.0)
+	var rt: float = Craters.wreck_r(62000.0, 0.0, 62000.0 * 0.0004, 62000.0 * 0.015)
+	var rf: float = Craters.wreck_r(16000.0, 180.0, 1200.0, 3000.0)
+	var ra: float = Craters.wreck_r(65000.0, 90.0, 0.0, 12000.0)
+	var ra2: float = Craters.wreck_r(65000.0, 230.0, 0.0, 20000.0)
+	print("[car] craters, across: a car burnt out %.1f m, a tank's rounds going up %.1f m, a fighter with its bombs %.1f m, an airliner landing short %.1f m, flown in %.1f m" % [
+		rc * 2.0, rt * 2.0, rf * 2.0, ra * 2.0, ra2 * 2.0])
+	if rc > 0.0 or rt * 2.0 < 3.0 or rt * 2.0 > 8.0 or ra < rt or ra2 * 2.0 < 12.0 or ra2 < ra:
+		bad.append("craters are not by what the vehicle was")
+	print("[car] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --chargetest
+## The equipment, each set off the way a man would: a claymore set down with
+## his key facing two of them, a mine under one, C4 thrown onto the ground
+## beside the car and set off by holding the key:
+## --preset=zombies:foot --chargetest=DIR (windowed). Photos of each set down.
+var _cht := ""
+
+func tick_charge_test() -> void:
+	if _cht == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _cht
+	_cht = ""
+	_charge_run(dir)
+
+func _held_zombie(at: Vector3) -> Zombie:
+	var zl = world.zombie_land
+	at.y = Sim.height_at(at.x, at.z)
+	var z: Zombie = zl._spawn(zl.cell_of(at), at)
+	z.health = 100.0
+	z.set_physics_process(false)
+	z.global_position = at
+	return z
+
+static func _down(z: Variant) -> bool:
+	return not is_instance_valid(z) or not (z as Zombie).alive
+
+static func _hp(z: Variant) -> float:
+	return (z as Zombie).health if is_instance_valid(z) else 0.0
+
+func _charge_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 30:
+		await world.get_tree().physics_frame
+	var zl = world.zombie_land
+	zl.set_process(false)
+	for z in zl.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	zl.zombies.clear()
+	var w: Walker = world.walker
+	var bad: Array = []
+	w.set_physics_process(false)
+	w.health = 1.0e6
+	var fwd: Vector3 = -w.global_basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var side: Vector3 = fwd.cross(Vector3.UP)
+	# -- the claymore, by his own key, facing the way he looks
+	w.equip = "claymore"
+	w.equip_n = 2
+	w._aim_xf = Transform3D(Basis.looking_at(fwd, Vector3.UP), w.global_position + Vector3(0, 1.6, 0))
+	w.arms._set_down()
+	var cl: Array = Charge.out_of(world.get_tree(), w)
+	if cl.size() != 1 or w.equip_n != 1:
+		bad.append("the key did not set a claymore down")
+		print("[charge] RESULT: FAILED -- " + "; ".join(bad))
+		world.get_tree().quit()
+		return
+	var clay: Charge = cl[0]
+	await _photo(dir, "claymore", clay.global_position + fwd * 0.9 + side * 0.5 + Vector3(0, 0.35, 0),
+		clay.global_position + Vector3(0, 0.1, 0))
+	# one in front of it, one of ours in front of it, one beside it out of its eye
+	var z_front: Variant = _held_zombie(clay.global_position + fwd * 2.2 + side * 0.4)
+	var z_behind: Variant = _held_zombie(clay.global_position - fwd * 4.0 + side * 3.0)
+	var hp_f: float = _hp(z_front)
+	var zf: Vector3 = (z_front as Zombie).global_position + Vector3(0, 0.4, 0)
+	var cme: Vector3 = clay.global_position + Vector3(0, 0.1, 0)
+	print("[charge] claymore at %s facing %s; theirs at %s, %.2f m, in its eye %.2f, wall %.2f, foe %s, in infantry %s" % [
+		str(clay.global_position), str(-clay.global_basis.z), str(zf), Vector2(zf.x - cme.x, zf.z - cme.z).length(),
+		Vector3(zf.x - cme.x, 0, zf.z - cme.z).normalized().dot(-clay.global_basis.z), Obstacles.segment(cme, zf),
+		str(clay._foe(z_front)), str((z_front as Node).is_in_group("infantry"))])
+	for i in 150:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(clay):
+			break
+	for i in 30:
+		await world.get_tree().physics_frame
+	print("[charge] claymore: %s; the one in front %s (%.0f of %.0f), the one behind it %s" % [
+		"went off" if not is_instance_valid(clay) else "still there",
+		"dead" if _down(z_front) else "alive", _hp(z_front), hp_f,
+		"dead" if _down(z_behind) else "untouched" if _hp(z_behind) >= 100.0 else "hurt"])
+	if is_instance_valid(clay):
+		bad.append("the claymore did not go off with one of theirs in front of it")
+	elif not _down(z_front):
+		bad.append("the claymore did not kill the one in front of it")
+	if _down(z_behind):
+		bad.append("the claymore killed the one well behind it")
+	# -- the mine, at his feet; one of theirs walked onto it
+	var at_m: Vector3 = w.global_position + side * 6.0
+	w.global_position = at_m
+	w.equip = "mine"
+	w.equip_n = 1
+	w.arms._set_down()
+	var ml: Array = Charge.out_of(world.get_tree(), w).filter(func(c: Charge) -> bool: return c.kind == "mine")
+	var mine: Charge = ml[0] if ml.size() == 1 else null
+	if mine == null:
+		bad.append("the key did not set a mine down")
+	else:
+		w.global_position = at_m - fwd * 8.0
+		await _photo(dir, "mine", mine.global_position + fwd * 0.6 + Vector3(0, 0.5, 0), mine.global_position)
+		var z_m: Variant = _held_zombie(mine.global_position + fwd * 3.0)
+		for i in 90:
+			await world.get_tree().physics_frame
+		if not is_instance_valid(mine):
+			bad.append("the mine went off with nobody on it")
+		if is_instance_valid(mine) and is_instance_valid(z_m):
+			(z_m as Zombie).global_position = mine.global_position
+		for i in 60:
+			await world.get_tree().physics_frame
+		print("[charge] mine: %s; the one on it %s" % ["went off" if not is_instance_valid(mine) else "still there",
+			"dead" if _down(z_m) else "alive (%.0f)" % _hp(z_m)])
+		if is_instance_valid(mine):
+			bad.append("the mine did not go off under one of theirs")
+		elif not _down(z_m):
+			bad.append("the mine did not kill the one on it")
+	# -- C4, thrown down beside the car, set off by holding the key
+	var car: Tank = null
+	for v in world.get_tree().get_nodes_in_group("hittable"):
+		if v is Tank and (v as Tank).alive and (car == null
+				or (v as Tank).global_position.distance_to(w.global_position)
+				< car.global_position.distance_to(w.global_position)):
+			car = v
+	if car == null:
+		bad.append("no car to put C4 by")
+	else:
+		var hp_car: float = car.health
+		var by: Vector3 = car.global_position + (car.global_basis.x) * (car.bounds.size.x * 0.5 + 3.5)
+		by.y = Sim.height_at(by.x, by.z)
+		w.global_position = by
+		w.equip = "c4"
+		w.equip_n = 2
+		var down: Vector3 = (car.global_position - by)
+		down.y = 0.0
+		var look: Vector3 = (down.normalized() * 0.35 + Vector3(0, -0.6, 0)).normalized()
+		w._aim_xf = Transform3D(Basis.looking_at(look, Vector3.UP), by + Vector3(0, 1.6, 0))
+		w.arms._set_down()
+		var cs: Array = Charge.out_of(world.get_tree(), w).filter(func(c: Charge) -> bool: return c.kind == "c4")
+		var c4: Charge = cs[0] if cs.size() == 1 else null
+		if c4 == null:
+			bad.append("the key did not throw C4")
+		else:
+			for i in 120:
+				await world.get_tree().physics_frame
+				if not c4.flying:
+					break
+			print("[charge] C4 %s, %.1f m from the car" % ["stuck" if not c4.flying else "still flying",
+				car.hull_distance(c4.global_position)])
+			if c4.flying:
+				bad.append("C4 did not stick to anything")
+			await _photo(dir, "c4", c4.global_position + Vector3(0.35, 0.4, 0.35), c4.global_position)
+			w.global_position = by - down.normalized() * 14.0
+			var z_c: Variant = _held_zombie(c4.global_position + side * 2.0)
+			for i in 30:
+				await world.get_tree().physics_frame
+			if not is_instance_valid(c4):
+				bad.append("C4 went off by itself")
+			# held, as the key is: a moment, then it goes
+			w.arms._equip_held = 0.0
+			var gone: int = Charge.detonate(world.get_tree(), w)
+			for i in 30:
+				await world.get_tree().physics_frame
+			print("[charge] C4 set off: %d; the car %.0f -> %.0f, the one by it %s" % [gone, hp_car, car.health,
+				"dead" if _down(z_c) else "alive (%.0f)" % _hp(z_c)])
+			if gone != 1:
+				bad.append("holding the key did not set the C4 off")
+			if car.health >= hp_car:
+				bad.append("C4 beside the car did not hurt it")
+			if not _down(z_c):
+				bad.append("C4 did not kill the one two metres from it")
+	print("[charge] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
 	world.get_tree().quit()
 #endregion
 

@@ -537,6 +537,42 @@ static func clear_holes() -> void:
 static var _unit_box: ArrayMesh = null
 static var _bit_mats := {}
 
+## A lump of flesh a metre across, rounded and uneven, to be scaled.
+static var _unit_lump: ArrayMesh = null
+static func unit_lump() -> ArrayMesh:
+	if _unit_lump == null:
+		var sm := SphereMesh.new()
+		sm.radius = 0.5
+		sm.height = 1.0
+		sm.radial_segments = 7
+		sm.rings = 4
+		var arr: Array = sm.get_mesh_arrays()
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 7
+		var bumps := {}
+		for i in vs.size():
+			var key: Vector3i = Vector3i((vs[i] * 1000.0).round())
+			if not bumps.has(key):
+				bumps[key] = rng.randf_range(0.8, 1.15)
+			vs[i] *= float(bumps[key])
+		arr[Mesh.ARRAY_VERTEX] = vs
+		_unit_lump = ArrayMesh.new()
+		_unit_lump.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return _unit_lump
+
+## A spent case a metre long and a metre across, along z, to be scaled to
+## the calibre: the body, the rim a little proud of it at the base, and the
+## mouth open and dark.
+static var _unit_case: ArrayMesh = null
+static func unit_case() -> ArrayMesh:
+	if _unit_case == null:
+		var st := MeshKit.begin()
+		MeshKit.cone(st, 0.5, 0.47, 0.5, -0.5, Vector3.ZERO, 10)
+		MeshKit.cone(st, 0.52, 0.52, 0.5, 0.44, Vector3.ZERO, 10)
+		_unit_case = MeshKit.finish(st)
+	return _unit_case
+
 static func unit_box() -> ArrayMesh:
 	if _unit_box == null:
 		var st := MeshKit.begin()
@@ -560,11 +596,11 @@ static var _gore_live := 0
 
 ## One piece of something, thrown: a box that flies, bounces and stays.
 static func chunk(world: Node, at: Vector3, vel: Vector3, size: Vector3, col: Color,
-		life := 30.0) -> Debris:
+		life := 30.0, lump := false) -> Debris:
 	if world == null or not world.is_inside_tree():
 		return null
 	var d := Debris.new()
-	var bit := MeshKit.mi(unit_box(), "Bit")
+	var bit := MeshKit.mi(unit_lump() if lump else unit_box(), "Bit")
 	bit.material_override = bit_mat(col)
 	bit.scale = size
 	# a few centimetres of red is not going to throw a shadow anyone sees
@@ -592,18 +628,24 @@ static var _cases_live := 0
 static var _case_mats := {}
 
 static func casing(world: Node, at: Vector3, vel: Vector3, basis: Basis, size: Vector3,
-		col: Color, frame: Node3D = null, floor_fn := Callable()) -> void:
+		col: Color, frame: Node3D = null, floor_fn := Callable(), mesh: Mesh = null) -> void:
 	if world == null or not world.is_inside_tree() or _cases_live >= CASE_BUDGET:
 		return
 	var d := Case.new()
-	var bit := MeshKit.mi(unit_box(), "Case")
-	if not _case_mats.has(col):
-		var m := bit_mat(col)
-		m.metallic = 0.8
-		m.roughness = 0.35
-		_case_mats[col] = m
-	bit.material_override = _case_mats[col]
-	bit.scale = size
+	# a mesh of its own (a shotgun's hull, brass head and coloured body), or
+	# the plain case scaled to the calibre
+	var bit := MeshKit.mi(mesh if mesh != null else unit_case(), "Case")
+	if mesh == null:
+		if not _case_mats.has(col):
+			var m := bit_mat(col)
+			m.metallic = 0.8
+			m.roughness = 0.35
+			_case_mats[col] = m
+		bit.material_override = _case_mats[col]
+		bit.scale = size
+	else:
+		size = Vector3(GunModel.SHELL_R * 2.0, GunModel.SHELL_R * 2.0, GunModel.SHELL_LEN)
+		bit.position = Vector3(0, 0, GunModel.SHELL_LEN * 0.5)
 	bit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	d.add_child(bit)
 	d.spin = Vector3(randf_range(-30, 30), randf_range(-14, 14), randf_range(-30, 30))
@@ -730,20 +772,14 @@ static func gore_burst(world: Node, at: Vector3, dir: Vector3, bits := 5, speed 
 	for i in mini(bits, GORE_BUDGET - _gore_live):
 		var v: Vector3 = dir * randf_range(0.4, 1.0) * speed + Vector3(randf_range(-1.5, 1.5),
 			randf_range(0.5, 3.0), randf_range(-1.5, 1.5))
-		var s: float = randf_range(0.03, 0.09)
-		var bit := chunk(world, at, v, Vector3(s, s, s), Color(0.42, 0.03, 0.03), 14.0)
+		var s: float = randf_range(0.015, 0.045)
+		var bit := chunk(world, at, v, Vector3(s * randf_range(0.8, 1.3), s * randf_range(0.6, 1.0),
+			s * randf_range(0.8, 1.4)), Color(0.42, 0.03, 0.03), 14.0, true)
 		if bit != null:
 			_gore_live += 1
 			# counted down when it goes, whichever way it goes
 			bit.tree_exited.connect(func() -> void: Effects._gore_live -= 1)
-	var e := Boom.new()
-	e.radius = 0.32
-	e.tint = Color(0.60, 0.04, 0.03)
-	e.smoke = false
-	e.lit = false
-	e.life_max = 0.35
-	world.add_child(e)
-	e.global_position = at
+	spray(world, at, dir, 10 + bits * 2, 1.2)
 
 ## Nothing left to fall down: what a shell, a grenade or a tank track leaves.
 static func gib(world: Node, at: Vector3, vel: Vector3, suit: Color) -> void:
@@ -766,20 +802,120 @@ static func gib(world: Node, at: Vector3, vel: Vector3, suit: Color) -> void:
 	Sfx.play_at(world, "hit_body", mid, 2.0, 0.6, 120.0)
 
 ## A round going into a man.
-static func blood(world: Node, pos: Vector3) -> void:
+## A round into a man: a spray of blood thrown on along its line (`dir`) and
+## a little back out of the hole, and a mist that hangs a moment. It used to
+## be a red fireball the size of a football -- drawn from inside too, so a
+## bullet camera riding through tinted the whole screen -- and cubes of meat.
+static func blood(world: Node, pos: Vector3, dir := Vector3.ZERO) -> void:
 	if world == null or not world.is_inside_tree():
 		return
-	var e := Boom.new()
-	e.radius = 0.2
-	e.tint = Color(0.55, 0.05, 0.04)
-	e.smoke = false
-	e.lit = false
-	e.life_max = 0.32
-	world.add_child(e)
-	e.global_position = pos
+	spray(world, pos, dir, 22, 1.0)
 	Sfx.play_at(world, "hit_body", pos, -7.0, randf_range(0.9, 1.15), 60.0)
 	if randf() < 0.5:
-		gore_burst(world, pos, Vector3.ZERO, 2, 2.0)
+		gore_burst(world, pos, dir, 2, 2.0)
+
+## Droplets: `n` of them, `k` how hard. One node and one draw for the lot.
+const SPRAY_MAX := 24
+static var _sprays_live := 0
+static func spray(world: Node, at: Vector3, dir: Vector3, n: int, k: float) -> void:
+	if _sprays_live >= SPRAY_MAX:
+		return
+	var sp := Spray.new()
+	sp.setup(dir, n, k)
+	world.add_child(sp)
+	sp.global_position = at
+
+class Spray extends Node3D:
+	static var _drop_mesh: SphereMesh = null
+	static var _drop_mat: StandardMaterial3D = null
+	static var _mist_mat: StandardMaterial3D = null
+	var _mm: MultiMesh
+	var _p: PackedVector3Array = PackedVector3Array()
+	var _v: PackedVector3Array = PackedVector3Array()
+	var _s: PackedFloat32Array = PackedFloat32Array()
+	var _t := 0.0
+	var _life := 0.8
+	var _mist: MeshInstance3D
+	var _mist_col := Color(0.45, 0.03, 0.03, 0.35)
+
+	func setup(dir: Vector3, n: int, k: float) -> void:
+		var d: Vector3 = dir.normalized() if dir.length() > 1e-3 else Vector3.UP
+		for i in n:
+			# most on through with the round, a few back out of the hole
+			var back: bool = randf() < 0.25
+			var c: Vector3 = (d * (-1.0 if back else 1.0) + Vector3(randf_range(-1, 1), randf_range(-0.6, 1),
+				randf_range(-1, 1)) * (0.55 if not back else 0.8)).normalized()
+			_p.append(Vector3.ZERO)
+			_v.append(c * randf_range(1.2, 4.5) * k)
+			_s.append(randf_range(0.0025, 0.008))
+
+	func _ready() -> void:
+		top_level = true
+		physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		Effects._sprays_live += 1
+		if _drop_mesh == null:
+			var sm := SphereMesh.new()
+			sm.radius = 0.5
+			sm.height = 1.0
+			sm.radial_segments = 10
+			sm.rings = 5
+			_drop_mesh = sm
+			var m := StandardMaterial3D.new()
+			m.albedo_color = Color(0.36, 0.015, 0.02)
+			m.roughness = 0.18
+			m.metallic_specular = 0.7
+			_drop_mat = m
+			var mm := StandardMaterial3D.new()
+			mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			# from outside only: a camera inside it sees nothing of it
+			mm.cull_mode = BaseMaterial3D.CULL_BACK
+			mm.albedo_color = _mist_col
+			_mist_mat = mm
+		_mm = MultiMesh.new()
+		_mm.transform_format = MultiMesh.TRANSFORM_3D
+		_mm.mesh = _drop_mesh
+		_mm.instance_count = _p.size()
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = _mm
+		mi.material_override = _drop_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		_mist = MeshInstance3D.new()
+		_mist.mesh = _drop_mesh
+		_mist.material_override = _mist_mat.duplicate()
+		_mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_mist)
+		_place()
+
+	func _exit_tree() -> void:
+		Effects._sprays_live -= 1
+
+	func _process(delta: float) -> void:
+		_t += delta
+		if _t >= _life:
+			queue_free()
+			return
+		var drag: float = 1.0 - minf(delta * 2.5, 0.9)
+		for i in _p.size():
+			_v[i] = _v[i] * drag + Vector3(0, -9.8 * delta, 0)
+			_p[i] += _v[i] * delta
+		_place()
+
+	func _place() -> void:
+		var u: float = _t / _life
+		for i in _p.size():
+			var v: Vector3 = _v[i]
+			var sp: float = v.length()
+			# drawn out along the way it is going, as a drop in flight is seen
+			var y: Vector3 = v / sp if sp > 1e-3 else Vector3.UP
+			var x: Vector3 = y.cross(Vector3.FORWARD if absf(y.z) < 0.9 else Vector3.RIGHT).normalized()
+			var z: Vector3 = x.cross(y)
+			var r: float = _s[i] * (1.0 - u * 0.5)
+			_mm.set_instance_transform(i, Transform3D(Basis(x * r, y * r * (1.0 + minf(sp * 0.6, 3.0)), z * r), _p[i]))
+		var mr: float = 0.05 + 0.16 * sqrt(u)
+		_mist.scale = Vector3.ONE * mr * 2.0
+		(_mist.material_override as StandardMaterial3D).albedo_color.a = _mist_col.a * (1.0 - u) * (1.0 - u)
 
 ## A nuclear detonation: white flash, a fireball that expands and rises, and a
 ## column with a cap on it. Scaled off the lethal radius so a bigger weapon
@@ -905,17 +1041,22 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 ## `breach` at or over nought: a shell, which holes the buildings it bursts
 ## against that far round (walls, roof) rather than levelling them -- only a
 ## building with no walls of its own to lose comes down, and only close to.
+## `dig` false leaves the ground to the caller: a vehicle going up digs by
+## what it was (`Craters.wreck`), not by how big its fireball is.
 static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
-		flatten := true, breach := -1.0) -> void:
+		flatten := true, breach := -1.0, dig := true) -> void:
 	var shell: bool = breach >= 0.0
 	TownSet.scar_at(pos)
 	TownSet.glass_blast(pos, radius * 3.0)
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
 	TownSet.facade_blast(pos, breach if shell else radius * 0.75)
 	CarLids.blast(pos, radius)
+	CarPanels.blast(pos, radius)
+	CarParts.blast(pos, radius)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
 	# and the ground it went off on, and whatever stood on that
-	Craters.blast(pos, radius)
+	if dig:
+		Craters.blast(pos, radius)
 	# anything standing inside the blast comes down
 	if flatten and Scenery.current != null and is_instance_valid(Scenery.current) and radius > 5.0:
 		var flattened := Scenery.current.damage_area(pos, breach * 2.0, true) if shell \
@@ -956,6 +1097,8 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	TownSet.rig_blast(pos, 1.2 * scale)
 	TownSet.facade_blast(pos, 1.1 * scale)
 	CarLids.blast(pos, 1.5 * scale)
+	CarPanels.blast(pos, 1.0 * scale)
+	CarParts.blast(pos, 1.0 * scale)
 	_blast_infantry(world, pos, 3.2 * scale)
 	if dmg > 0.0 and world.is_inside_tree():
 		var rv: float = 2.4 * scale

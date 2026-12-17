@@ -41,6 +41,8 @@ static var _touched := {}
 class Kit:
 	var tools := {}
 	var mats := {}
+	## Where a moving part turns about, by key ("hammer", "trigger").
+	var pivots := {}
 
 	func add(key: String, m: Material) -> void:
 		mats[key] = m
@@ -160,7 +162,13 @@ static func pistol_grip(st: SurfaceTool, steep := 1.0, hw := 0.016) -> void:
 static func trigger_guard(st: SurfaceTool, y := -0.055) -> void:
 	blk(st, Vector3(0.010, 0.005, 0.058), Vector3(0, y - 0.023, -0.004))
 	blk(st, Vector3(0.010, 0.026, 0.006), Vector3(0, y - 0.012, -0.033))
-	blk(st, Vector3(0.004, 0.018, 0.006), Vector3(0, y - 0.010, 0.004))
+	blk(st, Vector3(0.004, 0.018, 0.006), Vector3(0, y - 0.010, 0.026))
+	# the trigger, curved, on its pin in the lower receiver
+	var t: SurfaceTool = cur.at("trigger") if cur != null else st
+	if cur != null:
+		cur.pivots["trigger"] = Vector3(0, y + 0.002, -0.004)
+	slab(t, _p([-0.010, y + 0.004, -0.003, y + 0.004, -0.004, y - 0.006, -0.002, y - 0.016,
+		-0.006, y - 0.017, -0.010, y - 0.007]), 0.003)
 
 ## Where a glass sight's eyepiece is, in the weapon's own frame: `z` the back
 ## face of the glass the eye looks into, `r` its radius, `front` and `obj_r`
@@ -261,10 +269,31 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	k.add("mag", MeshKit.mat(BLACK, 0.6, 0.3))
 	k.add("pump", MeshKit.mat(WOOD, 0.62, 0.02))
 	k.add("glass", MeshKit.mat(Color(0.035, 0.06, 0.085), 0.06, 0.7))
+	# the parts that move: a pistol's slide and hammer, the trigger, a
+	# rifle's bolt seen in its port; and a pistol's grip panels
+	k.add("slide", MeshKit.mat(BLACK, 0.45, 0.5))
+	k.add("trigger", MeshKit.mat(BLACK, 0.4, 0.6))
+	k.add("hammer", MeshKit.mat(BLACK, 0.4, 0.6))
+	k.add("bolt", MeshKit.mat(Color(0.20, 0.20, 0.21), 0.35, 0.8))
+	k.add("panel", MeshKit.mat(POLY, 0.8, 0.02))
+	k.add("white", MeshKit.mat(Color(0.92, 0.92, 0.88), 0.5, 0.0, Color(0.25, 0.25, 0.22)))
+	k.add("barrel", MeshKit.mat(Color(0.30, 0.30, 0.31), 0.3, 0.85))
+	# a revolver's: the crane that swings out, and the cylinder on it
+	k.add("crane", MeshKit.mat(BLACK, 0.4, 0.6))
+	k.add("cylinder", MeshKit.mat(BLACK, 0.4, 0.6))
+	cur = k
 	var id := String(g["id"])
 	# each weapon's own file (`scripts/infantry/guns/`); anything unknown is
 	# drawn as the carbine, as it always was
 	(MODELS.get(id, MODELS["carbine"]) as GDScript).call("build", k, g)
+	# a long gun drawn with no trigger of its own: one where a hand closes
+	if not _rec_on and not _touched.has(k.at("trigger")) and not g.get("hand", false) \
+			and not (id in ["minigun", "mortar", "law", "rpg", "stinger"]):
+		var ty := -0.050
+		k.pivots["trigger"] = Vector3(0, ty + 0.002, -0.004)
+		slab(k.at("trigger"), _p([-0.010, ty + 0.004, -0.003, ty + 0.004, -0.004, ty - 0.006, -0.002, ty - 0.016,
+			-0.006, ty - 0.017, -0.010, ty - 0.007]), 0.003)
+	cur = null
 	if _rec_on:
 		return null
 	if g.has("foregrip"):
@@ -302,11 +331,37 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 			blk(k.at("metal"), Vector3(0.026, 0.024, 0.02), Vector3(0, bore_y, mzz - 0.005))
 			slab(k.at("metal"), _p([mzz - 0.01, bore_y - 0.011, mzz - dev_len, bore_y - 0.006,
 				mzz - dev_len, bore_y + 0.006, mzz - 0.01, bore_y + 0.011]), 0.026)
-	for key in ["metal", "dark", "furn", "glass"]:
+	for key in ["metal", "dark", "furn", "glass", "panel", "white", "barrel"]:
 		if not _touched.has(k.at(key)):
 			continue
 		root.add_child(MeshKit.mi(MeshKit.finish(k.at(key), k.mats[key]),
-			{"metal": "Metal", "dark": "Receiver", "furn": "Furniture", "glass": "Glass"}[key]))
+			{"metal": "Metal", "dark": "Receiver", "furn": "Furniture", "glass": "Glass", "panel": "Panels",
+				"white": "Dots", "barrel": "Barrel"}[key]))
+	# each moving part a node of its own, about where it turns
+	# (`Pilot._work_action`)
+	for key in ["slide", "trigger", "hammer", "bolt", "crane", "cylinder"]:
+		if not _touched.has(k.at(key)):
+			continue
+		var pn := Node3D.new()
+		pn.name = String(key).capitalize()
+		var pv: Vector3 = k.pivots.get(key, Vector3.ZERO)
+		pn.position = pv
+		var pm := MeshKit.mi(MeshKit.finish(k.at(key),
+			k.mats["metal"] if key in ["slide", "crane", "cylinder"] else k.mats[key]), "M")
+		pm.position = -pv
+		pn.add_child(pm)
+		root.add_child(pn)
+	# the cylinder turns on the crane, and swings out with it
+	var cyl_n := root.get_node_or_null("Cylinder") as Node3D
+	var crane_n := root.get_node_or_null("Crane") as Node3D
+	if cyl_n != null:
+		if crane_n != null:
+			root.remove_child(cyl_n)
+			crane_n.add_child(cyl_n)
+			cyl_n.position -= crane_n.position
+		if k.pivots.has("chambers"):
+			_rounds_in_cylinder(cyl_n, g, k.pivots["chambers"])
+	_port_and_bolt(root, g, k)
 	if g.get("dot", false):
 		# the dot itself: small, bright, and the only lit thing on the weapon
 		# A disc, a little over a millimetre across. It was a box three and a
@@ -348,7 +403,9 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	mag.name = "Mag"
 	root.add_child(mag)
 	if _touched.has(k.at("mag")):
-		mag.add_child(MeshKit.mi(MeshKit.finish(k.at("mag"), k.mats["mag"]), "M"))
+		var mm := MeshKit.mi(MeshKit.finish(k.at("mag"), k.mats["mag"]), "M")
+		mag.add_child(mm)
+		_rounds_in(mag, mm, g)
 	_touched.clear()
 	for c in root.find_children("*", "MeshInstance3D", true, false):
 		(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -358,6 +415,198 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		- dev_len)
 	root.add_child(mz)
 	return root
+
+## A self-loader's ejection port on the right of its receiver, dark, and the
+## bolt in it, which runs back and forward with every round (`Pilot`).
+static func _port_and_bolt(root: Node3D, g: Dictionary, k: Kit) -> void:
+	if g.get("hand", false) or Firearm.is_shotgun(g) or g.has("launcher") or g.get("flame", false) \
+			or String(g.get("cycle", "")) in ["bolt", "pump"] or String(g["id"]) == "minigun":
+		return
+	var rn := root.get_node_or_null("Receiver") as MeshInstance3D
+	if rn == null:
+		rn = root.get_node_or_null("Metal") as MeshInstance3D
+	if rn == null or rn.mesh == null:
+		return
+	var xr: float = clampf(rn.mesh.get_aabb().end.x, 0.008, 0.026)
+	var at := Vector3(xr, 0.010, -0.035)
+	var pst := MeshKit.begin()
+	MeshKit.box(pst, Vector3(0.0012, 0.013, 0.048), at + Vector3(0.0006, 0, 0))
+	var port := MeshKit.mi(MeshKit.finish(pst, MeshKit.mat(Color(0.02, 0.02, 0.02), 0.9, 0.0)), "Port")
+	port.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(port)
+	var bst := MeshKit.begin()
+	MeshKit.box(bst, Vector3(0.0012, 0.009, 0.034), at + Vector3(0.0012, 0, 0.004))
+	# the bolt face's lugs, catching the light
+	MeshKit.box(bst, Vector3(0.0015, 0.004, 0.004), at + Vector3(0.0014, 0.0, -0.014))
+	var bn := Node3D.new()
+	bn.name = "Bolt"
+	var bm := MeshKit.mi(MeshKit.finish(bst, k.mats["bolt"]), "M")
+	bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bn.add_child(bm)
+	root.add_child(bn)
+
+## The kit of the gun being built, for the helpers that draw a moving part
+## into a tool of its own (`trigger_guard`, `HandgunModel`).
+static var cur: Kit = null
+
+## A cartridge of `id`'s calibre, along z with the bullet forward (-z), its
+## base at z 0: the case, and the bullet standing out of its mouth. One for
+## each calibre, kept.
+static var _rounds_cache := {}
+static func cartridge(id: String) -> ArrayMesh:
+	var c: Dictionary = Firearm.CAL.get(id, Firearm.CAL["carbine"])
+	var key: String = String(c["name"])
+	if _rounds_cache.has(key):
+		return _rounds_cache[key]
+	var d: float = c["d"]
+	var bl: float = c["len"]
+	var hand: bool = bool(Firearm.spec(id).get("hand", false))
+	var case_l: float = bl * (1.15 if hand else 1.9)
+	var cr: float = d * 0.62
+	var st := MeshKit.begin()
+	# the case: the rim, the body, a rifle's shoulder and neck
+	MeshKit.cone(st, cr * 1.04, cr * 1.04, 0.0, -0.0012, Vector3.ZERO, 10)
+	MeshKit.cone(st, cr * 0.86, cr * 0.86, -0.0012, -0.0024, Vector3.ZERO, 10)
+	if hand:
+		MeshKit.cone(st, cr, cr * 0.97, -0.0024, -case_l, Vector3.ZERO, 10)
+	else:
+		MeshKit.cone(st, cr, cr * 0.95, -0.0024, -case_l * 0.80, Vector3.ZERO, 10)
+		MeshKit.cone(st, cr * 0.95, d * 0.55, -case_l * 0.80, -case_l * 0.88, Vector3.ZERO, 10)
+		MeshKit.cone(st, d * 0.55, d * 0.55, -case_l * 0.88, -case_l, Vector3.ZERO, 10)
+	var m: ArrayMesh = MeshKit.finish(st, _brass(Color(c["col"])))
+	# the bullet: its shank, then the ogive to the point (a round nose on a
+	# hand gun's)
+	var bt := MeshKit.begin()
+	var out: float = bl * (0.55 if hand else 0.70)
+	MeshKit.cone(bt, d * 0.5, d * 0.5, -case_l, -case_l - out * 0.35, Vector3.ZERO, 10)
+	MeshKit.cone(bt, d * 0.5, d * (0.32 if hand else 0.22), -case_l - out * 0.35, -case_l - out * 0.80, Vector3.ZERO, 10)
+	MeshKit.cone(bt, d * (0.32 if hand else 0.22), d * (0.12 if hand else 0.03), -case_l - out * 0.80, -case_l - out,
+		Vector3.ZERO, 10)
+	bt.commit(m)
+	m.surface_set_material(m.get_surface_count() - 1, _brass(Color(0.70, 0.40, 0.24)))
+	_rounds_cache[key] = m
+	return m
+
+static var _brass_mats := {}
+static func _brass(col: Color) -> StandardMaterial3D:
+	if not _brass_mats.has(col):
+		_brass_mats[col] = MeshKit.mat(col, 0.32, 0.85)
+	return _brass_mats[col]
+
+## A 12 gauge shell, base at z 0 and the crimp forward (-z): the brass head
+## with its rim, and the hull in `col` (`Firearm.SHELL_COLS`), the crimp's
+## star darker in its end. One for each colour, kept.
+const SHELL_LEN := 0.070
+const SHELL_R := 0.0102
+static var _shells := {}
+static func shotshell(col: Color) -> ArrayMesh:
+	if _shells.has(col):
+		return _shells[col]
+	var st := MeshKit.begin()
+	MeshKit.cone(st, SHELL_R * 1.08, SHELL_R * 1.08, 0.0, -0.0015, Vector3.ZERO, 12)
+	MeshKit.cone(st, SHELL_R * 1.01, SHELL_R * 1.01, -0.0015, -0.016, Vector3.ZERO, 12)
+	var m: ArrayMesh = MeshKit.finish(st, _brass(Color(0.80, 0.62, 0.30)))
+	var ht := MeshKit.begin()
+	MeshKit.cone(ht, SHELL_R, SHELL_R, -0.016, -SHELL_LEN + 0.004, Vector3.ZERO, 12)
+	MeshKit.cone(ht, SHELL_R, SHELL_R * 0.55, -SHELL_LEN + 0.004, -SHELL_LEN, Vector3.ZERO, 12)
+	ht.commit(m)
+	var hm := MeshKit.mat(col, 0.55, 0.0)
+	m.surface_set_material(m.get_surface_count() - 1, hm)
+	_shells[col] = m
+	return m
+
+## How long a cartridge of `id` is, base to point.
+static func cartridge_len(id: String) -> float:
+	return cartridge(id).get_aabb().size.z
+
+## The rounds in a magazine `mag` (its mesh `mm`): stacked from the feed lips
+## down, two columns side by side (one in a single-stack hand gun's), as many
+## drawn as are left in it (`Pilot.in_rounds` sets how many). The top one sits
+## at the lips; the rest go down inside it.
+const ROUNDS_SHOWN := 10
+static func _rounds_in(mag: Node3D, mm: MeshInstance3D, g: Dictionary) -> void:
+	var id := String(g["id"])
+	if id == "aa20" and not g.get("drum", false):
+		_shells_in(mag, g)
+		return
+	if not Firearm.CAL.has(id) or Firearm.shell_gun(g) or g.has("launcher") or g.get("belt", false) \
+			or id in ["minigun", "lmg", "revolver"]:
+		return
+	var hand: bool = g.get("hand", false)
+	var cm: ArrayMesh = cartridge(id)
+	var d: float = float(Firearm.CAL[id]["d"])
+	var clen: float = cm.get_aabb().size.z
+	var single: bool = id in ["m1911", "makarov"]
+	var n: int = mini(int(g.get("mag", ROUNDS_SHOWN)), ROUNDS_SHOWN)
+	var mmesh := MultiMesh.new()
+	mmesh.transform_format = MultiMesh.TRANSFORM_3D
+	mmesh.mesh = cm
+	mmesh.instance_count = n
+	var top: Vector3
+	var down: Vector3
+	if hand:
+		# up the grip's rake to the top of the magazine, under the slide
+		var hold: Vector2 = HandgunModel._hold()
+		var ax: Vector2 = HandgunModel.AXIS
+		var t0: Vector2 = hold - ax * 0.030
+		top = Vector3(0, t0.y, t0.x)
+		down = Vector3(0, ax.y, ax.x)
+	else:
+		var bb: AABB = mm.mesh.get_aabb()
+		top = Vector3(0, bb.end.y - d * 0.45, bb.get_center().z)
+		down = Vector3(0, -1, 0.12).normalized()
+	for i in n:
+		var x: float = 0.0 if single else (d * 0.42 * (1.0 if i % 2 == 0 else -1.0))
+		var at: Vector3 = top + down * (float(i) * d * (0.98 if single else 0.86)) + Vector3(x, 0, 0)
+		# base to the back, bullet forward, the middle of it under the lips
+		mmesh.set_instance_transform(i, Transform3D(Basis.IDENTITY, at + Vector3(0, 0, clen * 0.5
+			+ (d * 0.8 if hand else 0.0))))
+	mmesh.visible_instance_count = n
+	var mi := MultiMeshInstance3D.new()
+	mi.name = "Rounds"
+	mi.multimesh = mmesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mag.add_child(mi)
+
+## The AA-20's box: its shells one above another, lying fore and aft in it,
+## the top one at the lips, seen through the window in its side.
+const AA_MAG_Z := -0.076
+static func _shells_in(mag: Node3D, g: Dictionary) -> void:
+	var n: int = int(g.get("mag", 8))
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = shotshell(Firearm.shell_col(g))
+	mm.instance_count = n
+	for i in n:
+		var y: float = -0.040 - float(i) * (SHELL_R * 2.0 + 0.0006)
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(0, y, AA_MAG_Z + SHELL_LEN * 0.5)))
+	mm.visible_instance_count = n
+	var mi := MultiMeshInstance3D.new()
+	mi.name = "Rounds"
+	mi.multimesh = mm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mag.add_child(mi)
+
+## A revolver's six, in the chambers of its cylinder (`cyl`, about its own
+## axis): their heads flush with the back of it.
+static func _rounds_in_cylinder(cyl: Node3D, g: Dictionary, ch: Array) -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = cartridge(String(g["id"]))
+	var n: int = 6
+	mm.instance_count = n
+	var r: float = ch[0]
+	var rear: float = ch[1]
+	for i in n:
+		# one at the top, under the bore
+		var a: float = PI * 0.5 + TAU * float(i) / float(n)
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(cos(a) * r, sin(a) * r, rear)))
+	mm.visible_instance_count = n
+	var mi := MultiMeshInstance3D.new()
+	mi.name = "Rounds"
+	mi.multimesh = mm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cyl.add_child(mi)
 
 ## The side view of a weapon, for an icon: every part's outline in (z, y),
 ## built once for each and kept. Uses the table's own sight, not anybody's

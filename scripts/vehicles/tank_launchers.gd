@@ -62,10 +62,10 @@ func fire_asat(world: Node, kd: Dictionary) -> bool:
 		return false
 	var tgt: Node3D = nearest_satellite()
 	if not is_instance_valid(tgt):
-		Sim.report("%s: nothing in orbit to shoot at" % tk.display_name(), Sim.Ev.BAD)
+		_say("%s: nothing in orbit to shoot at" % tk.display_name(), Sim.Ev.BAD)
 		return false
 	if tk._erect < 0.97:
-		Sim.report("%s: erecting — %d%%" % [tk.display_name(), int(tk._erect * 100.0)],
+		_say("%s: erecting — %d%%" % [tk.display_name(), int(tk._erect * 100.0)],
 			Sim.Ev.INFO)
 		return false
 	tk._gun_cd = float(kd["reload"])
@@ -143,7 +143,7 @@ func fire_sam(world: Node, kd: Dictionary) -> bool:
 	if not is_instance_valid(tgt):
 		tgt = _nearest_air()
 	if not is_instance_valid(tgt):
-		Sim.report("%s: nothing in the air to shoot at" % tk.display_name(), Sim.Ev.BAD)
+		_say("%s: nothing in the air to shoot at" % tk.display_name(), Sim.Ev.BAD)
 		return false
 	# never further than the round itself can fly
 	var reach: float = minf(float(kd.get("reach", 60000.0)),
@@ -153,7 +153,7 @@ func fire_sam(world: Node, kd: Dictionary) -> bool:
 		reach = Sim.radar_reach(reach, tgt)
 	var rng: float = tk.global_position.distance_to(tgt.global_position)
 	if rng > reach:
-		Sim.report("%s: contact is %.0f km out, the round reaches %.0f" % [
+		_say("%s: contact is %.0f km out, the round reaches %.0f" % [
 			tk.display_name(), rng * 0.001, reach * 0.001], Sim.Ev.BAD)
 		return false
 	tk._gun_cd = float(kd["reload"])
@@ -166,7 +166,7 @@ func fire_sam(world: Node, kd: Dictionary) -> bool:
 		Transform3D(Basis.looking_at(dir, up_ref), from), dir * 40.0, tk, tgt)
 	world.add_child(m)
 	tk.store_released.emit(m)
-	Sim.report("%s: round away — %d on the rails" % [tk.display_name(), tk.rounds_left],
+	_say("%s: round away — %d on the rails" % [tk.display_name(), tk.rounds_left],
 		Sim.Ev.GOOD)
 	return true
 
@@ -174,17 +174,17 @@ func fire_sam(world: Node, kd: Dictionary) -> bool:
 ## on what the cannon cannot reach, not a substitute for a battery.
 func fire_shorad(world: Node, kd: Dictionary) -> bool:
 	if tk.sam_left <= 0:
-		Sim.report("%s: no missiles left" % tk.display_name(), Sim.Ev.BAD)
+		_say("%s: no missiles left" % tk.display_name(), Sim.Ev.BAD)
 		return false
 	var tgt: Node3D = tk._ai_target if is_instance_valid(tk._ai_target) else _nearest_air()
 	if not is_instance_valid(tgt):
-		Sim.report("%s: nothing in the air to shoot at" % tk.display_name(), Sim.Ev.BAD)
+		_say("%s: nothing in the air to shoot at" % tk.display_name(), Sim.Ev.BAD)
 		return false
 	var reach: float = minf(float(kd.get("sam_reach", 4800.0)),
 		float(WeaponSpec.get_spec(String(kd.get("sam_missile", "manpads"))).get("range", 5000.0)))
 	var rng: float = tk.global_position.distance_to(tgt.global_position)
 	if rng > reach:
-		Sim.report("%s: contact is %.1f km out, the round reaches %.1f" % [
+		_say("%s: contact is %.1f km out, the round reaches %.1f" % [
 			tk.display_name(), rng * 0.001, reach * 0.001], Sim.Ev.BAD)
 		return false
 	tk.sam_left -= 1
@@ -197,7 +197,7 @@ func fire_shorad(world: Node, kd: Dictionary) -> bool:
 		Transform3D(Basis.looking_at(dir, up_ref), from), dir * 40.0, tk, tgt)
 	world.add_child(m)
 	tk.store_released.emit(m)
-	Sim.report("%s: missile away — %d left" % [tk.display_name(), tk.sam_left], Sim.Ev.GOOD)
+	_say("%s: missile away — %d left" % [tk.display_name(), tk.sam_left], Sim.Ev.GOOD)
 	return true
 
 ## The nearest hostile aircraft this battery can see.
@@ -234,7 +234,7 @@ func fire_tel(world: Node, kd: Dictionary) -> bool:
 	if mark == Vector3.INF and is_instance_valid(tk._ai_target):
 		mark = tk._ai_target.global_position
 	if mark == Vector3.INF:
-		Sim.report("%s: no aiming point" % tk.display_name(), Sim.Ev.BAD)
+		_say("%s: no aiming point" % tk.display_name(), Sim.Ev.BAD)
 		return false
 	# the round's reach, not a shell's
 	var spec := WeaponSpec.get_spec(String(kd.get("missile", "kalibr")))
@@ -246,12 +246,12 @@ func fire_tel(world: Node, kd: Dictionary) -> bool:
 		# reaches thirteen thousand kilometres was refused a shot of that.
 		rng = Vector2(mark.x - tk.global_position.x, mark.z - tk.global_position.z).length()
 	if rng > float(spec.get("range", 100000.0)):
-		Sim.report("%s: mark is %.0f km away, the round reaches %.0f" % [
+		_say("%s: mark is %.0f km away, the round reaches %.0f" % [
 			tk.display_name(), rng * 0.001,
 			float(spec.get("range", 100000.0)) * 0.001], Sim.Ev.BAD)
 		return false
 	if tk._erect < 0.97:
-		Sim.report("%s: erecting — %d%%" % [tk.display_name(), int(tk._erect * 100.0)],
+		_say("%s: erecting — %d%%" % [tk.display_name(), int(tk._erect * 100.0)],
 			Sim.Ev.INFO)
 		return false
 	tk._gun_cd = float(kd["reload"])
@@ -308,7 +308,7 @@ func fire_tel(world: Node, kd: Dictionary) -> bool:
 		String(WeaponSpec.get_spec(id)["short"]), rng * 0.001,
 		int(wrapf(brg, 0.0, 360.0)), tk.rounds_left], Sim.Ev.BAD)
 	if not rvs.is_empty():
-		Sim.report("%d warhead marks: %d locked on units, %d on ground points" % [
+		_say("%d warhead marks: %d locked on units, %d on ground points" % [
 			rvs.size(), units, rvs.size() - units], Sim.Ev.INFO)
 	# Spent with the round, so the next one's first click is RV1 again
 	if warheads() > 0:
@@ -341,7 +341,7 @@ func _fire_icbm(world: Node, id: String, from: Vector3, mark: Vector3, rng: floa
 	Sim.report("%s: %s away — %.0f km on %03d, %d warheads on %d marks" % [
 		tk.display_name(), String(spec["short"]), rng * 0.001,
 		int(wrapf(brg, 0.0, 360.0)), int(spec.get("mirv", 1)), live.size()], Sim.Ev.BAD)
-	Sim.report("three stages, then it coasts: . and , change the time warp while it is above the air",
+	_say("three stages, then it coasts: . and , change the time warp while it is above the air",
 		Sim.Ev.INFO)
 	tk.mirv_marks.clear()
 	tk.map_lock = null
@@ -360,3 +360,10 @@ class _TelMark extends Node3D:
 		return true
 	func take_hit(_a: float, _f: Node = null) -> void:
 		pass
+
+## Only to whoever is in it. A battery the side is running fires the same way,
+## every few seconds, and each refusal ("contact is 37 km out") was announced
+## to the player as though it were theirs.
+func _say(text: String, kind: int = Sim.Ev.INFO) -> void:
+	if tk.occupied:
+		Sim.report(text, kind)

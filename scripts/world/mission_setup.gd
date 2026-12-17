@@ -174,11 +174,22 @@ func setup_launch(which := "orbital") -> void:
 		MeshKit.mat(Color(0.52, 0.50, 0.47), 0.85, 0.1)), "Pad"))
 	world.add_child(pad)
 	pad.global_position = Vector3(at.x, ground, at.z)
-	world.rocket = LaunchVehicle.new()
-	world.rocket.name = "LaunchVehicle"
+	if which == "starship":
+		world.rocket = Starship.new()
+		world.rocket.name = "Starship"
+	else:
+		world.rocket = LaunchVehicle.new()
+		world.rocket.name = "LaunchVehicle"
 	world.rocket.setup(Vector3(at.x, ground, at.z), which)
 	world.add_child(world.rocket)
+	var in_orbit: bool = LaunchVehicle.orbit_start
+	LaunchVehicle.orbit_start = false
+	if in_orbit:
+		world.rocket.put_in_orbit(LaunchVehicle.ORBIT_START_H)
 	enter_rocket()
+	if in_orbit:
+		Sim.report("in orbit, %d km up over the field. Burn against the way you are going to come down" %
+			int(LaunchVehicle.ORBIT_START_H / 1000.0), Sim.Ev.INFO)
 
 func enter_rocket() -> void:
 	if not is_instance_valid(world.rocket):
@@ -192,6 +203,12 @@ func enter_rocket() -> void:
 		world.rocket.dismount_requested.connect(leave_rocket)
 	world.rocket.mount(true)
 	world.hud.rocket = world.rocket
+	if world.rocket is Starship:
+		Sim.report("STARSHIP — R lifts it off the pad, SHIFT the main engine, G the gravity field, X the dampers",
+			Sim.Ev.GOOD)
+		Sim.report("the warp drive: K picks where (the moon, home, the other planets), J goes. Above 20 km.",
+			Sim.Ev.INFO)
+		return
 	Sim.report("%s — hold SHIFT for full throttle; it lifts when thrust beats weight, or H flies it" %
 		world.rocket.display_name().to_upper(), Sim.Ev.GOOD)
 	Sim.report("straight up first, then lean east a little at a time. T sets the attitude hold; SPACE drops a dry stage",

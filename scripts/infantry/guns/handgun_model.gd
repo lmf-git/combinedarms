@@ -84,10 +84,11 @@ static func grip(st: SurfaceTool, s0: float, s1: float, hd: float, hw: float,
 	MeshKit.loft(st, rings, Vector3(0, mid.y, mid.x), true, true, false, Callable(), true)
 
 ## The trigger guard as an open loop ahead of the grip, and the trigger in
-## it. `top` is the underside of the frame the guard hangs from, `front`
-## where its forward bow is.
+## it -- in a part of its own, on its pivot, so it is pulled when it fires.
+## `top` is the underside of the frame the guard hangs from, `front` where its
+## forward bow is. `blade` puts a Glock's safety tab in the face of it.
 static func guard_and_trigger(m: SurfaceTool, top := -0.022, front := -0.036,
-		square := false) -> void:
+		square := false, blade := false) -> void:
 	var dy: float = top + 0.022
 	var nose: Array = [front, top - 0.014, front, top - 0.026] if square \
 		else [front, top - 0.012, front + 0.006, top - 0.027]
@@ -97,55 +98,122 @@ static func guard_and_trigger(m: SurfaceTool, top := -0.022, front := -0.036,
 		front + 0.017, -0.048 + dy, front + 0.010, -0.044 + dy, front + 0.006, top - 0.010,
 		front + 0.006, top + 0.002])
 	GunModel.slab(m, GunModel._p(pts), 0.0055)
-	# the trigger: a curved blade, face forward
-	GunModel.slab(m, GunModel._p([-0.011, top, -0.004, top, -0.005, top - 0.010,
+	# the trigger: a curved blade, face forward, hung from its pin
+	var k: GunModel.Kit = GunModel.cur
+	var t: SurfaceTool = k.at("trigger") if k != null else m
+	if k != null:
+		k.pivots["trigger"] = Vector3(0, top + 0.001, -0.006)
+	GunModel.slab(t, GunModel._p([-0.011, top + 0.003, -0.004, top + 0.003, -0.005, top - 0.010,
 		-0.003, top - 0.019, -0.007, top - 0.020, -0.011, top - 0.011]), 0.003)
+	if blade:
+		GunModel.slab(t, GunModel._p([-0.0105, top - 0.004, -0.0085, top - 0.004, -0.0075, top - 0.016,
+			-0.0095, top - 0.016]), 0.0012, 0.0)
+
+## Which hand guns have a hammer showing at the back, and how it is shaped:
+## a spur (a 1911's, a Desert Eagle's) or a ring (a Makarov's, a QSZ's).
+const HAMMERS := {"m1911": "spur", "makarov": "ring", "qsz92": "ring"}
 
 static func build_pistol(k: GunModel.Kit, g: Dictionary, glock: bool, panels := false) -> void:
 	var m := k.at("metal")
 	var f := k.at("furn")
+	var sl := k.at("slide")
+	var wd := k.at("white")
 	var id := String(g["id"])
 	var ln: float = g["len"]
 	var gd: Array = GRIPS.get(id, GRIPS["pistol"])
 	var hd: float = gd[0]
 	var hw: float = gd[1]
 	var s1: float = gd[2]
-	# the slide: cocking serrations at the back, the front bevelled down
+	var sw: float = 0.013 if not glock else 0.0135
+	# ---- the slide: in pieces round its ejection port on the right, so the
+	# barrel's hood shows through it, and it all goes back when it fires
 	var sf: float = -ln - 0.012
-	GunModel.slab(m, GunModel._p([0.055, -0.001, 0.055, 0.031, 0.040, 0.033, sf + 0.008, 0.033,
-		sf, 0.024, sf, -0.001]), 0.013 if not glock else 0.0135)
+	var port0: float = -0.040
+	var port1: float = -0.004
+	var top := 0.031
+	# below the port, the whole length
+	GunModel.slab(sl, GunModel._p([0.055, -0.001, 0.055, 0.017, sf, 0.017, sf, -0.001]), sw)
+	# behind the port, and ahead of it, to the top, the front bevelled down
+	GunModel.slab(sl, GunModel._p([0.055, 0.017, 0.055, top, 0.040, top + 0.002, port1, top + 0.002,
+		port1, 0.017]), sw)
+	GunModel.slab(sl, GunModel._p([port0, 0.017, port0, top + 0.002, sf + 0.008, top + 0.002, sf, 0.024,
+		sf, 0.017]), sw)
+	# over the port only the left wall
+	GunModel.slab(sl, GunModel._p([port1, 0.017, port1, top + 0.002, port0, top + 0.002, port0, 0.017]),
+		0.0015, -sw + 0.0015)
+	# cocking serrations, at the back and the front
+	for i in 6:
+		GunModel.blk(sl, Vector3(sw * 2.0 + 0.0012, 0.013, 0.0016), Vector3(0, 0.010, 0.050 - i * 0.0042))
 	for i in 4:
-		GunModel.blk(m, Vector3(0.028, 0.026, 0.0025), Vector3(0, 0.016, 0.046 - i * 0.006))
-	GunModel.tube(m, 0.0065, 0.0065, sf, -ln - 0.02, Vector3(0, 0.014, 0), 8)
+		GunModel.blk(sl, Vector3(sw * 2.0 + 0.0012, 0.011, 0.0016), Vector3(0, 0.009, sf + 0.014 + i * 0.0042))
+	# the extractor, on the right behind the port
+	GunModel.blk(sl, Vector3(0.0016, 0.004, 0.020), Vector3(sw + 0.0004, 0.023, port1 + 0.011))
+	# sights: a post at the front with its dot, a notch at the back with two
+	GunModel.blk(sl, Vector3(0.0035, 0.006, 0.006), Vector3(0, top + 0.005, sf + 0.010))
+	GunModel.blk(wd, Vector3(0.0018, 0.0018, 0.0006), Vector3(0, top + 0.0062, sf + 0.0068 + 0.006))
+	for sx in [-1.0, 1.0]:
+		GunModel.blk(sl, Vector3(0.0065, 0.0065, 0.007), Vector3(sx * 0.0055, top + 0.0045, 0.044))
+		GunModel.blk(wd, Vector3(0.0016, 0.0016, 0.0006), Vector3(sx * 0.0055, top + 0.0052, 0.0477))
 	if glock:
 		# the compensator cuts in the top of the slide
-		GunModel.blk(m, Vector3(0.020, 0.006, 0.008), Vector3(0, 0.034, sf + 0.016))
-	GunModel.blk(m, Vector3(0.004, 0.008, 0.006), Vector3(0, 0.037, sf + 0.008))
-	GunModel.blk(m, Vector3(0.018, 0.008, 0.006), Vector3(0, 0.037, 0.045))
-	# the frame above the grip: the dust cover, the bridge over the trigger,
-	# and the tang that sits in the web of the hand
+		GunModel.blk(k.at("dark"), Vector3(0.020, 0.004, 0.008), Vector3(0, top + 0.001, sf + 0.022))
+	# ---- the barrel, which stays: its hood squared off in the port, its
+	# muzzle and the recoil spring's guide rod under it at the front
+	var bar := k.at("barrel")
+	GunModel.blk(bar, Vector3(0.0175, 0.012, port1 - port0 - 0.002), Vector3(0, 0.022, (port0 + port1) * 0.5))
+	GunModel.tube(bar, 0.0065, 0.0065, port0, -ln - 0.02, Vector3(0, 0.014, 0), 10)
+	GunModel.tube(k.at("dark"), 0.0042, 0.0042, -ln - 0.0195, -ln - 0.0205, Vector3(0, 0.014, 0), 10)
+	GunModel.tube(m, 0.0035, 0.0035, sf + 0.004, sf - 0.002, Vector3(0, 0.003, 0), 8)
+	# ---- the frame above the grip: the dust cover, the bridge over the
+	# trigger, and the tang that sits in the web of the hand
 	GunModel.slab(f, GunModel._p([0.066, -0.002, -ln + 0.004, -0.002, -ln + 0.004, -0.020,
 		-0.032, -0.020, -0.030, -0.024, 0.000, -0.024, 0.004, -0.032, 0.052, -0.032,
 		0.058, -0.022, 0.070, -0.014, 0.077, -0.008]), 0.0125)
-	guard_and_trigger(f, -0.022, -0.036, glock)
+	# the accessory rail under the dust cover: its slots
+	for i in 3:
+		GunModel.blk(f, Vector3(0.0262, 0.003, 0.004), Vector3(0, -0.0205, -ln + 0.014 + i * 0.010))
+	# the slide stop on the left over the trigger, and its thumb pad; the
+	# takedown lever ahead of it; the magazine release behind the guard
+	GunModel.blk(m, Vector3(0.0025, 0.0035, 0.026), Vector3(-0.0135, -0.004, -0.014))
+	GunModel.blk(m, Vector3(0.003, 0.007, 0.008), Vector3(-0.014, -0.006, -0.001))
+	GunModel.tube(m, 0.0035, 0.0035, -0.032, -0.0325, Vector3(-0.0128, -0.008, 0), 8)
+	GunModel.blk(m, Vector3(0.0035, 0.007, 0.007), Vector3(-0.0128, -0.028, 0.006))
+	guard_and_trigger(f, -0.022, -0.036, glock, glock)
 	grip(f, -0.060, s1, hd, hw, 0.0014, 0.0008)
-	# what is under the grip: the magazine's base plate, or the magazine
-	# itself standing out of it
-	var mag_s: float = 0.0
-	if glock:
-		mag_s = 0.064
-	elif g.get("ext_mag", false):
-		mag_s = 0.030
-	if mag_s > 0.0:
-		grip(k.at("mag"), s1 - 0.004, s1 + mag_s, hd - 0.004, hw - 0.003, 0.0, 0.0, 0.10, 4)
-		grip(k.at("dark"), s1 + mag_s, s1 + mag_s + 0.006, hd - 0.002, hw - 0.0015, 0.0, 0.0, 0.10, 2)
-	else:
-		grip(k.at("dark"), s1 - 0.001, s1 + 0.005, hd + 0.0008, hw + 0.0006, 0.0, 0.0, 0.12, 2)
+	# ---- the hammer, where it has one: on its pin at the back of the frame
+	var hk: String = String(HAMMERS.get(id, ""))
+	if hk != "":
+		var hm := k.at("hammer")
+		k.pivots["hammer"] = Vector3(0, 0.004, 0.058)
+		if hk == "spur":
+			GunModel.slab(hm, GunModel._p([0.054, 0.000, 0.062, 0.000, 0.066, 0.016, 0.073, 0.026, 0.068, 0.029,
+				0.060, 0.020, 0.055, 0.010]), 0.0045)
+		else:
+			GunModel.slab(hm, GunModel._p([0.054, 0.000, 0.062, 0.000, 0.066, 0.018, 0.064, 0.024, 0.058, 0.024,
+				0.055, 0.012]), 0.0045)
+	if id == "m1911":
+		# the thumb safety on the left, over the grip
+		GunModel.blk(m, Vector3(0.003, 0.005, 0.018), Vector3(-0.0135, 0.004, 0.046))
+	mag_in_grip(k, g, 0.064 if glock else 0.0, s1, hd, hw)
 	if panels and not g.get("ext_mag", false):
-		# grip panels either side in the magazine's material (wood, bakelite),
-		# short of the front and back straps so the frame shows round them
-		grip(k.at("mag"), -0.040, s1 - 0.008, hd - 0.0055, hw + 0.0016, 0.0014, 0.0, 0.10, 6)
+		# grip panels either side (wood, bakelite), short of the front and
+		# back straps so the frame shows round them
+		grip(k.at("panel"), -0.040, s1 - 0.008, hd - 0.0055, hw + 0.0016, 0.0014, 0.0, 0.10, 6)
 	hand_dot(k, g)
+
+## The magazine, which comes out of the grip whole: its body inside the grip,
+## its base plate under it (or the long one standing out of it: `long`, or
+## the bigger magazine's).
+static func mag_in_grip(k: GunModel.Kit, g: Dictionary, long: float, s1: float, hd: float, hw: float) -> void:
+	var mag_s: float = long
+	if mag_s <= 0.0 and g.get("ext_mag", false):
+		mag_s = 0.030
+	var mg := k.at("mag")
+	grip(mg, -0.030, s1 + mag_s - 0.002, hd - 0.0055, hw - 0.0045, 0.0, 0.0, 0.0, 6)
+	if mag_s > 0.0:
+		grip(mg, s1 - 0.004, s1 + mag_s, hd - 0.004, hw - 0.003, 0.0, 0.0, 0.10, 4)
+	grip(mg, s1 + mag_s - 0.001, s1 + mag_s + 0.006, hd + (0.0008 if mag_s <= 0.0 else -0.002),
+		hw + (0.0006 if mag_s <= 0.0 else -0.0015), 0.0, 0.0, 0.12, 2)
 
 ## A red dot on a hand gun: a small open window on a plate on the slide,
 ## round the dot `GunModel.build` hangs at the sight height.

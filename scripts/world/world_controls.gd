@@ -579,6 +579,16 @@ func shell_input(e: InputEvent) -> void:
 			# out of that, two hundred kilometres from the bridge.
 			if is_instance_valid(world.ship):
 				world.crew.leave_ship()
+			elif is_instance_valid(world.tank):
+				# Out of what he is driving. This went to the aeroplane the
+				# match is flown in, parked back on the ramp -- in FREE FLIGHT
+				# in a car, U put him down beside an F-16 across the field.
+				# (The street fight and ZOMBIE SURVIVAL take U for themselves
+				# first.)
+				if world.tank.may_get_out():
+					world.crew.leave_tank()
+				else:
+					Sim.report("slow down to get out", Sim.Ev.INFO)
 			else:
 				world.crew.try_dismount()
 		# R used to restart the mission outright. That is far too easy to hit by
@@ -606,7 +616,7 @@ func match_intro() -> void:
 		world.sat_view.end_menu(false)
 	if not SatView.intro_on or not Sim.globe or not world.running \
 			or DisplayServer.get_name() == "headless" \
-			or String(Sim.mission) in ["launch", "moon"]:
+			or String(Sim.mission) in ["launch", "moon", "starship"]:
 		return
 	# Walking out to the aeroplane: down onto the walk-out's own camera, put
 	# where its first frame has it; the walk waits for the view to arrive.
@@ -677,7 +687,7 @@ func mission_target(mission: String) -> Vector3:
 	# from where the match then began.
 	var picked := String(world.menu.jet_id) if is_instance_valid(world.menu) else ""
 	if picked.begins_with("sea:") \
-			and mission not in ["cqb", "ground", "arms", "range", "campaign", "launch", "moon"]:
+			and mission not in ["cqb", "ground", "arms", "range", "campaign", "launch", "moon", "starship"]:
 		var fy: FleetYard = world.fleet_yard
 		if fy.fleet_anchor.x == INF:
 			fy.fleet_anchor = fy.deep_water(Vector3(24000.0, 0.0, 1200.0))
@@ -702,7 +712,7 @@ func mission_target(mission: String) -> Vector3:
 		var at: Vector3 = StartSpot.target()
 		if at.is_finite():
 			return at
-	if mission in ["takeoff", "ramp", "sandbox", "landing", "launch", "moon"]:
+	if mission in ["takeoff", "ramp", "sandbox", "landing", "launch", "moon", "starship"]:
 		return Vector3.ZERO
 	# the air starts, a few kilometres short of the field
 	return Vector3(-600.0, 0.0, 7000.0)

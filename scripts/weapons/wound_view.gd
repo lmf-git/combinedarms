@@ -38,6 +38,15 @@ var _sum: Label3D = null
 var _log: Label = null
 var _ride: Ride = null
 var _done_at := -1
+## The camera riding through him, and the round itself, held where it came
+## out of him while the ride goes through (`ride_on`): when the ride gets out
+## the far side the camera goes back onto it, flying on.
+var _cam: ChaseCamera = null
+var _round: Node3D = null
+## Only the camera riding the round draws it: drawn over everything, the
+## scope's own camera saw it through him from across the field long after the
+## ride had gone (`ScopeView`).
+const XRAY_LAYER := 1 << 18
 
 static var _mats: Dictionary = {}
 
@@ -212,11 +221,43 @@ func _light(e: Array) -> void:
 	if String(e[1]) != "":
 		_log.text += ("\n" if _log.text != "" else "") + String(e[1])
 
-## The round, to be ridden on `cam` from here on.
-func ride_on(cam: ChaseCamera) -> void:
+## The round, to be ridden on `cam` from here on; `real` the round it is,
+## which, if it goes on out of him, is held where it came out until the ride
+## gets there and then ridden on.
+func ride_on(cam: ChaseCamera, real: Node3D = null) -> void:
 	if cam != null and is_instance_valid(_ride):
 		cam.weapon_cam = _ride
 		cam.hold_next = HOLD
+		_cam = cam
+		if is_instance_valid(real) and real.has_method("hold_still"):
+			_round = real
+			real.call("hold_still", true)
+
+## Let the round go on, and the camera back onto it if it still has it.
+func _hand_back() -> bool:
+	if not is_instance_valid(_round) or _round.is_queued_for_deletion():
+		_round = null
+		return false
+	_round.call("hold_still", false)
+	var r: Node3D = _round
+	_round = null
+	if is_instance_valid(_cam) and (_cam.weapon_cam == _ride or _cam.weapon_cam == null):
+		_cam.hold_next = 0.0
+		_cam.weapon_cam = r
+		return true
+	return false
+
+func _exit_tree() -> void:
+	# never leave the real round hanging in the air
+	if is_instance_valid(_round):
+		_round.call("hold_still", false)
+		_round = null
+
+func _layers(n: Node) -> void:
+	for c in n.get_children():
+		if c is VisualInstance3D:
+			(c as VisualInstance3D).layers = XRAY_LAYER
+		_layers(c)
 
 func _shape(p: Array, alpha: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -299,6 +340,14 @@ func _shatter(p: Array) -> void:
 		* Basis(Vector3.RIGHT, PI * 0.5), at)
 
 func _process(delta: float) -> void:
+	_layers(self)
+	# nobody watching it any more -- the camera taken off it, the weapon
+	# camera switched off -- and it goes at once
+	if _cam != null and (not is_instance_valid(_cam) or (_cam.weapon_cam != _ride and not _cam.riding())
+			or (_cam.weapon_cam != null and _cam.weapon_cam != _ride)):
+		_hand_back()
+		queue_free()
+		return
 	# the screen's seconds: the game's are slowed
 	var real: float = delta / Engine.time_scale if Engine.time_scale > 0.0 else delta
 	real = minf(real, 0.1)
@@ -327,6 +376,12 @@ func _process(delta: float) -> void:
 		var mi := e[0] as MeshInstance3D
 		if is_instance_valid(mi) and mi.visible:
 			mi.scale = (mi.get_meta("base") as Vector3) * pulse
+	if _s >= _len - TAIL and _round != null:
+		# out the far side, and the round flies on: back onto it, at its
+		# calibre, from where it came out
+		if _hand_back():
+			queue_free()
+			return
 	if _s >= _len:
 		_s = _len
 		_sum.visible = true

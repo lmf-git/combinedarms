@@ -60,6 +60,12 @@ const KINDS := {
 		{"name": "SPACECRAFT", "dry": 12000.0, "prop": 18000.0,
 			"thrust": 91000.0, "isp": 314.0, "len": 8.0, "r": 2.0, "bells": 1},
 	]},
+	# a starship (`Starship`): one engine, four g, and a tank that does not
+	# run dry -- its drive is not a rocket's
+	"starship": {"name": "STARSHIP", "park": 420_000.0, "stages": [
+		{"name": "STARSHIP", "dry": 900000.0, "prop": 1000.0,
+			"thrust": 35000000.0, "isp": 1.0e12, "len": 40.0, "r": 8.0, "bells": 3},
+	]},
 }
 var kind := "orbital"
 var stages: Array = []
@@ -70,6 +76,13 @@ const ROLL := 0.55
 const TURN_LAG := 2.5
 ## Anything slower than this onto the ground is a landing.
 const SOFT := 12.0
+## The last stage comes down under a canopy (a starship does not).
+var has_chute := true
+## FREE FLIGHT's orbit start, set by the hangar: the next one made is put
+## straight into orbit (`put_in_orbit`) rather than left on the pad.
+static var orbit_start := false
+## How high that orbit is.
+const ORBIT_START_H := 420_000.0
 const SAS_NAMES := ["FREE", "HOLD", "PROGRADE", "RETROGRADE"]
 
 var occupied := false
@@ -171,6 +184,11 @@ func _ready() -> void:
 ## The node's origin is the foot of the capsule -- the top of the third stage
 ## -- and stays there however much of the stack has been dropped.
 func _build() -> void:
+	_build_hull()
+	_build_fx()
+
+## The stack itself: a node a stage in `_segs`, and the capsule's parachute.
+func _build_hull() -> void:
 	var white := MeshKit.mat(Color(0.90, 0.90, 0.88), 0.55, 0.15)
 	var black := MeshKit.mat(Color(0.07, 0.07, 0.08), 0.6, 0.2)
 	var z := 0.0
@@ -234,6 +252,9 @@ func _build() -> void:
 	_canopy = MeshKit.mi(MeshKit.finish(ps, pm), "Canopy")
 	_canopy.visible = false
 	cap.add_child(_canopy)
+
+## The flame, its light, the smoke and the roar.
+func _build_fx() -> void:
 	var fst := MeshKit.begin()
 	MeshKit.cone(fst, 1.0, 0.04, 0.0, 9.0, Vector3.ZERO, 12, false)
 	var fm := StandardMaterial3D.new()
@@ -392,10 +413,67 @@ func next_stage() -> void:
 		Sim.report("capsule only: its engine is for coming home. The parachute opens by itself low down.",
 			Sim.Ev.INFO)
 
+## Into a circular orbit of radius `r` about a body of `gm` whose own state is
+## `about`, over `dir` from its centre; nose along the way it goes, deck up.
+func _circular(dir: Vector3, r: float, gm: float, about: PackedFloat64Array) -> void:
+	var n: Vector3 = Sim.MOON_AXIS.normalized()
+	var along: Vector3 = n.cross(dir)
+	if along.length() < 0.1:
+		along = Vector3.RIGHT.cross(dir)
+	along = along.normalized()
+	var p: Vector3 = dir.normalized() * r
+	var v: Vector3 = along * sqrt(gm / r)
+	_s = Orbit.make(Vector3(about[0], about[1], about[2]) + p, Vector3(about[3], about[4], about[5]) + v)
+	_att = Basis.looking_at(along, dir.normalized())
+	_rates = Vector3.ZERO
+
+## Straight into a circular orbit `height` up, over where it stood, with the
+## stages a climb there would have spent already gone -- not left tumbling
+## beside it: there was no climb. What is kept is the stage that would have
+## finished the job, most of its propellant still in it, and what is above it.
+func put_in_orbit(height: float) -> void:
+	var keep: int = maxi(stages.size() - 2, 0)
+	while stage < keep:
+		var seg: Node3D = _segs[stage]
+		if is_instance_valid(seg):
+			seg.queue_free()
+		_prop[stage] = 0.0
+		stage += 1
+	if stage < stages.size() - 1:
+		_prop[stage] = float(_prop[stage]) * 0.8
+	landed = false
+	_lifted = true
+	throttle = 0.0
+	autopilot = false
+	var p: Vector3 = Orbit.pos_of(_s)
+	_circular(p.normalized(), Sim.PLANET_R + height, Orbit.GM, PackedFloat64Array([0, 0, 0, 0, 0, 0]))
+	_place()
+	reset_physics_interpolation()
+
+## What a subclass adds to the push: none, for a rocket.
+func _assist(_p: Vector3, _up: Vector3, _delta: float) -> Vector3:
+	return Vector3.ZERO
+
+## Stood on the ground the right way up: on its tail, or as a capsule.
+func _upright(up: Vector3) -> bool:
+	return (-_att.z).dot(up) > 0.86 or stage == stages.size() - 1
+
+## Held where it is, out of the sums: a starship away at another planet.
+func _held() -> bool:
+	return false
+
 func _physics_process(delta: float) -> void:
 	if not alive:
 		if occupied and Sim.tapped(&"interact"):
 			dismount_requested.emit()
+		return
+	if _held():
+		var hs := Vector3.ZERO
+		if occupied and not locked and not Sim.ui_modal and not Sim.typing:
+			hs = _controls(delta)
+		_turn(hs, delta)
+		_place()
+		_dress(false, 1.0e9)
 		return
 	var stick := Vector3.ZERO
 	if occupied and not locked and not Sim.ui_modal and not Sim.typing:
@@ -429,7 +507,7 @@ func _physics_process(delta: float) -> void:
 	# ---- turning
 	_turn(stick, delta)
 	# ---- moving
-	var acc_t: Vector3 = nose * (thrust / m)
+	var acc_t: Vector3 = nose * (thrust / m) + _assist(p, up, delta)
 	flown = delta
 	if on_moon:
 		_ride_moon(acc_t)
@@ -445,7 +523,7 @@ func _physics_process(delta: float) -> void:
 		# drag area over mass: a long thin stack end on, a blunt capsule, or a
 		# capsule under a canopy
 		var area: float = 0.35 * PI * float(sd["r"]) * float(sd["r"])
-		if stage == stages.size() - 1:
+		if stage == stages.size() - 1 and has_chute:
 			area = 14.0
 			var falling: bool = Orbit.vel_of(_s).dot(p) < 0.0
 			if not chute and falling and h < 5200.0 and speed() < 260.0:
@@ -1133,7 +1211,7 @@ func _touch() -> void:
 		_s[3 + i] = 0.0
 	landed = true
 	throttle = 0.0
-	var upright: bool = (-_att.z).dot(up) > 0.86 or stage == stages.size() - 1
+	var upright: bool = _upright(up)
 	if hit > SOFT or not upright:
 		_wreck(hit)
 		return
@@ -1203,8 +1281,12 @@ func _dress(burning: bool, h: float) -> void:
 		var long: float = core * (9.0 + throttle * 13.0) * (0.94 + 0.12 * sin(met * 53.0))
 		_flame.scale = Vector3(wide, wide, long / 9.0)
 	_glow.position = tail + Vector3(0, 0, core * 2.0)
+	# Only while there is ground near enough to light. A light reaching a
+	# kilometre is shaded on every pixel of terrain inside it, and above a few
+	# kilometres it lit nothing and cost about as much as all the rest.
+	_glow.visible = burning and h < 3000.0
 	_glow.light_energy = (3.0 + core * 3.0) * throttle if burning else 0.0
-	_glow.omni_range = 120.0 + core * 200.0
+	_glow.omni_range = minf(120.0 + core * 200.0, 500.0)
 	_smoke.position = tail
 	_smoke.emitting = burning and h < 45000.0
 	_smoke.scale = Vector3.ONE * clampf(core / 4.4, 0.08, 1.0)
@@ -1224,9 +1306,7 @@ func _process(_delta: float) -> void:
 		return
 	var xf: Transform3D = get_global_transform_interpolated()
 	# Level with the horizon wherever it is, looking at the middle of the stack.
-	var up: Vector3 = Sim.up_at(xf.origin)
-	if Sim.view_moon != Vector3.INF and Sim.view_moon.length() < 2.0e7:
-		up = -Sim.planet_to_world_dir(Sim.view_moon).normalized()
+	var up: Vector3 = _cam_up(xf.origin)
 	var mid: Vector3 = xf.origin + xf.basis.z * (_below() * 0.45)
 	var ref: Vector3 = up.cross(Vector3.RIGHT)
 	if ref.length() < 0.1:
@@ -1244,6 +1324,12 @@ func _process(_delta: float) -> void:
 		eye += Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * heat * 0.5
 	cam.global_position = eye
 	cam.look_at(mid, up)
+
+## Up, for the camera: away from the planet, or the moon when it is near.
+func _cam_up(at: Vector3) -> Vector3:
+	if Sim.view_moon != Vector3.INF and Sim.view_moon.length() < 2.0e7:
+		return -Sim.planet_to_world_dir(Sim.view_moon).normalized()
+	return Sim.up_at(at)
 
 # -------------------------------------------------------------------- readout
 ## What the page shows, top to bottom.

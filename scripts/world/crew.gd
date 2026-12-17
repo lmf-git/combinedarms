@@ -529,6 +529,10 @@ func enter_tank(t: Tank) -> void:
 		t.died.connect(world.session.on_crew_down)
 	_put_away_walker()
 	world.tank = t
+	# in through the door he opened, and it shut behind him (`CarPanels`)
+	var cp_in := CarPanels.of(t)
+	if cp_in != null:
+		cp_in.got_in()
 	# so the weapon camera can ride a round off a launcher
 	if not t.store_released.is_connected(world._on_store_released):
 		t.store_released.connect(world._on_store_released)
@@ -553,13 +557,19 @@ func leave_tank() -> void:
 		# out of the driver's door, beside it -- or the other side's, if
 		# the car is up against a wall or another car on this one
 		var bb: AABB = world.tank.bounds
+		var out_sx := 1.0
 		for sx in [-1.0, 1.0]:
 			var x: float = (bb.position.x - 0.55) if sx < 0.0 else (bb.end.x + 0.55)
 			var p: Vector3 = world.tank.global_transform * Vector3(x, 0.3, -0.3)
 			p.y = Sim.height_at(p.x, p.z)
 			out = p
+			out_sx = sx
 			if Obstacles.blocks(p, 0.3) < 0:
 				break
+		# out through that side's front door, left open behind him
+		var cp_out := CarPanels.of(world.tank)
+		if cp_out != null:
+			cp_out.got_out(out_sx)
 	# Off a vehicle riding in a hold: beside it, on the floor of the hold,
 	# and aboard -- not out through the side of the fuselage onto nothing.
 	var in_hold: Node3D = world.tank.hold
@@ -773,9 +783,20 @@ func board(jet: Node) -> void:
 ## Into a car parked in the street: it comes off the street and a driven one
 ## of the same style and paint is put where it stood, with him at the wheel.
 func take_street_car(mi: MeshInstance3D) -> void:
+	var t: Tank = free_street_car(mi)
+	if t == null:
+		return
+	# out of the fight on foot while he drives: the man who got in is put away
+	if is_instance_valid(world.cqb):
+		world.cqb.set_away(true)
+	enter_tank(t)
+
+## A car parked in the street off it, and a car of its own -- with doors that
+## open (`CarPanels`) -- where it stood, nobody in it yet.
+func free_street_car(mi: MeshInstance3D) -> Tank:
 	var got: Array = TownSet.take_car(mi)
 	if got.is_empty() or not VehicleSpec.KINDS.has(String(got[0])):
-		return
+		return null
 	var xf: Transform3D = got[3]
 	var t := Tank.new()
 	t.paint = got[1]
@@ -790,10 +811,7 @@ func take_street_car(mi: MeshInstance3D) -> void:
 	t.global_transform = Tank.ground_pose(xf.origin, yaw, t.rest_height())
 	t.dismount_requested.connect(leave_tank)
 	world._reset_interp.call_deferred(t)
-	# out of the fight on foot while he drives: the man who got in is put away
-	if is_instance_valid(world.cqb):
-		world.cqb.set_away(true)
-	enter_tank(t)
+	return t
 
 func on_player_died(_w: Node) -> void:
 	Sim.report("you were shot down", Sim.Ev.BAD)

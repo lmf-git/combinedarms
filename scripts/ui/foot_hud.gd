@@ -290,7 +290,7 @@ func draw() -> void:
 	elif w.ammo == 0:
 		h._txt(Vector2(vp.x - 330.0, vp.y - 54.0), "EMPTY — R" if w.spare > 0 else "OUT — SWITCH WEAPON",
 			14, h.RED, HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
-	h._txt(Vector2(vp.x - 330.0, vp.y - 32.0), "GRENADES %d   FLASH %d" % [w.grenades, w.flashes], 14,
+	h._txt(Vector2(vp.x - 330.0, vp.y - 32.0), "GRENADES %d   FLASH %d   %s %d" % [w.grenades, w.flashes, String(Charge.NAMES.get(w.equip, "")), w.equip_n], 14,
 		Color(0.75, 0.8, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
 	# the sights: where it is zeroed and what is dialled on, always while on
 	# them, and otherwise only once something has been dialled
@@ -371,7 +371,7 @@ func draw() -> void:
 			ly += 18.0
 	if not CqbMatch.scripted and not (w._ads > 0.5 and not g.has("launcher")):
 		h._txt(Vector2(26, vp.y - 40.0),
-			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   T knife   B binoculars   P view   on the sights: ↑↓←→ dial the scope",
+			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   Y equipment (hold: set off C4)   T knife   B binoculars   P view   on the sights: ↑↓←→ dial the scope",
 			13, Color(0.85, 0.92, 1.0))
 	h._draw_log(vp)
 	if h.mode != null and is_instance_valid(h.mode):

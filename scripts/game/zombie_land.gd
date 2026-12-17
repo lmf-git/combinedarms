@@ -198,6 +198,7 @@ func unstow(w: Walker) -> void:
 	w.regen = false
 	w.grenades = 0
 	w.flashes = 0
+	w.equip_n = 0
 	if kit.is_empty():
 		return
 	w.slots = (kit["slots"] as Array).duplicate()

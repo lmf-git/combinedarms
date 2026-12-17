@@ -32,9 +32,7 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	GunModel.tube(m, 0.0125, 0.0125, -ln + 0.045, -ln - 0.02, Vector3(0, 0.004, 0), 10)
 	GunModel.tube(m, 0.014, 0.014, -ln - 0.008, -ln - 0.02, Vector3(0, 0.004, 0), 10)
 	GunModel.pistol_grip(f, 0.75, 0.017)
-	GunModel.blk(m, Vector3(0.010, 0.005, 0.058), Vector3(0, -0.075, -0.002))
-	GunModel.blk(m, Vector3(0.010, 0.026, 0.006), Vector3(0, -0.062, -0.031))
-	GunModel.blk(m, Vector3(0.004, 0.018, 0.006), Vector3(0, -0.060, 0.006))
+	GunModel.trigger_guard(m, -0.052)
 	# the folding solid stock, dropping away from the line of the bore
 	var b: float = 0.10 + sk
 	GunModel.slab(f, GunModel._p([0.100, 0.004, b, -0.010, b, -0.118, b - 0.03, -0.118, b - 0.07, -0.10,

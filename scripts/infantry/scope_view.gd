@@ -101,6 +101,7 @@ func _ready() -> void:
 	_vp.add_child(_ret)
 
 	_cam.cull_mask &= ~LOCK_LAYER
+	_cam.cull_mask &= ~WoundView.XRAY_LAYER
 
 	_layer = CanvasLayer.new()
 	# under the interface (layer 1), where the night-vision and water

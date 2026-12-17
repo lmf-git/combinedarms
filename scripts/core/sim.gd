@@ -466,6 +466,9 @@ func warp_at(alt: float, powered: bool) -> float:
 ## from the eye, for a spacecraft a long way out: see `LaunchVehicle._place`.
 var view_scale := 1.0
 var view_moon := Vector3.INF
+## The planet a starship has warped out to (`SolarSystem`), or "" at home:
+## away, home and its moon, air and cloud are not drawn.
+var away := ""
 
 ## The water's surface at a point: the sea's, or a lake's where there is one.
 ## The ocean is a shell, so it falls away with everything else — a flat sea

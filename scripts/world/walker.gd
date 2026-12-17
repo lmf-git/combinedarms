@@ -73,6 +73,9 @@ var slot := 0
 var _rounds: Array = []
 var _spare: Array = []
 var grenades := 2
+## His equipment (`Charge`): which, and how many he still has to set down.
+var equip := "claymore"
+var equip_n := 2
 ## The sights' adjustment on each weapon, by kit index: elevation up and
 ## windage right, in milliradians. A round leaves the bore so as to cross the
 ## line of sight at the weapon's zero, and these move where it goes from there
@@ -289,6 +292,8 @@ func apply_class(c: Dictionary) -> void:
 	if b == a:
 		b = (a + 1) % 4
 	# each as its owner left that weapon, not both as he left the class
+	equip = Charge.of(c)
+	equip_n = int(Charge.CARRY.get(equip, 2))
 	var fit_a: Dictionary = Firearm.setup_for(c, String(c["primary"]))
 	_mods = {a: Firearm.fitted(String(c["primary"]), fit_a),
 		b: Firearm.fitted(String(c["second"]), Firearm.setup_for(c, String(c["second"])))}
@@ -543,6 +548,7 @@ func rearm() -> void:
 				else int(g["spare"])
 	grenades = 2
 	flashes = 2
+	equip_n = int(Charge.CARRY.get(equip, 2))
 	suppression = 0.0
 	_flash_until = 0.0
 	ammo = int(_rounds[kit_idx])
@@ -1263,6 +1269,9 @@ func _tick_walk_p(delta: float) -> void:
 	# Into the cockpit. A hold is not got into with a key: up the open ramp
 	# on foot, or not at all (`_ramp_floor`).
 	if target_jet and Sim.tapped(&"interact"):
+		# a car: a door opened first, the bonnet or the boot lid up or down
+		if CarPanels.use_by(self, target_jet):
+			return
 		board_requested.emit(target_jet)
 
 ## Carried in the door of an aircraft: where it puts him, nothing else. The
@@ -1789,6 +1798,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
 	body.in_spent = bool(g.get("warhead", false)) and ammo <= 0
 	body.in_pump = _pump_t
+	body.in_rounds = ammo
 	if _trav == "":
 		if _grab_t >= 0.0:
 			body.in_action = "grab"
@@ -2207,8 +2217,9 @@ func prompt() -> String:
 		return way_out
 	if target_jet == null:
 		return ""
-	if target_jet.has_meta("street_car"):
-		return "U   get into the car"
+	var car_says: String = CarPanels.prompt_for(self, target_jet)
+	if car_says != "":
+		return car_says
 	var nm := "aircraft"
 	if target_jet.has_method("display_name"):
 		nm = target_jet.display_name()

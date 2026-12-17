@@ -55,6 +55,7 @@ func _fight(delta: float) -> void:
 			w.slot = wi
 			w._take_up(int(w.slots[wi]))
 			return
+	_equipment_key(delta)
 	var want_frag: bool = Sim.tapped(&"grenade") and w.grenades > 0
 	var want_flash: bool = Sim.tapped(&"flashbang") and w.flashes > 0
 	if (want_frag or want_flash) and w._shot_cd < 0.2 and w._throw_t < 0.0 \
@@ -79,8 +80,19 @@ func _fight(delta: float) -> void:
 			# nobody to put the knife in, and a shut door in front: it is kicked in
 			var dr: Door = Door.facing(w.global_position + Vector3(0, 1.0, 0), face) \
 				if v == null else null
+			var car: Tank = _car_in_reach(face) if v == null and dr == null else null
 			if dr != null:
 				dr.smash(face * 7.0)
+			elif car != null:
+				# the knife's butt, or a boot, into a car where he is facing it
+				var cp := CarPanels.of(car)
+				var at: Vector3 = w.global_position + Vector3(0, 0.9, 0) + face * 0.6
+				var lp: Vector3 = car.to_local(at)
+				at = car.to_global(lp.clamp(car.bounds.position, car.bounds.end))
+				if cp != null:
+					cp.melee(at, face, 25.0, w)
+				else:
+					car.take_hit(2.5, w)
 			else:
 				Melee.strike(w, v)
 		if w._melee_t >= 1.0:
@@ -588,6 +600,75 @@ func _throw() -> void:
 	if Sim.net != null:
 		Sim.net.launches.share_round(f)
 	Sfx.play_at(world, "cloth", f.global_position, -8.0, 1.3, 30.0)
+
+## A car he is facing and near enough to hit.
+func _car_in_reach(face: Vector3) -> Tank:
+	var p: Vector3 = w.global_position + Vector3(0, 0.9, 0) + face * 0.7
+	for n in w.get_tree().get_nodes_in_group("boardable"):
+		if n is Tank and (n as Tank).is_civil() and (n as Tank).alive and (n as Tank).hull_distance(p) < 0.45:
+			return n
+	return null
+
+## How long the equipment key has been held, or -1.
+var _equip_held := -1.0
+## Past this, held, it is the detonator and not a tap.
+const DETONATE_HOLD := 0.35
+
+## The equipment key: a tap sets one down (a claymore, a mine) or throws it
+## (C4); held, it sets off the C4 he has out.
+func _equipment_key(delta: float) -> void:
+	if Sim.held(&"equipment"):
+		if _equip_held < 0.0:
+			_equip_held = 0.0
+		var was: float = _equip_held
+		_equip_held += delta
+		if was < DETONATE_HOLD and _equip_held >= DETONATE_HOLD:
+			var n: int = Charge.detonate(w.get_tree(), w)
+			if n > 0:
+				Sfx.play_at(w.get_tree().current_scene, "clink", w.global_position, -12.0, 2.2, 10.0)
+		return
+	if _equip_held >= 0.0 and _equip_held < DETONATE_HOLD and w.equip_n > 0 and w._throw_t < 0.0 \
+			and w._melee_t < 0.0:
+		_set_down()
+	_equip_held = -1.0
+
+## One of his equipment, out of his hands: in front of his feet facing the
+## way he looks, or thrown.
+func _set_down() -> void:
+	if not w.is_alive():
+		return
+	var world := w.get_tree().current_scene
+	var look: Vector3 = -w._aim_xf.basis.z
+	var c := Charge.new()
+	c.kind = w.equip
+	c.team = w.side
+	c.placer = w
+	var yaw := Vector3(look.x, 0, look.z)
+	yaw = yaw.normalized() if yaw.length() > 0.05 else Vector3.FORWARD
+	if c.kind == "c4":
+		# a short underarm throw, lighter than a grenade's
+		c.flying = true
+		c.vel = look * 11.0 + Vector3(0, 2.5, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6
+		var hand: Vector3 = w.body.fore_l.global_transform * Vector3(0, -Pilot.ARM_2, 0)
+		var start: Vector3 = hand if hand.distance_to(w.body.eye_pos()) < 1.2 else w.body.eye_pos() + look * 0.5
+		world.add_child(c)
+		c.global_position = start
+	else:
+		# at his feet, a little in front, on whatever is under it there
+		var at: Vector3 = w.global_position + yaw * 0.7
+		if Obstacles.segment(w.global_position + Vector3(0, 0.3, 0), at + Vector3(0, 0.3, 0)) < 1.0:
+			at = w.global_position + yaw * 0.25
+		at.y = Firearm.floor_for(at + Vector3(0, 0.4, 0))
+		world.add_child(c)
+		c.global_transform = Transform3D(Basis.looking_at(yaw, Vector3.UP), at)
+	w.equip_n -= 1
+	# no more than so many of his out: the oldest goes (quietly)
+	var out: Array = Charge.out_of(w.get_tree(), w)
+	if out.size() > Charge.OUT_MAX:
+		(out[0] as Node).queue_free()
+	if Sim.net != null:
+		Sim.net.launches.share_charge(c)
+	Sfx.play_at(world, "cloth", c.global_position, -8.0, 0.9, 25.0)
 
 ## A round of yours landed.
 func hit_confirm(head: bool, killed: bool) -> void:

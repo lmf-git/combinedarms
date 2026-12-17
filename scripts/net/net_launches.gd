@@ -224,6 +224,22 @@ func share_round(r: Node) -> void:
 ## Grenades thrown here and shared, for their keys.
 var _frags := 0
 
+## A claymore, a mine or C4 set down (or thrown) here, for everyone else to
+## have a picture of (`Charge`): it goes off there when this machine says.
+func share_charge(c: Charge) -> void:
+	if not link.active or not is_instance_valid(c) or c.harmless:
+		return
+	_frags += 1
+	c.key = "%d:c%d" % [link.my_id, _frags]
+	_send({"k": "charge", "kind": c.kind, "xf": c.global_transform, "v": c.vel, "fly": c.flying,
+		"team": link.lt(c.team), "key": c.key, "by": "p:%d" % link.my_id})
+
+## One of ours went off: every picture of it goes off where it was.
+func share_charge_pop(c: Charge) -> void:
+	if not link.active or not is_instance_valid(c) or c.key == "":
+		return
+	_send({"k": "charge_pop", "key": c.key, "o": c.global_position, "by": "p:%d" % link.my_id})
+
 ## One of ours was shot and went off early: everyone's picture of it goes off
 ## where it was, rather than flying on to its fuse.
 func share_pop(f: Firearm.Frag) -> void:
@@ -343,6 +359,24 @@ func net_launch(d: Dictionary) -> void:
 			fg.key = String(d.get("key", ""))
 			scn.add_child(fg)
 			fg.global_position = at
+		"charge":
+			var ch := Charge.new()
+			ch.harmless = true
+			ch.kind = String(d.get("kind", "claymore"))
+			ch.team = team
+			ch.placer = by
+			ch.key = String(d.get("key", ""))
+			ch.vel = d.get("v", Vector3.ZERO)
+			ch.flying = bool(d.get("fly", false))
+			scn.add_child(ch)
+			ch.global_transform = d.get("xf", Transform3D(Basis.IDENTITY, at))
+		"charge_pop":
+			var ck := String(d.get("key", ""))
+			for g in scn.get_tree().get_nodes_in_group(&"charges"):
+				var pc := g as Charge
+				if pc != null and pc.key == ck:
+					pc.global_position = at
+					pc.go()
 		"frag_pop":
 			var k := String(d.get("key", ""))
 			for g in scn.get_tree().get_nodes_in_group(&"grenades"):

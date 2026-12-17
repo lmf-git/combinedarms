@@ -135,14 +135,15 @@ const KIT := [
 		"len": 0.86, "stock": 0.30, "mag_len": 0.13, "sight": 0.10, "scope": true, "zoom_max": 3.0,
 		"grip_l": Vector3(0.0, -0.05, -0.33), "move": 0.76, "reach": 160.0},
 	# A shotgun that does not stop: gas operated, fully automatic, fed from a
-	# twenty round drum. Five shells a second of buckshot and a kick it keeps
+	# straight box of eight (or, with the bigger magazine, a twenty round
+	# drum). Five shells a second of buckshot and a kick it keeps
 	# down by sheer weight -- and nothing at all past a street's width.
-	{"id": "aa20", "name": "AA-20 AUTO SHOTGUN", "mag": 20, "spare": 4, "cd": 0.2,
+	{"id": "aa20", "name": "AA-20 AUTO SHOTGUN", "mag": 8, "spare": 6, "cd": 0.2,
 		"auto": true, "dmg": 11.0, "muzzle": 400.0, "pellets": 8,
 		"hip": 0.046, "ads": 0.036, "fov": 56.0, "reload": 3.1, "kick": 0.030,
 		"side": 0.012, "sound": "shotgun", "db": -1.0, "work": "bolt",
 		"len": 0.46, "stock": 0.24, "mag_len": 0.10, "sight": 0.088, "dot": true,
-		"drum": true, "ball_d": 0.0084,
+		"ball_d": 0.0084,
 		"grip_l": Vector3(0.0, -0.05, -0.27), "move": 0.93, "reach": 13.0},
 	# The JUGGERNAUT's gun, from the kill streak and nowhere else: six barrels,
 	# a motor and a belt from the pack on his back. Not a weapon to aim so
@@ -246,34 +247,34 @@ static func sidearm_of(c: Dictionary) -> String:
 ## on the deploy screen changes any of it, and what it is changed to is what
 ## he carries for the rest of the session.
 const CLASSES := [
-	{"id": "assault", "name": "ASSAULT", "primary": "carbine", "second": "smg",
+	{"id": "assault", "equip": "claymore", "name": "ASSAULT", "primary": "carbine", "second": "smg",
 		"sight": "dot", "quiet": false, "grip": true, "mag": false,
 		"note": "Carbine and a submachine gun. The one that does everything."},
-	{"id": "at", "name": "ANTI-ARMOUR", "primary": "carbine", "second": "law",
+	{"id": "at", "equip": "mine", "name": "ANTI-ARMOUR", "primary": "carbine", "second": "law",
 		"sight": "dot", "quiet": false, "grip": false, "mag": false,
 		"note": "A carbine and three rockets. Two will stop a tank, one anything lighter."},
-	{"id": "aa", "name": "AIR DEFENCE", "primary": "smg", "second": "stinger",
+	{"id": "aa", "equip": "claymore", "name": "AIR DEFENCE", "primary": "smg", "second": "stinger",
 		"sight": "dot", "quiet": false, "grip": false, "mag": false,
 		"note": "A shoulder-launched missile. Hold the sights on an aircraft until it locks."},
-	{"id": "marksman", "name": "MARKSMAN", "primary": "dmr", "second": "smg",
+	{"id": "marksman", "equip": "claymore", "name": "MARKSMAN", "primary": "dmr", "second": "smg",
 		"sight": "scope", "quiet": true, "grip": false, "mag": false,
 		"note": "The long rifle, suppressed, and something for the stairs."},
-	{"id": "breacher", "name": "BREACHER", "primary": "shotgun", "second": "smg",
+	{"id": "breacher", "equip": "c4", "name": "BREACHER", "primary": "shotgun", "second": "smg",
 		"sight": "irons", "quiet": false, "grip": true, "mag": true,
 		"note": "For going through doors. Useless across a square."},
-	{"id": "mortarman", "name": "INDIRECT FIRE", "primary": "carbine", "second": "mortar",
+	{"id": "mortarman", "equip": "mine", "name": "INDIRECT FIRE", "primary": "carbine", "second": "mortar",
 		"sight": "2x", "quiet": false, "grip": false, "mag": false,
 		"note": "A 60 mm mortar. Fire to set it up on the ground, RMB to plot a fire mission on the map (80–820 m), fire to drop rounds on it. Knocks buildings down."},
-	{"id": "grenadier", "name": "GRENADIER", "primary": "carbine", "second": "gl",
+	{"id": "grenadier", "equip": "c4", "name": "GRENADIER", "primary": "carbine", "second": "gl",
 		"sight": "2x", "quiet": false, "grip": false, "mag": false,
 		"note": "Six rounds of 40 mm in a drum: over the wall, through the window, into the yard."},
-	{"id": "support", "name": "SUPPORT", "primary": "lmg", "second": "glock",
+	{"id": "support", "equip": "claymore", "name": "SUPPORT", "primary": "lmg", "second": "glock",
 		"sight": "acog", "quiet": false, "grip": true, "mag": false,
 		"note": "A hundred rounds before you change the box. Keeps their heads down."},
-	{"id": "sniper", "name": "SNIPER", "primary": "sniper", "second": "vector",
+	{"id": "sniper", "equip": "claymore", "name": "SNIPER", "primary": "sniper", "second": "vector",
 		"sight": "scope", "quiet": true, "grip": false, "mag": false,
 		"note": "One round, one man, a bolt in between. Something quick for when they get close."},
-	{"id": "pyro", "name": "FLAMETHROWER", "primary": "flamer", "second": "smg",
+	{"id": "pyro", "equip": "c4", "name": "FLAMETHROWER", "primary": "flamer", "second": "smg",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "Fifteen metres of fire. Burns whoever is in front of it and the ground they stand on, round no corners."},
 	{"id": "amr", "name": "ANTI-MATERIEL", "primary": "fifty", "second": "smg",
@@ -335,6 +336,19 @@ const CHOKE_NAMES := {"none": "Cylinder — the pattern it comes with",
 ## A shotgun is anything that fires more than one ball at a time.
 static func is_shotgun(g: Dictionary) -> bool:
 	return int(g.get("pellets", 1)) > 1
+
+## A gun that fires shotgun shells, whatever it is loaded with (a slug is
+## one pellet, and `is_shotgun` says no to it).
+static func shell_gun(g: Dictionary) -> bool:
+	return g.has("load") or String(g.get("id", "")) in ["shotgun", "aa20"]
+
+## The colour of a shell's hull, by its load, as makers tell them apart: the
+## heavy buck red, the #4 green, birdshot yellow, a slug blue.
+const SHELL_COLS := {"buck": Color(0.62, 0.08, 0.07), "buck4": Color(0.10, 0.40, 0.16),
+	"bird": Color(0.85, 0.70, 0.12), "slug": Color(0.10, 0.22, 0.58)}
+
+static func shell_col(g: Dictionary) -> Color:
+	return SHELL_COLS.get(String(g.get("load", "buck")), SHELL_COLS["buck"])
 
 ## How far a vertical fore grip hangs below the fore-end.
 const FOREGRIP_LEN := 0.085
@@ -429,7 +443,13 @@ static func fitted(id: String, c: Dictionary) -> Dictionary:
 			g["foregrip"] = Vector3(0.0, top, fz)
 			g["grip_l"] = Vector3(0.0, top - FOREGRIP_LEN * 0.55, fz)
 	seat_hand(g)
-	if c.get("mag", false):
+	if c.get("mag", false) and id == "aa20":
+		# the straight box of eight for the twenty-round drum
+		g["mag"] = 20
+		g["drum"] = true
+		g["reload"] = float(g["reload"]) * 1.25
+		g["move"] = float(g["move"]) * 0.96
+	elif c.get("mag", false):
 		g["mag"] = int(g["mag"]) + 2 if g.get("shells", false) else int(float(g["mag"]) * 1.5)
 		g["reload"] = float(g["reload"]) * (1.0 if g.get("shells", false) else 1.14)
 		g["mag_len"] = float(g["mag_len"]) * 1.4

@@ -448,17 +448,23 @@ func _build_car(ch: Dictionary) -> void:
 	# the street's mesh has its axles 5 cm forward of the middle: moved back
 	# so they sit over the wheels the suspension carries
 	var shift := Vector3(0, 0, 0.05)
-	var bmi := MeshKit.mi(StreetCars.car(style, paint, tank.faction_look, false), "Chassis")
+	var bmi := MeshKit.mi(StreetCars.car(style, paint, tank.faction_look, false, false, true), "Chassis")
 	bmi.position = shift
 	tank.add_child(bmi)
 	# its bonnet and boot lid on their hinges: sprung by a crash or a round,
 	# and loose after that
 	CarLids.attach(bmi, style, paint, true)
-	var quads: Array = StreetCars.glazing(style)
+	# its doors on their hinges, each with its window, and its headlamps
+	CarPanels.attach(bmi, tank, style, paint)
+	# its bumpers, mirrors and exhaust, to be knocked loose and off
+	CarParts.attach(bmi, tank, style, paint, tank.faction_look)
+	# the screen, the back window, the quarter lights; the side windows are
+	# in the doors, a hatch's back window in the hatch
+	var quads: Array = StreetCars.fixed_glazing(style)
 	for i in quads.size():
 		var g := MeshInstance3D.new()
 		g.name = "Glass"
-		g.mesh = StreetCars.pane_mesh("%s|%d" % [style, i], quads[i])
+		g.mesh = StreetCars.pane_mesh("%s|fixed|%d" % [style, i], quads[i])
 		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		g.position = shift
 		tank.add_child(g)

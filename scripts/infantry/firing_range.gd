@@ -694,6 +694,7 @@ func _process(delta: float) -> void:
 			if wk.kit_idx < wk._spare.size():
 				wk._spare[wk.kit_idx] = full
 		wk.grenades = maxi(wk.grenades, 2)
+		wk.equip_n = maxi(wk.equip_n, int(Charge.CARRY.get(wk.equip, 2)))
 
 ## Clear the holes off every board.
 func patch_all() -> void:

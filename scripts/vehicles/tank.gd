@@ -181,6 +181,11 @@ var _w_r := PackedFloat64Array()     # wheel radius
 var _w_side := PackedFloat32Array()  # -1 for the left track, +1 for the right
 var _w_steer := PackedByteArray()    # does this one turn with the wheel
 var _w_comp := PackedFloat32Array()  # travel used, which is what the visuals ride
+## Wheels bent in a crash (`CarParts`): index to how it now leans and toes.
+var wheel_tilt := {}
+## The steering's pull to one side, from the bent ones that steer, radians.
+var steer_pull := 0.0
+var _w_bend := {}                    # index to (camber, toe) so far
 
 ## Lay that out. Cheap, and done from whichever of the two loops notices first:
 ## the builders append to `_road_wheels` from four different places and there is
@@ -912,6 +917,11 @@ func _drive_input(delta: float) -> void:
 	in_throttle = Sim.strength(&"pitch_down") - Sim.strength(&"pitch_up")
 	in_steer = Sim.strength(&"roll_right") - Sim.strength(&"roll_left")
 	in_brake = Sim.held(&"brakes")
+	# the headlamps, on and off
+	if Sim.tapped(&"lights"):
+		var cp := CarPanels.of(self)
+		if cp != null:
+			cp.toggle_lights()
 	# over into the passenger seat and back (`CarGuns`): from there somebody
 	# else has the wheel, and the hands are free for a rifle
 	if car_guns != null:
@@ -1078,15 +1088,30 @@ func unpark() -> void:
 	freeze = false
 
 func _may_park() -> bool:
-	if occupied or scripted or (alive and not ai):
+	# Somebody in it, or a script at its wheel. It read `alive and not ai`
+	# as well, and that is every vehicle standing in a park or a street
+	# waiting to be taken: nothing driving them, never parked, a wheel-by-wheel
+	# suspension solve each of 120 ticks a second all match long -- forty of
+	# them on the ramp under a moon shot were most of its frame.
+	if occupied or scripted or driven:
 		return false
 	# a vehicle somebody else simulates is put where it is told to be
 	if Sim.net != null and Sim.net.active and not Sim.net.is_host:
 		return false
 	return true
 
+## More than `FAR` from the camera: looked at twice a second (`_physics_process`).
+var _far := false
+var _far_t := randf() * 0.5
+const FAR := 1500.0
+
 func _physics_process(delta: float) -> void:
 	var _pt := Sim.prof_at()
+	_far_t -= delta
+	if _far_t <= 0.0:
+		_far_t = 0.5
+		var eye := get_viewport().get_camera_3d() if is_inside_tree() else null
+		_far = eye != null and eye.global_position.distance_squared_to(global_position) > FAR * FAR
 	if _wrecked:
 		_keep_wreck_box()
 	if hold != null:
@@ -1221,7 +1246,7 @@ func _tick_tank_p(delta: float) -> void:
 		var lock_k: float = 0.85 if is_civil() else 0.6
 		var lock: float = minf(_max_steer,
 			atan(_wheelbase * lock_k * _mu_lat * _grip_avg * 9.81 / maxf(speed * speed, 1.0)))
-		_steer = move_toward(_steer, -clampf(in_steer, -1.0, 1.0) * lock,
+		_steer = move_toward(_steer, -clampf(in_steer, -1.0, 1.0) * lock + steer_pull,
 			_max_steer * 3.0 * delta)
 	_wheel_spin += speed / maxf(_wheel_r, 0.05) * delta
 	if _w_node.size() != _road_wheels.size():
@@ -1235,8 +1260,27 @@ func _tick_tank_p(delta: float) -> void:
 		var n := _w_node[i]
 		n.position.y = lerpf(n.position.y, _w_lp[i].y + _w_comp[i], lift)
 		n.transform.basis = (turn * spin) if _w_steer[i] != 0 else spin
+		if not wheel_tilt.is_empty() and wheel_tilt.has(i):
+			n.transform.basis = (wheel_tilt[i] as Basis) * n.transform.basis
 	if cockpit != null:
 		cockpit.update(delta, _steer / maxf(_max_steer, 0.01))
+
+## Wheel `i` knocked: `camber` more lean out at the top, `toe` more turn
+## out at the front, radians, up to what a wheel still on its car can take.
+## One that steers pulls the steering with it.
+func bend_wheel(i: int, camber: float, toe: float) -> void:
+	if i < 0 or i >= _w_side.size():
+		return
+	var side: float = _w_side[i]
+	var was: Vector2 = _w_bend.get(i, Vector2.ZERO)
+	var now := Vector2(minf(was.x + camber, 0.22), minf(was.y + toe, 0.16))
+	_w_bend[i] = now
+	wheel_tilt[i] = Basis(Vector3.UP, -side * now.y) * Basis(Vector3.BACK, -side * now.x)
+	var pull := 0.0
+	for k in _w_side.size():
+		if _w_steer[k] != 0:
+			pull += (_w_bend.get(k, Vector2.ZERO) as Vector2).y * -_w_side[k] * 0.5
+	steer_pull = clampf(pull, -0.08, 0.08)
 
 ## Hull half-width, for the obstacle test. A launcher on six axles is longer
 ## than a tank but no wider, and this only has to keep it out of a wall.
@@ -2163,9 +2207,14 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 		_body_floor(state, xf, bottomed)
 
 	# At rest: on the ground, nothing asked of it, and not going anywhere.
+	# Out of sight, a slow creep down a slope counts as going nowhere: a
+	# launcher a hundred and sixty kilometres off sliding at a few centimetres
+	# a second never came to rest, and was solved wheel by wheel all match.
+	var v_rest: float = 0.25 if _far else 0.0025
+	var w_rest: float = 0.04 if _far else 0.0004
 	if contacts > 0 and in_throttle == 0.0 and in_steer == 0.0 \
-			and state.linear_velocity.length_squared() < 0.0025 \
-			and state.angular_velocity.length_squared() < 0.0004:
+			and state.linear_velocity.length_squared() < v_rest \
+			and state.angular_velocity.length_squared() < w_rest:
 		_rest_t += state.step
 	else:
 		_rest_t = 0.0
@@ -2985,9 +3034,13 @@ var driven := false
 var tyres: Tyres = null
 
 ## A round has gone into the car at `at`: if it was into a tyre, the tyre.
-func round_at(at: Vector3) -> void:
+func round_at(at: Vector3, dmg := 0.0) -> void:
 	if tyres != null:
 		tyres.shot_at(at)
+	# a lamp, a door, a lid (`CarPanels`)
+	var cp := CarPanels.of(self)
+	if cp != null and dmg > 0.0:
+		cp.round_at(at, dmg)
 
 func crew_cross(from: Vector3, to: Vector3) -> Vector2:
 	if crew.is_empty() or not (ai or occupied or driven):
@@ -3111,6 +3164,24 @@ func take_hit(amount: float, from: Node = null) -> void:
 		return
 	apply_damage(amount)
 
+## Kilograms of explosive in it -- its rounds, its missiles -- as the ground
+## feels them: none in a car; for a fighting vehicle what its shells and
+## charges are worth going off inside a hull, which mostly burns them and
+## holds the rest -- more in a missile launcher, whose rounds are bigger.
+func explosive_aboard() -> float:
+	if is_civil():
+		return 0.0
+	var k := 0.0004
+	match vclass():
+		"sam":
+			k = 0.0012
+	return mass * k
+
+## Kilograms of fuel in its tank: a car's forty litres, a fighting vehicle's
+## by its weight.
+func fuel_aboard() -> float:
+	return 32.0 if is_civil() else mass * 0.015
+
 ## The damage itself, with no question of who is allowed to deal it.
 func apply_damage(amount: float) -> void:
 	if not alive:
@@ -3121,7 +3192,9 @@ func apply_damage(amount: float) -> void:
 		damage_fx.refresh()
 	if health <= 0.0:
 		alive = false
-		Effects.explosion(get_tree().current_scene, global_position + Vector3(0, 1.5, 0), 18.0)
+		Effects.explosion(get_tree().current_scene, global_position + Vector3(0, 1.5, 0), 18.0, true, true,
+			-1.0, false)
+		Craters.wreck(global_position, mass, linear_velocity.length(), explosive_aboard(), fuel_aboard())
 		remove_from_group("boardable")
 		_wreck()
 		died.emit(self)
@@ -3135,9 +3208,12 @@ func _wreck() -> void:
 		return
 	_wrecked = true
 	_place_wreck_box()
-	# a car's wheels, some of them, off it with the bang
+	# a car's wheels, some of them, off it with the bang, and its doors
 	if tyres != null:
 		tyres.throw_off(Vector3.ZERO)
+	var cpw := CarPanels.of(self)
+	if cpw != null:
+		cpw.wreck(Vector3.ZERO)
 	_burn = 0.0
 	var parent := get_parent()
 	if is_instance_valid(_turret) and parent != null:
