@@ -255,8 +255,17 @@ func _process(delta: float) -> void:
 		return
 	_tick = TICK
 	var _p := Sim.prof_at()
-	_keep(me)
-	_people(me)
+	if not host_side():
+		# In a session the host has the dead, round every one of the
+		# living, and this machine is shown them (`NetUnits`).
+		loot.tick()
+		Sim.prof_end(&"zombies", _p)
+		return
+	var everyone: Array = players()
+	_living = everyone
+	_keep(everyone)
+	for p in everyone:
+		_people(p)
 	loot.tick()
 	for c in cells:
 		var cd: Dictionary = cells[c]
@@ -267,14 +276,40 @@ func _process(delta: float) -> void:
 				cd["regrow"] = REGROW
 	Sim.prof_end(&"zombies", _p)
 
-## The ones too far off go; the ones out of mind are left standing.
-func _keep(me: Vector3) -> void:
+## Everyone living this tick: nothing is put down on top of any of them.
+var _living: Array = []
+
+## Whether the dead are this machine's to run: alone, or the host.
+func host_side() -> bool:
+	return Sim.net == null or not Sim.net.active or Sim.net.is_host
+
+## Where the living are: you, and in a session everyone else on foot or in a
+## car. The country is peopled round each of them.
+func players() -> Array:
+	var out: Array = []
+	var me: Vector3 = you()
+	if me != Vector3.INF:
+		out.append(me)
+	if Sim.net != null and Sim.net.active:
+		# on foot, in a car, in the air: wherever each of them is
+		for d in [Sim.net.foot_ghosts, Sim.net.veh_ghosts, Sim.net.ghosts]:
+			for pid in d:
+				var g: Variant = d[pid]
+				if is_instance_valid(g) and (g as Node3D).is_visible_in_tree():
+					out.append((g as Node3D).global_position)
+	return out
+
+## The ones too far off from all of the living go; the ones out of mind are
+## left standing.
+func _keep(everyone: Array) -> void:
 	var keep: Array = []
 	for z in zombies:
 		if not is_instance_valid(z) or not (z as Zombie).alive:
 			continue
 		var zz: Zombie = z
-		var d: float = zz.global_position.distance_to(me)
+		var d := INF
+		for p in everyone:
+			d = minf(d, zz.global_position.distance_to(p))
 		if d > DESPAWN_R and not is_instance_valid(zz.target):
 			despawned += 1
 			zz.queue_free()
@@ -317,9 +352,26 @@ func cell_info(c: Vector2i) -> Dictionary:
 		var road: bool = Sim.roads != null and Sim.roads.road_distance(mid.x, mid.z) < CELL * 0.5
 		cap = r.randi_range(1, 3) if road else (1 if r.randf() < 0.45 else 0)
 		kind = "road" if road else "country"
-	# a horde: a crowd of them together, anywhere but the water
-	if kind != "water" and r.randf() < (0.05 if kind == "town" else 0.035):
-		cap += r.randi_range(14, 26)
+	# where the people were made to stay: the airfields' aprons and hangars,
+	# the army's depot. Thick with them, a horde as often as not.
+	var post: float = _post_weight(mid)
+	if post > 0.0 and kind != "water":
+		cap += roundi(lerpf(4.0, 16.0, post) * r.randf_range(0.8, 1.2))
+		kind = "post"
+	# A horde: a crowd of them together, anywhere but the water. A big town
+	# has more of them, and bigger -- a city's square can have a hundred --
+	# and the posts most of all.
+	var horde_p: float = 0.035
+	var horde_n := Vector2i(14, 26)
+	if kind == "town":
+		var big: float = _town_size(mid)
+		horde_p = lerpf(0.05, 0.16, big * town)
+		horde_n = Vector2i(roundi(lerpf(14.0, 28.0, big)), roundi(lerpf(26.0, 60.0, big)))
+	elif kind == "post":
+		horde_p = lerpf(0.2, 0.5, post)
+		horde_n = Vector2i(20, 45)
+	if kind != "water" and r.randf() < horde_p:
+		cap += r.randi_range(horde_n.x, horde_n.y)
 		horde = true
 	var anchor := Vector3.INF
 	if horde:
@@ -341,6 +393,19 @@ func town_weight(p: Vector3) -> float:
 		var r: float = float(st.get("r", 150.0))
 		var d: float = Vector2(p.x - c.x, p.z - c.y).length()
 		best = maxf(best, 1.0 - smoothstep(r * 0.6, r + 120.0, d))
+	return best
+
+## 1 on an airfield's apron or in the depot, falling off past their edges.
+func _post_weight(p: Vector3) -> float:
+	var best := 0.0
+	for fd in Sim.fields:
+		var at: Vector2 = (fd as Dictionary)["at"]
+		var d: float = Vector2(p.x - at.x, p.z - at.y).length()
+		best = maxf(best, 1.0 - smoothstep(500.0, 1300.0, d))
+	for ko in Sim.keep_out:
+		var c: Vector2 = ko[0]
+		var r: float = float(ko[1])
+		best = maxf(best, 1.0 - smoothstep(r * 0.7, r + 250.0, Vector2(p.x - c.x, p.z - c.y).length()))
 	return best
 
 func _town_size(p: Vector3) -> float:
@@ -365,7 +430,9 @@ func _people(me: Vector3) -> void:
 	for z in zombies:
 		var zc: Vector2i = (z as Zombie).cell
 		here[zc] = int(here.get(zc, 0)) + 1
-	var budget: int = mini(SPAWN_PER_TICK, MAX_ALIVE - zombies.size())
+	# a share of the room for each of the living, in a session
+	var cap: int = MAX_ALIVE + 30 * maxi(players().size() - 1, 0)
+	var budget: int = mini(SPAWN_PER_TICK, cap - zombies.size())
 	if budget <= 0:
 		return
 	var c0: Vector2i = cell_of(me)
@@ -414,6 +481,12 @@ func _spot_in(c: Vector2i, me: Vector3) -> Vector3:
 		var d: float = Vector2(p.x - me.x, p.z - me.z).length()
 		if d < SPAWN_MIN or _wet(p):
 			continue
+		var by_other := false
+		for q in _living:
+			if Vector2(p.x - (q as Vector3).x, p.z - (q as Vector3).z).length() < SPAWN_MIN:
+				by_other = true
+		if by_other:
+			continue
 		if Obstacles.blocks(p + Vector3(0, 0.9, 0), Soldier.BODY_R + 0.1) >= 0:
 			continue
 		if d < SPAWN_SEEN and Firearm.can_see(eye, p + Vector3(0, 1.4, 0)):
@@ -425,7 +498,9 @@ func _spawn(c: Vector2i, at: Vector3, look := {}) -> Zombie:
 	var info: Dictionary = cell_info(c)
 	var z := Zombie.new()
 	spawned += 1
-	z.dress(look if not look.is_empty() else Zombie.roll(_rng.randi()))
+	var look_seed: int = _rng.randi()
+	z.set_meta("look_seed", look_seed)
+	z.dress(look if not look.is_empty() else Zombie.roll(look_seed))
 	z.runner = _rng.randf() < RUNNERS
 	z.set_pace(_rng.randf_range(4.6, 5.4) if z.runner else _rng.randf_range(1.6, 2.6))
 	z.health = _rng.randf_range(80.0, 120.0)
@@ -486,7 +561,20 @@ func targets_of(team: int) -> Array:
 		out.append(world.walker)
 	elif is_instance_valid(world.tank) and world.tank.alive:
 		out.append(world.tank)
+	# and everyone else in the session: a bite on one goes to his machine
+	# (`NetMan.take_hit`)
+	for n in get_tree().get_nodes_in_group("net_men"):
+		if is_instance_valid(n) and n.has_method("is_alive") and n.is_alive() \
+				and (n as Node3D).is_visible_in_tree():
+			out.append(n)
 	return out
+
+## A client's picture of one of the host's dead (`NetUnits`).
+func adopt_ghost(z: Zombie) -> void:
+	z.arena = self
+	add_child(z)
+	zombies.append(z)
+	z.tree_exiting.connect(func() -> void: zombies.erase(z), CONNECT_ONE_SHOT)
 
 func enemies_of(team: int) -> Array:
 	return targets_of(team)

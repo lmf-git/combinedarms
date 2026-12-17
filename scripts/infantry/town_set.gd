@@ -48,6 +48,10 @@ func _enter_tree() -> void:
 
 func _exit_tree() -> void:
 	live.erase(self)
+	Furnish.sweep_lamps.call_deferred()
+	for h in _hollowed:
+		if _opened.get(int(h[0])) == self:
+			_opened.erase(int(h[0]))
 	for id in _boxes:
 		Obstacles.remove(id)
 	# and the buildings that were opened up are stood back on the ground
@@ -71,7 +75,7 @@ static var interiors_on := true
 ## town standing: or null.
 static func shell_at(p: Vector3) -> BuildingShell:
 	for t in live:
-		if not is_instance_valid(t) or Vector2(p.x - t.centre.x, p.z - t.centre.y).length() > HALF + 30.0:
+		if not is_instance_valid(t) or Vector2(p.x - t.centre.x, p.z - t.centre.y).length() > t.opened_reach:
 			continue
 		for h in t._hollowed:
 			if h.size() > 6 and is_instance_valid(h[6]):
@@ -80,10 +84,13 @@ static func shell_at(p: Vector3) -> BuildingShell:
 					return sh
 	return null
 
-## Every building in this town with floors above to be gone into.
-func interiors() -> Array:
+## Every building in this town with floors above to be gone into: in its
+## arena, or with `all`, out to its outskirts as well.
+func interiors(all := false) -> Array:
 	var out: Array = []
 	for h in _hollowed:
+		if not all and outskirt(h):
+			continue
 		if h.size() > 6 and is_instance_valid(h[6]) and (h[6] as BuildingShell).interior:
 			out.append(h[6])
 	return out
@@ -189,6 +196,103 @@ static func crush(at: Vector3, r: float, push: Vector3) -> int:
 			t._smash(id, push)
 			n += 1
 	return n
+
+## How much shooting each kind of clutter takes before it comes apart: a
+## crate a third of a magazine of 5.56, a garden wall a couple of magazines.
+## Cars and trees are not here: a car is a wreck of its own (`CarWreck`), and
+## a tree takes a saw.
+const PROP_HP := {"crates": 220.0, "stall": 200.0, "fence": 160.0, "hedge": 420.0,
+	"stack": 360.0, "small": 520.0, "panel": 760.0, "wall": 1300.0, "barrier": 1600.0,
+	"sandbags": 1800.0}
+## Each prop's mesh -> the damage it has taken.
+var _prop_dmg: Dictionary = {}
+
+## A round has hit box `id` at `at`, going `dir`, for `dmg`. If it is a piece
+## of some town's clutter, it is chipped -- splinters, grit, a lean -- and
+## past what it can take it comes apart (`_smash`). Returns whether it was.
+static func prop_shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
+	for t in live:
+		if is_instance_valid(t) and (t as TownSet)._breaks.has(id):
+			var ts: TownSet = t
+			if DamageSync.live():
+				var c: Vector3 = Obstacles.centre_of(id)
+				DamageSync.push(["p", ts.key(), Vector2(c.x - ts.centre.x, c.z - ts.centre.y),
+					at - c, dir, dmg])
+			return ts._prop_hit(id, at, dir, dmg)
+	return false
+
+## A prop shot on another machine (`DamageSync`): named by where it stands
+## from the middle of its town, `off`; hit at `rel` from its middle.
+static func prop_remote(town: String, off: Vector2, rel: Vector3, dir: Vector3, dmg: float) -> void:
+	for t in live:
+		if not is_instance_valid(t) or (t as TownSet).key() != town:
+			continue
+		var ts: TownSet = t
+		var want := Vector2(ts.centre.x + off.x, ts.centre.y + off.y)
+		for id in ts._breaks:
+			var c: Vector3 = Obstacles.centre_of(int(id))
+			if Vector2(c.x, c.z).distance_squared_to(want) < 0.01:
+				ts._prop_hit(int(id), c + rel, dir, dmg)
+				return
+
+func _prop_hit(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
+	var entry: Array = _breaks[id]
+	var kind: String = entry[1]
+	if kind == "car" and is_instance_valid(entry[0]):
+		# a car takes it in its panels: a round into the front or the back
+		# springs its bonnet or its boot lid in the end (`CarLids`)
+		var lids: Node = (entry[0] as Node).get_node_or_null("Lids")
+		if lids is CarLids:
+			(lids as CarLids).kick(at, dmg)
+		return true
+	if not PROP_HP.has(kind) or not is_instance_valid(entry[0]):
+		return false
+	var mi: MeshInstance3D = entry[0]
+	var hp: float = PROP_HP[kind]
+	var was: float = float(_prop_dmg.get(mi, 0.0))
+	var now: float = was + dmg
+	_prop_dmg[mi] = now
+	var world := get_tree().current_scene
+	var mat: Material = StreetCars.debris_material(mi.mesh)
+	# a splinter or a chip off it, now and then
+	if randf() < 0.45:
+		chips(world, at - dir * 0.05, -dir, mat, 1, 0.05, 0.14)
+	if now >= hp:
+		_smash(id, dir * 4.0)
+		return true
+	# a step worse each third of the way: it settles and leans, and sheds
+	var step0: int = int(was / hp * 3.0)
+	var step1: int = int(now / hp * 3.0)
+	if step1 > step0:
+		var flat := Vector3(dir.x, 0, dir.z).normalized() if Vector3(dir.x, 0, dir.z).length() > 0.05 else Vector3.FORWARD
+		var axis: Vector3 = Vector3.UP.cross(flat).normalized()
+		var xf: Transform3D = mi.global_transform
+		mi.global_transform = Transform3D(Basis(axis, deg_to_rad(randf_range(2.0, 4.5))) * xf.basis
+			* Basis.from_scale(Vector3(1.0, 0.96, 1.0)), xf.origin)
+		chips(world, at - dir * 0.1, -dir, mat, 3, 0.08, 0.25)
+		Effects.dust(world, at, 0.6)
+		Sfx.play_at(world, "impact_hard", at, -6.0, randf_range(0.8, 1.1), 120.0)
+	return true
+
+## `n` bits of something, `lo` to `hi` across, thrown off `at` along `out`.
+static func chips(world: Node, at: Vector3, out: Vector3, mat: Material, n: int, lo: float, hi: float) -> void:
+	if world == null:
+		return
+	if world.get_tree().get_node_count_in_group("wreckage") > 380:
+		return
+	if not Effects.seen(at, hi * 1.5):
+		return
+	for i in n:
+		var st := MeshKit.begin()
+		MeshKit.box(st, Vector3(randf_range(lo, hi), randf_range(lo, hi) * 0.6, randf_range(lo, hi)), Vector3.ZERO)
+		var d := Effects.Debris.new()
+		d.add_child(MeshKit.mi(MeshKit.finish(st, mat), "Bit"))
+		d.vel = out * randf_range(1.5, 4.0) + Vector3(randf_range(-1.5, 1.5), randf_range(1.0, 3.0), randf_range(-1.5, 1.5))
+		d.spin = Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9))
+		d.rest_offset = hi * 0.3
+		d.life = 25.0
+		world.add_child(d)
+		d.global_position = at
 
 ## The parked cars and vans still standing, as a set of their meshes.
 func _car_nodes() -> Dictionary:
@@ -349,6 +453,12 @@ func flatten(at: Vector3, r: float) -> int:
 	var keep_up := {}           # drawn things that come down their own way
 	var a2 := Vector2(at.x, at.z)
 	Door.blast(at, r)
+	for rs in ruin_shells:
+		if is_instance_valid(rs) and Vector2(at.x - (rs as BuildingShell).block_at.x,
+				at.z - (rs as BuildingShell).block_at.z).length() <= 9.0 + r:
+			(rs as BuildingShell).blast(at, r)
+			for bid in (rs as BuildingShell).boxes():
+				spared[int(bid)] = true
 	for h in _hollowed:
 		if h.size() <= 6 or not is_instance_valid(h[6]):
 			continue
@@ -576,6 +686,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			var paint: Color = StreetCars.TAXI.get(faction, Color.YELLOW) if style == "taxi" \
 				else tones[_rng.randi() % tones.size()]
 			_place_mesh(at, yaw, StreetCars.car(style, paint, faction))
+			CarLids.attach(_last_mesh, style, paint)
 			_glaze_prop(_last_mesh, StreetCars.glazing(style), style)
 			var parts: Array = StreetCars.solids(style)
 			var ids := PackedInt32Array()
@@ -844,6 +955,17 @@ func _ruin(cx: float, cz: float) -> void:
 	_ruin_wall(st, o, o, false, 3.2, e, 2.9)
 	stats["ruins"] = int(stats["ruins"]) + 1
 	ruins_at.append(o)
+	# its walls as a building's are (`BuildingShell`): a round chips and
+	# cracks them, a heavy one or a blast takes pieces out
+	var sh := BuildingShell.ruin(self, o, _ruin_walls, _ruin_mat)
+	_ruin_walls = []
+	if sh != null:
+		ruin_shells.append(sh)
+
+## The ruins' walls, as buildings' walls are (`BuildingShell.ruin`).
+var ruin_shells: Array = []
+## The walls of the ruin being built: [size, middle] each.
+var _ruin_walls: Array = []
 
 func _ruin_wall(st: SurfaceTool, o: Vector3, base: Vector3, along_x: bool, from: float,
 		to: float, h: float) -> void:
@@ -852,6 +974,10 @@ func _ruin_wall(st: SurfaceTool, o: Vector3, base: Vector3, along_x: bool, from:
 	var mid: float = (from + to) * 0.5
 	var size := Vector3(to - from, h, 0.5) if along_x else Vector3(0.5, h, to - from)
 	var at: Vector3 = base + (Vector3(mid, 0, 0) if along_x else Vector3(0, 0, mid))
+	if o != Vector3.INF:
+		# part of a ruin: its shell draws it and holds its box
+		_ruin_walls.append([size, at + Vector3(0, h * 0.5, 0)])
+		return
 	# its own mesh, not a part of the building's: a wall that can be driven
 	# through has to be able to go without taking the other three with it
 	var seg := MeshKit.begin()
@@ -899,13 +1025,110 @@ func _open_buildings() -> void:
 		if not await _pause():
 			return
 
+## How far out from the middle of the town its opened buildings reach: past
+## the arena once the outskirts are opened as someone comes near them
+## (`open_near`).
+var opened_reach := HALF + 30.0
+## Every block opened, in any town: id -> the town that opened it.
+static var _opened: Dictionary = {}
+## The blocks of the outskirts already looked at: id -> true.
+var _looked: Dictionary = {}
+## How near someone has to come to a block for it to be opened.
+const OPEN_R := 140.0
+
+## The ground floor of one more of this town's buildings opened, the nearest
+## to `p` not yet opened, if any is within `OPEN_R`: the town's own square
+## was opened when it was built, and the rest of it -- most of a big town --
+## is opened a building at a time as someone comes near it. Returns whether
+## one was.
+func open_near(p: Vector3) -> bool:
+	if building or not is_instance_valid(scenery) or not scenery.has_method("raise_block"):
+		return false
+	var site_r: float = float(site.get("r", HALF))
+	if Vector2(p.x - centre.x, p.z - centre.y).length() > site_r + OPEN_R:
+		return false
+	var best := -1
+	var bd: float = OPEN_R
+	for id in Obstacles.ids_in(Vector2(p.x - OPEN_R, p.z - OPEN_R), Vector2(p.x + OPEN_R, p.z + OPEN_R)):
+		if _looked.has(id) or _opened.has(id):
+			continue
+		var hv: Vector2 = Obstacles.half_of(id)
+		if minf(hv.x, hv.y) < 6.0:
+			_looked[id] = true
+			continue
+		var cc: Vector3 = Obstacles.centre_of(id)
+		# not a slab or a wall of a building already opened, which may be as
+		# big as a block and stand where one does
+		if _in_opened(cc):
+			_looked[id] = true
+			continue
+		var d: float = Vector2(cc.x - p.x, cc.z - p.z).length()
+		if d < bd:
+			bd = d
+			best = id
+	if best < 0:
+		return false
+	_looked[best] = true
+	var was: int = _hollowed.size()
+	_opening_out = true
+	_hollow(best)
+	_opening_out = false
+	return _hollowed.size() > was
+
+## Buildings opened on the outskirts still to be furnished.
+var _furnish_q: Array = []
+
+func _furnish_now(shell: BuildingShell, whole: bool) -> void:
+	var f0: int = Time.get_ticks_usec()
+	stats["furniture"] = int(stats.get("furniture", 0)) + (shell.furnish() if whole else shell.furnish_step())
+	var f_us: int = Time.get_ticks_usec() - f0
+	stats["furnish_us"] = int(stats.get("furnish_us", 0)) + f_us
+	stats["furnish_worst_us"] = maxi(int(stats.get("furnish_worst_us", 0)), f_us)
+
+## One floor of a building opened on the outskirts furnished, if any is
+## waiting. Returns whether there was.
+func furnish_next() -> bool:
+	while not _furnish_q.is_empty():
+		var sh: Variant = _furnish_q[0]
+		if not is_instance_valid(sh) or (sh as BuildingShell).furnished:
+			_furnish_q.pop_front()
+			continue
+		_furnish_now(sh, false)
+		return true
+	return false
+
+## Opening a building of the outskirts, not of the arena (`open_near`).
+var _opening_out := false
+
+## Whether hollowed entry `h` is one of the outskirts': out past the street
+## fight's arena, where its men have no grid to walk.
+static func outskirt(h: Array) -> bool:
+	return h.size() > 7 and bool(h[7])
+
+## Whether `at` is inside a building some town has opened.
+static func _in_opened(at: Vector3) -> bool:
+	for t in live:
+		if not is_instance_valid(t) or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > t.opened_reach:
+			continue
+		for h in t._hollowed:
+			var hc: Vector3 = h[3]
+			var hv: Vector2 = Obstacles.half_of(int(h[0]))
+			var bs := Basis(Vector3.UP, Obstacles.yaw_of(int(h[0])))
+			var l: Vector3 = bs.inverse() * (at - hc)
+			if absf(l.x) < hv.x + 0.5 and absf(l.z) < hv.y + 0.5:
+				return true
+	return false
+
 ## The doorways of the building being hollowed: [frame, middle, size] each,
 ## hung once its walls are up (`Door`).
 var door_frames: Array = []
 
 func _hollow(id: int) -> void:
+	if _opened.has(id) and is_instance_valid(_opened[id]):
+		return
 	var half: Vector2 = Obstacles.half_of(id)
 	if minf(half.x, half.y) < 6.0:
+		# a bench, a bollard, a kiosk: not a building
 		return
 	stats["blocks"] = int(stats.get("blocks", 0)) + 1
 	var c: Vector3 = Obstacles.centre_of(id)
@@ -927,6 +1150,7 @@ func _hollow(id: int) -> void:
 	var dy: float = g_hi + STOREY - c.y
 	var kind: int = scenery.raise_block(c, dy)
 	if kind < 0:
+		stats["not_raised"] = int(stats.get("not_raised", 0)) + 1
 		return
 	Obstacles.lift(id, dy)
 	# its walls in the style the block was drawn in
@@ -958,7 +1182,18 @@ func _hollow(id: int) -> void:
 	# back and one side get a door as well; the other side has windows only.
 	var to_street := Vector3.ZERO
 	var best_d := 1e9
-	for line in [-128.0, 0.0, 128.0]:
+	if absf(c.x - centre.x) > HALF or absf(c.z - centre.y) > HALF:
+		# out past the arena's own streets: the face nearest a road
+		for f2 in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]:
+			var n_w: Vector3 = bs * f2
+			var out_d: float = absf(f2.x) * half.x + absf(f2.z) * half.y + 6.0
+			var q2: Vector3 = c + n_w * out_d
+			var rd: float = Sim.roads.road_distance(q2.x, q2.z) if Sim.roads != null else 1e9
+			if rd < best_d:
+				best_d = rd
+				to_street = n_w
+		best_d = -1.0
+	for line in ([] if best_d < 0.0 else [-128.0, 0.0, 128.0]):
 		var ddx: float = centre.x + line - c.x
 		var ddz: float = centre.y + line - c.z
 		if absf(ddx) < best_d:
@@ -1096,7 +1331,14 @@ func _hollow(id: int) -> void:
 		stats["stairs"] = int(stats.get("stairs", 0)) + 1
 		if plan.has("shaft"):
 			stats["lifts"] = int(stats.get("lifts", 0)) + 1
-	_hollowed.append([id, dy, mi, c, first, _boxes.size(), shell])
+	if _opening_out:
+		# a floor a tick (`furnish_step`), not all at once mid-walk
+		_furnish_q.append(shell)
+	else:
+		_furnish_now(shell, true)
+	_hollowed.append([id, dy, mi, c, first, _boxes.size(), shell, _opening_out])
+	_opened[id] = self
+	opened_reach = maxf(opened_reach, Vector2(c.x - centre.x, c.z - centre.y).length() + half.length() + 30.0)
 	stats["interiors"] = int(stats.get("interiors", 0)) + 1
 	stats["doors"] = int(stats.get("doors", 0)) + doors
 
@@ -1546,7 +1788,7 @@ static func facade_blast(at: Vector3, r: float) -> int:
 	var n := 0
 	for t in live:
 		if not is_instance_valid(t) \
-				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > HALF + 40.0:
+				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > t.opened_reach + 10.0:
 			continue
 		for h in t._hollowed:
 			if (h as Array).size() > 6 and is_instance_valid(h[6]):
@@ -1554,6 +1796,10 @@ static func facade_blast(at: Vector3, r: float) -> int:
 				if Vector2(at.x - c.x, at.z - c.z).length() > 30.0 + r:
 					continue
 				n += (h[6] as BuildingShell).blast(at, r)
+		for rs in t.ruin_shells:
+			if is_instance_valid(rs) and Vector2(at.x - (rs as BuildingShell).block_at.x,
+					at.z - (rs as BuildingShell).block_at.z).length() <= 12.0 + r:
+				n += (rs as BuildingShell).blast(at, r)
 	Sim.prof_end(&"town.facade", _pf)
 	return n
 

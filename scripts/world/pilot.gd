@@ -64,11 +64,584 @@ func _put(m: Mesh, at: Vector3, col: Color, scl := Vector3.ONE, rot := Vector3.Z
 	var mi := MeshInstance3D.new()
 	mi.name = "Bit"
 	mi.mesh = m
-	mi.material_override = _mat(col)
+	if _skin_on and col == _skin_col:
+		mi.material_override = Flesh.skin(col, _dead)
+	else:
+		mi.material_override = _mat(col)
 	mi.position = at
 	mi.rotation = rot
 	mi.scale = scl
 	return mi
+
+## Bare skin is drawn with `Flesh.skin` rather than a flat colour: whatever
+## is put on him in `_skin_col` while `_skin_on`.
+var _skin_col := Color(0, 0, 0, 0)
+var _skin_on := false
+var _dead := 0.0
+## What hangs off him and swings (`Flesh.cloth` with a hang): given his lag.
+var _hangs: Array = []
+## His sculpted body (`BodySculpt.dress`): a skirt on it swings too.
+var _body_mi: MeshInstance3D = null
+var _lag := Vector3.ZERO
+var _lag_v := Vector3.ZERO
+var _last_v := Vector3.ZERO
+
+const GOLD := Color(0.83, 0.66, 0.28)
+const SILVER := Color(0.78, 0.78, 0.80)
+const DARK_METAL := Color(0.18, 0.19, 0.21)
+const CHROME := Color(0.70, 0.72, 0.75)
+const WOOD := Color(0.42, 0.28, 0.16)
+const LEATHER := Color(0.22, 0.14, 0.09)
+
+## Clothes: `mi` drawn as cloth of `kind` (`Flesh.cloth`).
+func _wear(mi: MeshInstance3D, col: Color, kind := "cotton", hang := 0.0, top := 0.0, length := 0.3) -> MeshInstance3D:
+	mi.material_override = Flesh.cloth(col, kind, hang, top, length)
+	if hang > 0.0:
+		_hangs.append(mi)
+	return mi
+
+## A ring round something: `r` its radius, `t` how thick, lying in XZ.
+func _hoop(r: float, t: float, at: Vector3, col: Color, rot := Vector3.ZERO, scl := Vector3.ONE) -> MeshInstance3D:
+	var key := "hoop%.4f_%.4f" % [r, t]
+	if not _meshes.has(key):
+		var tm := TorusMesh.new()
+		tm.inner_radius = r - t
+		tm.outer_radius = r + t
+		tm.rings = 16
+		tm.ring_segments = 6
+		_meshes[key] = tm
+	return _put(_meshes[key], at, col, scl, rot)
+
+## A tube `length` long, `r0` across at the top and `r1` at the bottom,
+## open at both ends: a skirt, a cuff.
+func _tube(r0: float, r1: float, length: float, at: Vector3, col: Color, scl := Vector3.ONE) -> MeshInstance3D:
+	var key := "tube%.3f_%.3f_%.3f" % [r0, r1, length]
+	if not _meshes.has(key):
+		var cm := CylinderMesh.new()
+		cm.top_radius = r0
+		cm.bottom_radius = r1
+		cm.height = length
+		cm.radial_segments = 20
+		cm.rings = 4
+		cm.cap_top = false
+		cm.cap_bottom = false
+		_meshes[key] = cm
+	return _put(_meshes[key], at, col, scl)
+
+## Swing what hangs off him with how he moves: it lags behind when he
+## speeds up and swings out past him when he stops. Only near the camera:
+## nobody further off can see it, and further off the shader holds it still.
+func _cloth_step(delta: float) -> void:
+	if _hangs.is_empty() or delta <= 0.0 or not is_inside_tree():
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or cam.global_position.distance_squared_to(global_position) > 900.0:
+		return
+	var acc: Vector3 = (_vel_s - _last_v) / delta
+	_last_v = _vel_s
+	# a damped spring: pulled back to hanging, pushed by his acceleration
+	var want: Vector3 = (-acc * 0.012).limit_length(0.08)
+	_lag_v += ((want - _lag) * 60.0 - _lag_v * 9.0) * delta
+	_lag = (_lag + _lag_v * delta).limit_length(0.12)
+	# into each piece's own frame: its parent turns with him
+	for n in _hangs:
+		var mi := n as MeshInstance3D
+		if is_instance_valid(mi) and mi.is_inside_tree() and mi.visible:
+			mi.set_instance_shader_parameter("lag", mi.global_basis.inverse() * _lag)
+	if is_instance_valid(_body_mi) and _body_mi.is_visible_in_tree():
+		_body_mi.set_instance_shader_parameter("lag", _body_mi.global_basis.inverse() * _lag)
+
+## The face and the head: skull, eyes, brows, ears, a beard, earrings and
+## glasses; then hair and a hat unless `hair_on` is false (under a helmet).
+func _dress_face(l: Dictionary, hair_on := true) -> void:
+	var skin: Color = l["skin"]
+	var f: Dictionary = Look.face(l)
+	var dead: bool = _dead > 0.0
+	f["gape"] = dead
+	head.add_child(_hp(_face(Anatomy.head(f), skin)))
+	if dead:
+		_eyes(head, Color(0.55, 0.58, 0.48), skin, Color(0.78, 0.80, 0.70))
+	else:
+		_eyes(head, l["eyes"], skin)
+	var hc: Color = l["hair_col"]
+	head.add_child(_hp(_wear(_put(Anatomy.brows(float(l["brow_thick"]), f), Vector3.ZERO, hc), hc, "hair")))
+	# ears, as big as they are
+	var ek: float = float(l["ears"])
+	for ex in [-0.079, 0.079]:
+		head.add_child(_hp(_ball(0.021 * ek, Vector3(ex, 0.10, 0.008), skin, Vector3(0.38, 1.3, 0.8))))
+	var beard: String = l["beard"]
+	if beard != "none":
+		# stubble is skin seen through short hair
+		var bc: Color = hc.lerp(skin, 0.45) if beard == "stubble" else hc
+		head.add_child(_hp(_wear(_put(Anatomy.beard(beard, f), Vector3.ZERO, bc), bc, "hair")))
+	if bool(l["earrings"]):
+		for ex in [-0.080, 0.080]:
+			head.add_child(_hoop(0.0075, 0.0012, Vector3(ex, 0.068, 0.010), GOLD, Vector3(0, 0, PI * 0.5)))
+	if bool(l["glasses"]):
+		for ex in [-0.031, 0.031]:
+			head.add_child(_hoop(0.017, 0.0013, Vector3(ex, 0.107, -0.099), DARK_METAL, Vector3(PI * 0.5, 0, 0),
+				Vector3(1.0, 1.0, 0.8)))
+		head.add_child(_bit(Vector3(0.026, 0.003, 0.003), Vector3(0, 0.110, -0.100), DARK_METAL))
+		for ex in [-0.074, 0.074]:
+			head.add_child(_bit(Vector3(0.003, 0.003, 0.10), Vector3(ex, 0.110, -0.052), DARK_METAL))
+	if not hair_on:
+		return
+	var style: String = l["hair_style"]
+	if style != "bald":
+		var falls: bool = style in ["long", "bob"]
+		head.add_child(_hp(_wear(_put(Anatomy.hair(style, f), Vector3.ZERO, hc), hc, "hair",
+			0.8 if falls else 0.0, 0.06, 0.22)))
+		if style == "ponytail":
+			head.add_child(_wear(_cap(0.022, 0.22, Vector3(0, 0.03, 0.112), hc), hc, "hair", 1.0, 0.11, 0.22))
+			head.add_child(_hoop(0.020, 0.004, Vector3(0, 0.125, 0.106), Color(0.6, 0.1, 0.2)))
+		elif style == "bun":
+			head.add_child(_wear(_ball(0.036, Vector3(0, 0.175, 0.085), hc), hc, "hair"))
+	var hat_col: Color = l["hat_col"]
+	match String(l["hat"]):
+		"cap":
+			head.add_child(_wear(_ball(0.095, Vector3(0, 0.135, 0.004), hat_col, Vector3(0.88, 0.85, 1.05), true), hat_col))
+			head.add_child(_wear(_bit(Vector3(0.14, 0.008, 0.085), Vector3(0, 0.138, -0.125), hat_col), hat_col))
+		"beanie":
+			head.add_child(_wear(_ball(0.097, Vector3(0, 0.125, 0.004), hat_col, Vector3(0.88, 1.05, 1.05), true), hat_col, "wool"))
+			head.add_child(_wear(_hoop(0.088, 0.010, Vector3(0, 0.150, 0.004), hat_col, Vector3(0.25, 0, 0),
+				Vector3(0.95, 1.0, 1.14)), hat_col, "wool"))
+		"helmet":
+			head.add_child(_ball(0.125, Vector3(0, 0.135, 0.008), hat_col, Vector3(0.95, 0.95, 1.06), true))
+
+## Whether `n` is a forearm he has lost.
+func _gone(n: Node3D) -> bool:
+	return (n == fore_l and lost.has("fore_l")) or (n == fore_r and lost.has("fore_r"))
+
+## The round of the shoulder: the deltoid over the top of the arm, reaching
+## in over the end of the collarbone so the arm grows out of the trunk
+## instead of hanging off the side of it.
+func _deltoid(s: float, col: Color, k: float, mus: float, fat: float) -> MeshInstance3D:
+	var r: float = 0.056 * k * (1.0 + (mus - 0.4) * 0.35 + (fat - 0.3) * 0.15)
+	var mi := _ball(r, Vector3(-s * 0.022, -0.012, 0.004), col, Vector3(1.25, 0.95, 1.05))
+	mi.set_meta("body", true)
+	return mi
+
+## Something he wears the sculpted clothes stand in for, near (`BodySculpt`).
+func _garment(mi: MeshInstance3D) -> MeshInstance3D:
+	mi.set_meta("garment", true)
+	return mi
+
+## A part of his head the sculpted head stands in for, near (`BodySculpt`).
+func _hp(mi: MeshInstance3D) -> MeshInstance3D:
+	mi.set_meta("headpart", true)
+	return mi
+
+## A forearm of metal: a cup over the stump at the elbow, two struts and a
+## piston down to a wrist joint.
+func _mech_fore(fo: Node3D) -> void:
+	fo.add_child(_cap(0.042, 0.09, Vector3(0, -0.04, 0), DARK_METAL))
+	for x in [-0.019, 0.019]:
+		fo.add_child(_cap(0.0075, 0.24, Vector3(x, -0.16, 0.004), METAL))
+	fo.add_child(_cap(0.013, 0.15, Vector3(0, -0.14, -0.014), CHROME))
+	fo.add_child(_cap(0.004, 0.20, Vector3(0.006, -0.16, 0.018), Color(0.6, 0.15, 0.1)))
+	fo.add_child(_ball(0.022, Vector3(0, -0.27, 0), DARK_METAL))
+
+## Below the knee, what he walks on instead of a leg: a wooden peg, or a
+## metal pylon in a socket (the shoe goes on its foot). The trouser leg is
+## cut off over the socket.
+func _false_leg(kn: Node3D, kind: String, cover: Color) -> void:
+	kn.add_child(_cap(0.056, 0.13, Vector3(0, -0.06, 0), cover))
+	match kind:
+		"peg":
+			kn.add_child(_tube(0.034, 0.020, 0.30, Vector3(0, -0.28, 0), WOOD))
+			kn.add_child(_ball(0.022, Vector3(0, -0.43, 0), DARK_METAL))
+		"metal":
+			kn.add_child(_cap(0.046, 0.11, Vector3(0, -0.12, 0), DARK_METAL))
+			kn.add_child(_cap(0.012, 0.28, Vector3(0, -0.29, 0), CHROME))
+			kn.add_child(_ball(0.020, Vector3(0, -0.42, 0), DARK_METAL))
+
+## A part of him from `Anatomy`, in its joint's frame. Tagged as body: it
+## goes into his skinned mesh when he is near (`BodySkin`).
+func _body(m: Mesh, col: Color, at := Vector3.ZERO) -> MeshInstance3D:
+	var mi := _put(m, at, col)
+	mi.set_meta("body", true)
+	return mi
+
+# ------------------------------------------------------------- skinned body
+## Near enough to the camera to be drawn as one skinned body (`BodySkin`)
+## rather than as his parts; built when he first comes this near, a few a
+## frame across everybody, and dropped when he goes back out past it.
+const SKIN_NEAR := 28.0
+## How many may be built in one frame, between all the men there are.
+const SKIN_BUILDS := 1
+static var _skin_frame := -1
+static var _skin_built_n := 0
+## Off for the lot of them (a test, or a slow machine).
+static var skinning := true
+var _skel: Skeleton3D = null
+var _skin_joints: Array = []
+var _skin_parts: Array = []
+var _skinned := false
+var _skin_wait := 0
+## The joint balls (elbows, knees), hidden while the skin is drawn: the
+## skin bends there itself.
+var _jballs: Array = []
+
+func _process(_delta: float) -> void:
+	_skin_tick()
+
+func _notification(what: int) -> void:
+	# freed with a body still being sculpted: let it finish, and give its
+	# place back
+	if what == NOTIFICATION_PREDELETE and _sc_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_sc_task)
+		_sc_task = -1
+		_sculpting -= 1
+
+## What he looks like (`Look`), kept for his sculpted body (`BodySculpt`).
+var civilian_look: Dictionary = {}
+## The sculpted body being meshed off the main thread: the task, its rest
+## pose and its result.
+var _sc_task := -1
+var _sc_rest: Array = []
+var _sc_out: Array = []
+## How many bodies are being sculpted at once, between everybody.
+static var _sculpting := 0
+## Bodies sculpted, all told (for the tests).
+static var sculpts_done := 0
+const SCULPT_AT_ONCE := 4
+
+## A step toward his sculpted body: the shapes made here, the meshing done
+## on a worker, and the body put on him when it is done.
+func _sculpt_step() -> void:
+	if _sc_task < 0:
+		if _sculpting >= SCULPT_AT_ONCE:
+			return
+		var l: Dictionary = civilian_look
+		_resculpt = false
+		_sc_rest = BodySculpt.rest_pose(self)
+		var rest: Array = _sc_rest
+		var lost_now: Dictionary = lost.duplicate()
+		var holes_now: Array = holes.duplicate(true)
+		var bones: Array = BodySculpt.bone_names(self)
+		var box: AABB = BodySculpt.bounds(_sc_rest)
+		# his hands sculpted only near enough to see the fingers; until then
+		# his jointed hands are drawn
+		var hjobs: Array = BodySculpt.hand_jobs(self, l, _sc_rest) if _hands_near_cam() else []
+		_sculpting += 1
+		_sc_out = []
+		var out: Array = _sc_out
+		var dead: bool = _dead > 0.0
+		var hair_on: bool = not bool(l.get("helmet", false)) and String(l["hat"]) != "helmet"
+		var head_holes: Array = []
+		for h in holes:
+			if h[0] == "head":
+				head_holes.append(h)
+		# the shapes made on the worker too: nothing of him is asked there
+		_sc_task = WorkerThreadPool.add_task(func() -> void:
+			var shapes: PackedFloat32Array = BodySculpt.body_shapes_of(l, rest, lost_now, holes_now, bones)
+			out.append(BodySculpt.mesh(shapes, box))
+			out.append(BodySculpt.head_meshes(l, dead, hair_on, head_holes))
+			out.append(BodySculpt.hand_meshes(hjobs))
+			out.append(BodySculpt.garment_meshes(BodySculpt.garment_jobs_of(shapes, l, rest))))
+		return
+	if not WorkerThreadPool.is_task_completed(_sc_task):
+		return
+	WorkerThreadPool.wait_for_task_completion(_sc_task)
+	_sc_task = -1
+	_sculpting -= 1
+	var res: Array = _sc_out
+	_sc_out = []
+	sculpts_done += 1
+	# sculpted again: what was there goes once the new one is in
+	if is_instance_valid(_skel):
+		_skel.queue_free()
+	for n in _head_sculpt:
+		if is_instance_valid(n):
+			_head_meshes.erase(n)
+			(n as Node).queue_free()
+	_head_sculpt = []
+	_jballs = []
+	var extra: Array = []
+	if res.size() > 2:
+		extra.append_array(res[2])
+	if res.size() > 3:
+		extra.append_array(res[3])
+	var made: Array = BodySculpt.dress(self, _sc_rest, res[0] if res.size() > 0 else [], Flesh.body(_dead, near_fade),
+		extra)
+	# which of its surfaces are his hands (after the body's), for a body
+	# sculpted again without him (`Ragdoll`) to keep
+	if made.size() >= 2:
+		var hn := 0
+		if res.size() > 2:
+			for hm0 in res[2]:
+				if (hm0 as Array).size() >= 8:
+					hn += 1
+		(made[1] as Node).set_meta(&"hand_n", hn)
+		# a skirt on it swings with what hangs off him (`_cloth_step`)
+		_body_mi = made[1]
+	# the head: the face, the hair and the beard, on the head joint
+	_head_sculpt = []
+	if res.size() > 1 and is_instance_valid(head):
+		var hm: Array = res[1]
+		for i in hm.size():
+			if i == 3:
+				# the strands: their own mesh and material, near only
+				var sa: Array = hm[i]
+				if sa.size() == Mesh.ARRAY_MAX:
+					var am := ArrayMesh.new()
+					am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sa)
+					var smi := MeshInstance3D.new()
+					smi.name = "SculptStrands"
+					smi.mesh = am
+					smi.material_override = HairStrands.material()
+					smi.visibility_range_end = HairStrands.FAR
+					smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					smi.visible = false
+					head.add_child(smi)
+					_head_sculpt.append(smi)
+					_head_meshes.append(smi)
+				continue
+			var mi: MeshInstance3D = BodySculpt.plain(hm[i], Flesh.body(_dead, near_fade))
+			if mi == null:
+				continue
+			mi.name = ["SculptFace", "SculptHair", "SculptBeard"][i]
+			mi.visible = false
+			head.add_child(mi)
+			_head_sculpt.append(mi)
+			_head_meshes.append(mi)
+	if made.is_empty():
+		_skel = Skeleton3D.new()
+		add_child(_skel)
+		return
+	_skel = made[0]
+	add_child(_skel)
+	_skin_joints = []
+	for b in BodySculpt.all_bones(self):
+		_skin_joints.append(b[1])
+	# the hands' parts: the palm, the fingers, the mitt
+	_hands_sculpted = false
+	var hand_meshes: Array = res[2] if res.size() > 2 else []
+	if not hand_meshes.is_empty():
+		for hd in [_hand_l, _hand_r]:
+			var h: Dictionary = hd
+			if h.is_empty():
+				continue
+			_hands_sculpted = true
+			for n in (h["wrist"] as Node).find_children("*", "MeshInstance3D", true, false):
+				_jballs.append(n)
+	# what it stands in for: every part of his body, and the joint balls
+	var pl: Array = BodySkin.plan(self)
+	_skin_parts = []
+	if not pl.is_empty():
+		for p in pl[2]:
+			_skin_parts.append(p[0])
+	for j in [fore_l, fore_r, shin_l, shin_r, arm_l, arm_r]:
+		if is_instance_valid(j):
+			for c in (j as Node3D).get_children():
+				var mi := c as MeshInstance3D
+				if mi != null and mi.mesh is SphereMesh and (mi.position.length() < 0.001 or mi.has_meta("body")):
+					_jballs.append(mi)
+	# and the neck, which goes with his head in first person; and what the
+	# clothes now are (the tie, the belt)
+	if is_instance_valid(torso):
+		for c in torso.get_children():
+			if c is MeshInstance3D and c.has_meta("body") and not _skin_parts.has(c):
+				_skin_parts.append(c)
+	for c in find_children("*", "MeshInstance3D", true, false):
+		if c.has_meta("garment") and not _skin_parts.has(c):
+			_skin_parts.append(c)
+	# shown as whatever he is shown as now
+	if _skinned:
+		_skinned = false
+		_set_skinned(true)
+	else:
+		_skel.visible = false
+
+## His skinned body, being worked out a part at a time (`BodySkin.plan`).
+var _skin_plan: Array = []
+
+func _skin_tick() -> void:
+	if not _gore_pending.is_empty() or (_gore_open and not has_insides):
+		_gore_apply()
+	_skin_wait -= 1
+	if _skin_wait <= 0 or not _skin_plan.is_empty():
+		_skin_wait = 12 + (get_instance_id() % 7)
+		var want: bool = skinning and is_visible_in_tree() and is_instance_valid(hips) and _skin_near()
+		# a body being sculpted is collected when it is done, near or not, so
+		# it does not hold its place in the queue
+		if _sc_task >= 0:
+			_sculpt_step()
+		elif want and _skel != null and _resculpt and BodySculpt.available() and civilian_look.size() > 0:
+			_sculpt_step()
+		elif want and _skel != null and not _hands_sculpted and _skel.get_child_count() > 0 \
+				and (not _hand_l.is_empty() or not _hand_r.is_empty()) and _hands_near_cam():
+			# come close: his hands too, now
+			_resculpt = true
+			_sculpt_step()
+		elif want and _skel == null:
+			if BodySculpt.available() and civilian_look.size() > 0:
+				_sculpt_step()
+			else:
+				_build_skin()
+		elif not want:
+			_skin_plan = []
+		_set_skinned(want and _skel != null)
+	if _skinned and is_instance_valid(_skel):
+		BodySkin.pose(self, _skel, _skin_joints)
+
+## Near enough to see his fingers: his hands are sculpted from here in.
+const HAND_NEAR := 6.0
+
+func _hands_near_cam() -> bool:
+	if not near_fade:
+		return true          # on a stage: as close as anyone likes
+	var vp := get_viewport()
+	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
+	if cam == null:
+		return false
+	return cam.global_position.distance_to(global_position) < HAND_NEAR / maxf(cam.fov / 70.0, 0.1)
+
+func _skin_near() -> bool:
+	var vp := get_viewport()
+	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
+	if cam == null:
+		return false
+	var d: float = cam.global_position.distance_to(global_position)
+	return d < SKIN_NEAR / maxf(cam.fov / 70.0, 0.1)
+
+## A step toward his skinned body: one part worked out a frame, between
+## everybody (`SKIN_BUILDS`), and the body put together once all of them
+## are -- which, for parts somebody else already has, is at once.
+func _build_skin() -> void:
+	if _skin_plan.is_empty():
+		_skin_plan = BodySkin.plan(self)
+		if _skin_plan.is_empty() or (_skin_plan[2] as Array).is_empty():
+			_skin_plan = []
+			_skel = Skeleton3D.new()     # nothing to skin: an empty one, so it is not asked again
+			add_child(_skel)
+			return
+	var todo: Array = BodySkin.missing(_skin_plan)
+	if not todo.is_empty():
+		var f: int = Engine.get_process_frames()
+		if f != _skin_frame:
+			_skin_frame = f
+			_skin_built_n = 0
+		if _skin_built_n >= SKIN_BUILDS:
+			return
+		_skin_built_n += 1
+		BodySkin.prepare(todo[0])
+		if todo.size() > 1:
+			return
+	var made: Array = BodySkin.build(self, _skin_plan)
+	_skin_plan = []
+	if made.is_empty():
+		_skel = Skeleton3D.new()
+		add_child(_skel)
+		return
+	_skel = made[0]
+	_skin_joints = made[2]
+	_skin_parts = made[3]
+	add_child(_skel)
+	for j in [fore_l, fore_r, shin_l, shin_r]:
+		if is_instance_valid(j):
+			for c in (j as Node3D).get_children():
+				var mi := c as MeshInstance3D
+				if mi != null and mi.mesh is SphereMesh and mi.position.length() < 0.001:
+					_jballs.append(mi)
+
+## Flesh taken out of him (`Wounds`): [bone, centre and direction in the
+## bone's joint's frame, radius, depth]. Carved into his sculpted body.
+var holes: Array = []
+## The marks on him (`Wounds.mark`), oldest first.
+var marks: Array = []
+## His skeleton and organs are in him (`Insides`): once he is opened up.
+var has_insides := false
+## Sculpted again (his holes changed) as soon as it can be.
+var _resculpt := false
+
+## Opened up (`Wounds`): his insides put in, to be seen through it.
+func open_up() -> void:
+	Insides.give(self)
+
+## What rounds did inside him, by joint (`Insides.damage`).
+var inner_damage := {}
+
+## His insides at joint `key` drawn again, for what has been done to them.
+func refresh_insides(key: String) -> void:
+	if has_insides:
+		Insides.redraw(Insides.find(self, key), inner_damage.get(key, []))
+
+func resculpt() -> void:
+	_resculpt = true
+
+## Thinned out right up at the lens (first person); not on a stage.
+var near_fade := true
+## Whether his hands are part of the sculpted body.
+var _hands_sculpted := false
+## The sculpted head's meshes (`_sculpt_step`).
+var _head_sculpt: Array = []
+
+func _set_skinned(on: bool) -> void:
+	if on == _skinned:
+		return
+	_skinned = on
+	if is_instance_valid(_skel):
+		_skel.visible = on
+	for n in _skin_parts + _jballs:
+		if is_instance_valid(n):
+			(n as Node3D).visible = not on
+	# the mitt only for a hand drawn far off, whichever way it is drawn
+	for hd in [_hand_l, _hand_r]:
+		var h: Dictionary = hd
+		if not h.is_empty() and is_instance_valid(h.get("mitt")):
+			(h["mitt"] as Node3D).visible = not bool(h["live"]) and not (on and _hands_sculpted)
+	if not _head_sculpt.is_empty() and is_instance_valid(head):
+		for c in head.get_children():
+			if c.has_meta("headpart"):
+				(c as Node3D).visible = not on
+		for n in _head_sculpt:
+			if is_instance_valid(n):
+				(n as Node3D).visible = on
+		for c in head.get_children():
+			if c.has_meta("eye_z"):
+				(c as Node3D).position.z = float(c.get_meta("eye_z")) + (0.006 if on else 0.0)
+
+## The skinned body gone (a limb off, his look changed): built again, from
+## what he has now, the next time he is near.
+func drop_skin() -> void:
+	_set_skinned(false)
+	if _sc_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_sc_task)
+		_sc_task = -1
+		_sculpting -= 1
+	if is_instance_valid(_skel):
+		_skel.queue_free()
+	_skel = null
+	for n in _head_sculpt:
+		if is_instance_valid(n):
+			_head_meshes.erase(n)
+			(n as Node).queue_free()
+	_head_sculpt = []
+	_skin_plan = []
+	_skin_joints = []
+	_skin_parts = []
+	_jballs = []
+
+## The head from `Anatomy`: its own material, coloured per vertex over the skin.
+func _face(m: Mesh, skin: Color) -> MeshInstance3D:
+	var mi := _put(m, Vector3.ZERO, skin)
+	mi.material_override = Flesh.skin(skin, _dead)
+	return mi
+
+## Eyes in their sockets: whites, and the iris looking out of them.
+func _eyes(parent: Node3D, iris: Color, skin: Color, white := Color(0.92, 0.90, 0.86)) -> void:
+	for ex in [-0.031, 0.031]:
+		var wb := _ball(0.0115, Vector3(ex, 0.107, -0.079), white)
+		var ib := _ball(0.0056, Vector3(ex, 0.107, -0.0895), iris, Vector3(1.0, 1.0, 0.45))
+		# set back into the sculpted head's sockets when it is shown
+		wb.set_meta("eye_z", wb.position.z)
+		ib.set_meta("eye_z", ib.position.z)
+		parent.add_child(wb)
+		parent.add_child(ib)
+		# the upper lid over the top of it (the sculpted head has its own)
+		parent.add_child(_hp(_ball(0.0128, Vector3(ex, 0.1115, -0.0795), skin.darkened(0.06),
+			Vector3(1.1, 0.62, 1.04))))
 
 ## A capsule `len` long end to end, standing up its own Y.
 func _cap(r: float, length: float, at: Vector3, col: Color, scl := Vector3.ONE,
@@ -160,17 +733,7 @@ static func _build_kit(part: String) -> ArrayMesh:
 			MeshKit.box(st, Vector3(0.15, 0.08, 0.06), Vector3(0.0, 0.08, 0.13))
 			MeshKit.box(st, Vector3(0.06, 0.08, 0.05), Vector3(-0.20, 0.07, -0.04))
 		"face":
-			# nose and mouth under the visor, ears either side
-			st.set_color(SKIN.darkened(0.06))
-			MeshKit.box(st, Vector3(0.022, 0.034, 0.024), Vector3(0.0, 0.084, -0.110))
-			for x in [-0.099, 0.099]:
-				MeshKit.box(st, Vector3(0.016, 0.042, 0.030), Vector3(x, 0.105, -0.008))
-			st.set_color(Color(0.36, 0.18, 0.16))
-			MeshKit.box(st, Vector3(0.042, 0.009, 0.010), Vector3(0.0, 0.047, -0.103))
-			# brows above the visor line, chin strap down to the jaw
-			st.set_color(Color(0.14, 0.11, 0.08))
-			for x in [-0.036, 0.036]:
-				MeshKit.box(st, Vector3(0.034, 0.008, 0.010), Vector3(x, 0.155, -0.104))
+			# the face itself is `Anatomy.head`: the chin strap down to the jaw
 			st.set_color(HARNESS)
 			for x in [-1.0, 1.0]:
 				FlightDeck._tube(st, Vector3(x * 0.104, 0.15, -0.01), Vector3(x * 0.05, 0.02, -0.07),
@@ -195,32 +758,46 @@ const BOOT := Color(0.12, 0.12, 0.13)
 
 ## `suit` and `helmet` are what he is wearing; `patch` is a flash on each
 ## shoulder, which is how you tell whose side a man is on across a street.
-func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
+func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {}) -> void:
+	# his own face and build under the uniform (`Look`): the player's from the
+	# character screen, anybody else's rolled
+	var l: Dictionary = Look.full(look if not look.is_empty() else Look.random(randi()))
+	var female: bool = bool(l["female"])
+	_skin_col = l["skin"]
+	_skin_on = true
+	# sculpted near (`BodySculpt`) in his uniform, his hair under the helmet
+	civilian_look = l.duplicate()
+	civilian_look.merge({"top": "uniform", "top_col": suit, "jacket_col": suit, "bottom": "uniform",
+		"bottom_col": suit.darkened(0.05), "shoes": "boots", "shoe_col": BOOT, "hair_style": "bald", "hunch": 0.0,
+		"helmet": true}, true)
 	# The rig is drawn at 1.91 m to the top of the helmet, eyes at 1.73; a
 	# man is nearer 1.80 and 1.65, and everything he stood beside -- a door,
 	# a hold, an aeroplane -- looked a size too small. Scaled as a whole so
 	# every limb, reach and pose keeps its proportions.
-	scale = Vector3.ONE * STATURE
+	# men are not all one size: an inch or two either way, leaner or heavier
+	scale = Vector3.ONE * STATURE * clampf(float(l["height"]), 0.9, 1.08)
+	# soldiering keeps the worst of the fat off
+	var fat: float = minf(float(l["fat"]), 0.7)
+	var mus: float = maxf(float(l["mus"]), 0.3)
 	hips = _joint(self, Vector3(0, 0.92, 0), "Hips")
-	# pelvis: a capsule lying across, flattened front to back
-	hips.add_child(_cap(0.12, 0.38, Vector3(0, 0.05, 0), suit, Vector3(1.0, 1.0, 0.78),
-		Vector3(0, 0, PI * 0.5)))
+	# the shapes of a man (`Anatomy`), the uniform a little loose over them
+	hips.add_child(_body(Anatomy.part("pelvis", 1.0, female, 0.010, fat, mus), suit))
 
 	torso = _joint(hips, Vector3(0, 0.12, 0), "Torso")
 	# chest and belly as one rounded trunk, broader than it is deep
 	# Its top at the shoulder line, not a hand above it: the trunk came up to
 	# the chin, and in first person it was the first thing under the eye --
 	# ten centimetres off, filling the view whenever he looked down.
-	torso.add_child(_cap(0.19, 0.50, Vector3(0, 0.23, 0), suit, Vector3(1.05, 1.0, 0.66)))
+	torso.add_child(_body(Anatomy.part("torso", 1.0, female, 0.012, fat, mus), suit))
 	# plate carrier over it, and the strap down the back
 	torso.add_child(_cap(0.20, 0.30, Vector3(0, 0.27, 0), HARNESS, Vector3(1.06, 1.0, 0.74)))
 	torso.add_child(_bit(Vector3(0.12, 0.30, 0.05), Vector3(0, 0.30, 0.135), HARNESS))
 	# the neck, so the head is not sitting straight on the shoulders
-	var neck := _cap(0.055, 0.14, Vector3(0, 0.55, 0), SKIN)
+	var neck := _body(Anatomy.part("neck", 0.95 if female else 1.0, false, 0.0, fat, mus), _skin_col, Vector3(0, 0.48, 0))
 	torso.add_child(neck)
 
 	head = _joint(torso, Vector3(0, 0.56, 0), "Head")
-	head.add_child(_ball(0.105, Vector3(0, 0.115, -0.005), SKIN, Vector3(0.92, 1.08, 1.0)))
+	_dress_face(l, false)
 	head.add_child(_ball(0.138, Vector3(0, 0.135, 0.008), helmet, Vector3(1.0, 0.95, 1.06), true))
 	head.add_child(_cap(0.032, 0.21, Vector3(0, 0.12, -0.098), VISOR, Vector3(1.0, 1.0, 0.7),
 		Vector3(0, 0, PI * 0.5)))
@@ -237,8 +814,8 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
 
 	for s in [-1.0, 1.0]:
 		var sh := _joint(torso, Vector3(s * 0.25, 0.44, 0), "Shoulder")
-		sh.add_child(_ball(0.072, Vector3(0, -0.01, 0), suit))
-		sh.add_child(_cap(0.058, 0.33, Vector3(0, -0.15, 0), suit))
+		sh.add_child(_body(Anatomy.part("upper_arm", 1.0, female, 0.010, fat, mus), suit))
+		sh.add_child(_deltoid(s, suit, 1.0, mus, fat))
 		if patch.a > 0.0:
 			# its own material: the shared ones must not be lit up
 			var pm := MeshInstance3D.new()
@@ -253,9 +830,15 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
 			pm.position = Vector3(s * 0.055, -0.09, 0)
 			sh.add_child(pm)
 		var fo := _joint(sh, Vector3(0, -0.30, 0), "Elbow")
-		fo.add_child(_ball(0.055, Vector3.ZERO, suit))
-		fo.add_child(_cap(0.050, 0.29, Vector3(0, -0.13, 0), suit))
+		fo.add_child(_ball(0.042, Vector3.ZERO, suit))
+		if l["arm_l" if s < 0 else "arm_r"] == "mech":
+			# metal from the elbow, and a metal hand on it
+			_mech_fore(fo)
+			_hand_col = METAL
+		else:
+			fo.add_child(_body(Anatomy.part("forearm", 1.0, female, 0.010, fat, mus), suit))
 		var hand := _build_hand(fo, s)
+		_hand_col = GLOVE
 		if s < 0:
 			arm_l = sh
 			fore_l = fo
@@ -267,18 +850,22 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
 
 	for s in [-1.0, 1.0]:
 		var hp := _joint(hips, Vector3(s * 0.11, -0.04, 0), "Hip")
-		hp.add_child(_cap(0.082, 0.48, Vector3(0, -0.21, 0), suit))
+		hp.add_child(_body(Anatomy.part("thigh", 1.0, female, 0.012, fat, mus), suit))
 		var kn := _joint(hp, Vector3(0, -0.44, 0), "Knee")
-		kn.add_child(_ball(0.07, Vector3.ZERO, suit))
-		kn.add_child(_cap(0.066, 0.44, Vector3(0, -0.20, 0), suit))
+		kn.add_child(_ball(0.050, Vector3.ZERO, suit))
+		var leg: String = l["leg_l" if s < 0 else "leg_r"]
+		if leg == "leg":
+			kn.add_child(_body(Anatomy.part("shin", 1.0, female, 0.014, fat, mus), suit))
+		else:
+			_false_leg(kn, leg, suit)
 		# The boot hangs off an ankle of its own. Fixed to the shin it could
 		# only ever point where the shin pointed, so a planted foot stood on
 		# its toe whenever the knee was bent.
 		var an := _joint(kn, Vector3(0, -0.44, 0), "Ankle")
-		an.add_child(_bit(Vector3(0.12, 0.035, 0.27), Vector3(0, -0.028, -0.06), BOOT))
-		an.add_child(_cap(0.058, 0.25, Vector3(0, 0.012, -0.065), BOOT,
-			Vector3(1.0, 1.0, 0.72), Vector3(PI * 0.5, 0, 0)))
-		an.add_child(_cap(0.062, 0.12, Vector3(0, 0.05, 0.0), BOOT))
+		if leg != "peg":
+			an.add_child(_body(Anatomy.part("shoe", 1.0, false, 0.012), BOOT))
+		if leg == "leg":
+			an.add_child(_cap(0.062, 0.12, Vector3(0, 0.05, 0.0), BOOT))
 		if s < 0:
 			leg_l = hp
 			shin_l = kn
@@ -306,74 +893,178 @@ var wound_count := 0
 const BLOOD := Color(0.30, 0.03, 0.02)
 const BLOOD_DRY := Color(0.20, 0.06, 0.04)
 const BONE := Color(0.82, 0.78, 0.66)
+const GUTS := Color(0.55, 0.22, 0.24)
 
+## Dressed as `look` (`Look`): his build, his face and hair, what he is
+## wearing and carrying, and what he has lost or had replaced. One of the
+## dead ("dead" in the look) has grey skin, an open mouth, milky eyes -- and
+## what happened to him: "lost" (any of "hand_l", "hand_r", "fore_l",
+## "fore_r"), "wounds" (how many), "ribs", "guts", "torn_jaw", "rot".
 func build_civilian(look: Dictionary) -> void:
 	civilian = true
+	var l: Dictionary = Look.full(look)
+	civilian_look = l
 	var rng := RandomNumberGenerator.new()
-	rng.seed = int(look.get("seed", 1))
-	var shirt: Color = look.get("shirt", Color(0.4, 0.4, 0.45))
-	var legs: Color = look.get("trousers", Color(0.2, 0.22, 0.3))
-	var skin: Color = look.get("skin", Color(0.55, 0.55, 0.47))
-	var hair: Color = look.get("hair", Color(0, 0, 0, 0))
-	var shoes: Color = look.get("shoes", Color(0.12, 0.10, 0.09))
-	var jacket: Color = look.get("jacket", Color(0, 0, 0, 0))
-	var short: bool = bool(look.get("short", false))
-	var bulk: float = float(look.get("bulk", 1.0))
+	rng.seed = int(l["seed"])
+	var skin: Color = l["skin"]
+	_dead = 1.0 if bool(l["dead"]) else 0.0
+	_skin_col = skin
+	_skin_on = true
+	_hand_col = skin
+	var female: bool = l["female"]
+	var fat: float = float(l["fat"])
+	var mus: float = float(l["mus"])
+	var bulk: float = float(l["bulk"])
+	var hunch: float = snappedf(float(l["hunch"]), 0.25)
 	for k in look.get("lost", []):
 		lost[String(k)] = true
-	_hand_col = skin
-	scale = Vector3.ONE * STATURE * float(look.get("height", 1.0))
+	for sd in ["_l", "_r"]:
+		match String(l["arm" + sd]):
+			"stump":
+				lost["fore" + sd] = true
+			"no_hand":
+				lost["hand" + sd] = true
+	scale = Vector3.ONE * STATURE * float(l["height"])
+	# what he is wearing
+	var top: String = l["top"]
+	var top_col: Color = l["top_col"]
+	var coat: bool = top in ["jacket", "suit"]
+	var coat_col: Color = l["jacket_col"]
+	var bottom: String = l["bottom"]
+	var bot_col: Color = l["bottom_col"]
+	var bot_kind: String = "denim" if bottom == "jeans" else "cotton"
+	var skirted: bool = bottom == "skirt" or top == "dress"
+	if top == "dress":
+		bot_col = top_col
+		bot_kind = "cotton"
+	var bare_legs: bool = skirted or bottom == "shorts"
+	var sleeves: String = "none" if top in ["tank", "dress"] else ("short" if top == "tee" else "long")
+	var outer: Color = coat_col if coat else top_col
+	var top_kind: String = "wool" if top == "hoodie" else "cotton"
+	# where his front is, at the waist and at the chest, for what goes on it
+	var waist: Vector3 = Anatomy.size_at("torso", 0.0, bulk, female, fat, mus)
+	var chest: Vector3 = Anatomy.size_at("torso", 0.30, bulk, female, fat, mus)
+	var collar: Vector3 = Anatomy.size_at("torso", 0.45, bulk, female, fat, mus)
+
 	hips = _joint(self, Vector3(0, 0.92, 0), "Hips")
-	hips.add_child(_cap(0.12, 0.38, Vector3(0, 0.05, 0), legs, Vector3(1.0 * bulk, 1.0, 0.78 * bulk),
-		Vector3(0, 0, PI * 0.5)))
+	hips.add_child(_wear(_body(Anatomy.part("pelvis", bulk, female, 0.006, fat, mus), bot_col), bot_col, bot_kind))
+	if skirted:
+		# from the waist to the knee, swinging as he goes
+		var flare: float = bulk * (1.0 + maxf(fat - 0.3, 0.0) * 0.3)
+		# (drawn far off; up close the sculpted body wears a skirt of its own,
+		# `BodySculpt.garment_jobs_of`, and this is hidden with it)
+		hips.add_child(_garment(_wear(_tube(0.16, 0.26, 0.44, Vector3(0, -0.15, 0), bot_col, Vector3(flare, 1.0, flare * 0.85)),
+			bot_col, "cotton", 0.9, 0.22, 0.44)))
 	torso = _joint(hips, Vector3(0, 0.12, 0), "Torso")
-	torso.add_child(_cap(0.19, 0.50, Vector3(0, 0.23, 0), shirt, Vector3(1.0 * bulk, 1.0, 0.64 * bulk)))
-	if jacket.a > 0.0:
-		# open down the front: the shirt shows in a strip between the sides
-		for sx in [-1.0, 1.0]:
-			torso.add_child(_cap(0.12, 0.50, Vector3(sx * 0.09 * bulk, 0.24, 0.01), jacket,
-				Vector3(1.0 * bulk, 1.0, 0.70 * bulk)))
-	# a belt at the waist
-	torso.add_child(_cap(0.18, 0.04, Vector3(0, 0.01, 0), Color(0.10, 0.08, 0.07),
-		Vector3(1.05 * bulk, 1.0, 0.68 * bulk)))
-	var neck := _cap(0.055, 0.14, Vector3(0, 0.55, 0), skin)
+	torso.add_child(_wear(_body(Anatomy.part("torso", bulk, female, 0.006, fat, mus), top_col), top_col, top_kind))
+	if coat:
+		# open down the front: the shirt shows between the sides of it
+		torso.add_child(_wear(_body(Anatomy.part("torso", bulk, female, 0.018, fat, mus), coat_col), coat_col, "wool"))
+		var deep: float = maxf(chest.y, waist.y)
+		torso.add_child(_garment(_wear(_bit(Vector3(0.07 * bulk, 0.40, 0.02), Vector3(0, 0.24, -deep - 0.012), top_col), top_col)))
+	if top == "hoodie":
+		# the hood in a heap behind the neck, a pouch in front
+		torso.add_child(_wear(_ball(0.11, Vector3(0, 0.47, collar.z * 0.9), top_col, Vector3(1.1, 0.55, 0.7)), top_col, "wool"))
+		torso.add_child(_wear(_bit(Vector3(0.20, 0.09, 0.012), Vector3(0, 0.10, -waist.y - 0.006), top_col.darkened(0.12)),
+			top_col.darkened(0.12), "wool"))
+	if bool(l["tie"]):
+		var tc: Color = l["tie_col"]
+		torso.add_child(_garment(_bit(Vector3(0.032, 0.026, 0.02), Vector3(0, 0.455, -collar.y - 0.006), tc)))
+		var tie := _wear(_bit(Vector3(0.040, 0.30, 0.006), Vector3(0, 0.29, -chest.y - 0.010), tc), tc, "silk", 0.6, 0.15, 0.30)
+		tie.set_meta("garment", true)
+		tie.rotation.x = clampf((chest.y - waist.y) * 1.5, -0.3, 0.3)
+		torso.add_child(tie)
+	if bool(l["belt"]):
+		var bw: Vector3 = Vector3(waist.x + 0.010, 1.0, (waist.y + waist.z) * 0.5 + 0.010)
+		torso.add_child(_garment(_tube(1.0, 1.0, 0.035, Vector3(0, -0.005, (waist.z - waist.y) * 0.5), LEATHER, bw)))
+		torso.add_child(_garment(_bit(Vector3(0.042, 0.032, 0.008), Vector3(0, -0.005, -waist.y - 0.012), CHROME)))
+	if bool(l["necklace"]):
+		var nr: float = 0.068 * (1.0 + (mus - 0.4) * 0.2 + (fat - 0.3) * 0.15)
+		torso.add_child(_hoop(nr, 0.0016, Vector3(0, 0.468, -0.012), GOLD, Vector3(-0.45, 0, 0)))
+		torso.add_child(_ball(0.008, Vector3(0, 0.432, -collar.y - 0.004), GOLD))
+	# a hunched back: the top of the spine bowed, the head and shoulders
+	# carried forward of it
+	var hz: float = -0.09 * hunch
+	var hy: float = -0.05 * hunch
+	if hunch > 0.0:
+		torso.add_child(_wear(_ball(0.13, Vector3(0, 0.40, collar.z * 0.7 + 0.03 * hunch), outer,
+			Vector3(1.25, 0.95, 0.8)), outer, top_kind))
+	var neck := _body(Anatomy.part("neck", 0.95 if female else 1.0, false, 0.0, fat, mus), skin, Vector3(0, 0.48 + hy * 0.6, hz * 0.6))
+	neck.rotation.x = -0.6 * hunch
 	torso.add_child(neck)
-	head = _joint(torso, Vector3(0, 0.56, 0), "Head")
-	head.add_child(_ball(0.105, Vector3(0, 0.115, -0.005), skin, Vector3(0.92, 1.08, 1.0)))
-	if hair.a > 0.0:
-		head.add_child(_ball(0.112, Vector3(0, 0.15, 0.012), hair, Vector3(0.95, 0.9, 1.04), true))
-	# eyes gone milky, a jaw hanging open
-	for ex in [-0.035, 0.035]:
-		head.add_child(_ball(0.016, Vector3(ex, 0.135, -0.093), Color(0.78, 0.80, 0.70)))
-	head.add_child(_bit(Vector3(0.05, 0.03, 0.02), Vector3(0, 0.055, -0.094), Color(0.12, 0.03, 0.03)))
+	head = _joint(torso, Vector3(0, 0.56 + hy, hz * 1.3), "Head")
+	_dress_face(l, true)
 	_head_meshes = head.get_children()
 	_head_meshes.append(neck)
+	if bool(l["holster"]):
+		hips.add_child(_bit(Vector3(0.035, 0.15, 0.075), Vector3(0.17 * bulk + fat * 0.03, -0.08, 0.01), LEATHER))
+		hips.add_child(_bit(Vector3(0.026, 0.07, 0.032), Vector3(0.17 * bulk + fat * 0.03, 0.02, 0.03), DARK_METAL))
+	# in steps, so men of nearly one build share their parts (`BodySkin`)
+	var wide: float = snappedf(1.0 + (mus - 0.4) * 0.12, 0.02)
 	for s in [-1.0, 1.0]:
 		var key: String = "_l" if s < 0 else "_r"
-		var sleeve: Color = jacket if jacket.a > 0.0 else shirt
-		var sh := _joint(torso, Vector3(s * 0.25, 0.44, 0), "Shoulder")
-		sh.add_child(_ball(0.07, Vector3(0, -0.01, 0), sleeve))
-		if short and jacket.a <= 0.0:
-			sh.add_child(_cap(0.06, 0.16, Vector3(0, -0.07, 0), sleeve))
-			sh.add_child(_cap(0.052, 0.30, Vector3(0, -0.16, 0), skin))
+		var kind: String = l["arm" + key]
+		var sh := _joint(torso, Vector3(s * (0.22 if female else 0.25) * wide, 0.44 - 0.03 * hunch, -0.04 * hunch), "Shoulder")
+		var arm_k: float = bulk * (0.88 if female else 1.0)
+		if sleeves == "long":
+			sh.add_child(_wear(_body(Anatomy.part("upper_arm", arm_k, female, 0.008, fat, mus), outer), outer,
+				"wool" if coat else top_kind))
 		else:
-			sh.add_child(_cap(0.058, 0.33, Vector3(0, -0.15, 0), sleeve))
+			sh.add_child(_body(Anatomy.part("upper_arm", arm_k, female, 0.0, fat, mus), skin))
+			if sleeves == "short":
+				var sr: float = 0.068 * arm_k * (1.0 + (mus - 0.4) * 0.35 + (fat - 0.3) * 0.18)
+				sh.add_child(_wear(_cap(sr, 0.13, Vector3(0, -0.04, 0), outer), outer, top_kind))
+		var dl := _deltoid(s, outer if sleeves != "none" else skin, arm_k, mus, fat)
+		sh.add_child(dl if sleeves == "none" else _wear(dl, outer, "wool" if coat else top_kind))
 		var fo := _joint(sh, Vector3(0, -0.30, 0), "Elbow")
 		var hand: Dictionary = {}
+		var bare: bool = sleeves != "long"
+		var fcol: Color = skin if bare else outer
 		if lost.has("fore" + key):
-			# gone at the elbow: a ragged end, the bone showing
-			fo.add_child(_ball(0.055, Vector3.ZERO, BLOOD))
-			fo.add_child(_cap(0.018, 0.07, Vector3(0, -0.03, 0), BONE))
-		else:
-			var bare: bool = short and jacket.a <= 0.0
-			fo.add_child(_ball(0.052, Vector3.ZERO, skin if bare else sleeve))
-			fo.add_child(_cap(0.048, 0.29, Vector3(0, -0.13, 0), skin if bare else sleeve))
-			if lost.has("hand" + key):
-				fo.add_child(_ball(0.04, Vector3(0, -0.275, 0), BLOOD))
-				fo.add_child(_cap(0.014, 0.05, Vector3(0, -0.30, 0), BONE))
+			if _dead > 0.0:
+				# gone at the elbow: a ragged end, the bone showing
+				fo.add_child(_ball(0.055, Vector3.ZERO, BLOOD))
+				fo.add_child(_cap(0.018, 0.07, Vector3(0, -0.03, 0), BONE))
 			else:
+				# long healed, the sleeve pinned up over it
+				fo.add_child(_ball(0.045, Vector3(0, -0.015, 0), fcol, Vector3(1.0, 1.3, 1.0)))
+		else:
+			var elbow := _ball(0.039, Vector3.ZERO, fcol)
+			fo.add_child(elbow if bare else _wear(elbow, fcol, top_kind))
+			if kind == "mech":
+				_mech_fore(fo)
+				_hand_col = METAL
 				hand = _build_hand(fo, s)
+				_hand_col = skin
 				_show_fingers(hand, false)
+			else:
+				var fm := _body(Anatomy.part("forearm", arm_k, female, 0.0 if bare else 0.008, fat, mus), fcol)
+				fo.add_child(fm if bare else _wear(fm, fcol, "wool" if coat else top_kind))
+				if kind == "hook":
+					# a cuff on the wrist and the hook out of it
+					fo.add_child(_cap(0.030, 0.07, Vector3(0, -0.27, 0), LEATHER))
+					fo.add_child(_cap(0.006, 0.09, Vector3(0, -0.33, 0), CHROME))
+					fo.add_child(_hoop(0.022, 0.005, Vector3(0, -0.385, -0.018), CHROME, Vector3(0, 0, PI * 0.5),
+						Vector3(1.0, 1.0, 1.0)))
+				elif lost.has("hand" + key):
+					if _dead > 0.0:
+						fo.add_child(_ball(0.04, Vector3(0, -0.275, 0), BLOOD))
+						fo.add_child(_cap(0.014, 0.05, Vector3(0, -0.30, 0), BONE))
+					else:
+						fo.add_child(_ball(0.032, Vector3(0, -0.27, 0), skin, Vector3(1.0, 1.3, 1.0)))
+				else:
+					hand = _build_hand(fo, s)
+					_show_fingers(hand, false)
+			if s < 0 and bool(l["watch"]) and kind != "mech":
+				# on the outside of the wrist
+				fo.add_child(_hoop(0.030, 0.0045, Vector3(0, -0.245, 0), LEATHER, Vector3.ZERO, Vector3(1.0, 1.0, 0.85)))
+				fo.add_child(_cap(0.012, 0.012, Vector3(s * 0.031, -0.245, 0), SILVER, Vector3(0.5, 1.0, 1.0),
+					Vector3(0, 0, PI * 0.5)))
+			if not hand.is_empty() and kind != "mech":
+				var fingers: Array = hand["fingers"]
+				for i in int(l["rings"]):
+					var j: Node3D = (fingers[(i + 2) % fingers.size()] as Array)[0]
+					j.add_child(_hoop(0.0105, 0.0017, Vector3(0, -0.016, 0), GOLD if i % 2 == 0 else SILVER))
 		if s < 0:
 			arm_l = sh
 			fore_l = fo
@@ -382,15 +1073,45 @@ func build_civilian(look: Dictionary) -> void:
 			arm_r = sh
 			fore_r = fo
 			_hand_r = hand
+	var shoes: String = l["shoes"]
+	var shoe_col: Color = l["shoe_col"]
 	for s in [-1.0, 1.0]:
-		var hp := _joint(hips, Vector3(s * 0.11, -0.04, 0), "Hip")
-		hp.add_child(_cap(0.082 * maxf(bulk, 0.9), 0.48, Vector3(0, -0.21, 0), legs))
+		var leg: String = l["leg_l" if s < 0 else "leg_r"]
+		# a woman's hip joints set wider in her wider pelvis
+		var hp := _joint(hips, Vector3(s * (0.118 if female else 0.105), -0.04, 0), "Hip")
+		var leg_k: float = maxf(bulk, 0.9)
+		if bare_legs:
+			hp.add_child(_body(Anatomy.part("thigh", leg_k, female, 0.0, fat, mus), skin))
+			if bottom == "shorts":
+				var thr: float = 0.085 * leg_k * (1.0 + (fat - 0.3) * 0.3 + (mus - 0.4) * 0.15)
+				hp.add_child(_wear(_cap(thr, 0.24, Vector3(0, -0.10, 0), bot_col), bot_col, bot_kind))
+		else:
+			hp.add_child(_wear(_body(Anatomy.part("thigh", leg_k, female, 0.008, fat, mus), bot_col), bot_col, bot_kind))
 		var kn := _joint(hp, Vector3(0, -0.44, 0), "Knee")
-		kn.add_child(_ball(0.07, Vector3.ZERO, legs))
-		kn.add_child(_cap(0.064, 0.44, Vector3(0, -0.20, 0), legs))
+		var lcol: Color = skin if bare_legs else bot_col
+		var kb := _ball(0.047, Vector3.ZERO, lcol)
+		kn.add_child(kb if bare_legs else _wear(kb, lcol, bot_kind))
+		if leg == "leg":
+			var shm := _body(Anatomy.part("shin", leg_k, female, 0.0 if bare_legs else 0.010, fat, mus), lcol)
+			kn.add_child(shm if bare_legs else _wear(shm, lcol, bot_kind))
+		else:
+			_false_leg(kn, leg, lcol)
 		var an := _joint(kn, Vector3(0, -0.44, 0), "Ankle")
-		an.add_child(_bit(Vector3(0.10, 0.04, 0.25), Vector3(0, -0.028, -0.05), shoes))
-		an.add_child(_cap(0.052, 0.12, Vector3(0, 0.04, 0.0), shoes))
+		if leg != "peg":
+			var fk: float = 0.92 if female else 1.0
+			match shoes:
+				"bare":
+					an.add_child(_body(Anatomy.part("shoe", fk * 0.94, false, 0.0), skin))
+				"boots":
+					an.add_child(_wear(_body(Anatomy.part("shoe", fk, false, 0.008), shoe_col), shoe_col, "leather"))
+					an.add_child(_garment(_wear(_cap(0.060, 0.14, Vector3(0, 0.06, 0.0), shoe_col), shoe_col, "leather")))
+				"dress":
+					an.add_child(_wear(_body(Anatomy.part("shoe", fk * 0.97, false, 0.002), shoe_col), shoe_col, "leather"))
+				_:
+					an.add_child(_wear(_body(Anatomy.part("shoe", fk, false, 0.010), shoe_col), shoe_col))
+					# a white sole
+					an.add_child(_garment(_wear(_bit(Vector3(0.095, 0.022, 0.27), Vector3(0, -0.055, -0.06), Color(0.9, 0.9, 0.88)),
+						Color(0.9, 0.9, 0.88), "leather")))
 		if s < 0:
 			leg_l = hp
 			shin_l = kn
@@ -417,17 +1138,114 @@ func build_civilian(look: Dictionary) -> void:
 		var at: Vector3 = sp[1] + Vector3(rng.randf_range(-0.03, 0.03), rng.randf_range(-0.04, 0.04), 0.0)
 		var r: float = float(sp[2]) * rng.randf_range(0.7, 1.3)
 		var parent: Node3D = sp[0]
+		# nothing drawn on an arm that is not there
+		if _gone(parent):
+			continue
 		if rng.randf() < 0.4 and parent != head:
 			# torn: skin through the hole, with the wound in it
-			parent.add_child(_ball(r * 1.3, at * 1.02, skin, Vector3(1.0, 1.2, 0.35)))
-		parent.add_child(_ball(r, at * 1.05, BLOOD if rng.randf() < 0.6 else BLOOD_DRY,
-			Vector3(1.0, rng.randf_range(0.8, 1.6), 0.35)))
+			parent.add_child(_garment(_ball(r * 1.3, at * 1.02, skin, Vector3(1.0, 1.2, 0.35))))
+		parent.add_child(_garment(_ball(r, at * 1.05, BLOOD if rng.randf() < 0.6 else BLOOD_DRY,
+			Vector3(1.0, rng.randf_range(0.8, 1.6), 0.35))))
+		# sculpted, the bite itself: flesh gone, the wet red in it (the balls
+		# above are for him far off, drawn plain)
+		_gore_hole(parent, at, r * 0.45, 0.055)
 		wound_count += 1
+	# The worst of them. Ribs through a torn side; what was inside hanging out
+	# of the belly; a face half gone, the jaw with it, teeth showing.
+	# Sculpted, they are holes in him, and what shows in them is what is in
+	# him there (`Insides`): his own ribs, broken, the lung behind them; the
+	# gut; the jaw, broken, and the teeth. Drawn plain, far off, the pieces.
+	if bool(look.get("ribs", false)):
+		var sx: float = -1.0 if rng.randf() < 0.5 else 1.0
+		torso.add_child(_garment(_ball(0.11, Vector3(sx * 0.11, 0.28, -0.10), BLOOD, Vector3(0.8, 1.3, 0.35))))
+		for i in 4:
+			torso.add_child(_garment(_cap(0.012, 0.13, Vector3(sx * 0.11, 0.20 + float(i) * 0.05, -0.13), BONE,
+				Vector3.ONE, Vector3(0, 0, PI * 0.5 - sx * 0.25))))
+		var rib_at := Vector3(sx * 0.105, 0.27, -0.085)
+		_gore_hole(torso, rib_at, 0.055, 0.075, Vector3(sx * 0.75, 0.0, -0.66).normalized())
+		_gore_inside(torso, rib_at, Vector3(-sx * 0.75, 0.0, 0.66).normalized(), 140.0)
+		_gore_inside(torso, rib_at + Vector3(0, -0.035, 0), Vector3(-sx * 0.75, 0.1, 0.66).normalized(), 90.0)
+		wound_count += 1
+	if bool(look.get("guts", false)):
+		torso.add_child(_garment(_ball(0.10, Vector3(0.02, 0.06, -0.12), BLOOD, Vector3(1.0, 0.8, 0.4))))
+		_gore_hole(torso, Vector3(0.02, 0.05, -0.10), 0.05, 0.07)
+		_gore_inside(torso, Vector3(0.02, 0.05, -0.10), Vector3(0, 0, 1), 120.0)
+		var gp := Vector3(0.02, 0.04, -0.15)
+		for i in 5:
+			var nx: Vector3 = gp + Vector3(rng.randf_range(-0.04, 0.04), -0.07, rng.randf_range(-0.03, 0.01))
+			torso.add_child(_cap(0.026, 0.09, (gp + nx) * 0.5, GUTS if i % 2 == 0 else GUTS.darkened(0.25),
+				Vector3.ONE, Vector3(rng.randf_range(-0.5, 0.5), 0, rng.randf_range(-0.5, 0.5))))
+			gp = nx
+		wound_count += 1
+	if bool(look.get("torn_jaw", false)):
+		var fx: float = -1.0 if rng.randf() < 0.5 else 1.0
+		head.add_child(_garment(_ball(0.06, Vector3(fx * 0.04, 0.07, -0.07), BLOOD, Vector3(1.0, 1.0, 0.5))))
+		for tx in [-0.025, -0.008, 0.008, 0.025]:
+			head.add_child(_garment(_bit(Vector3(0.012, 0.016, 0.01), Vector3(tx, 0.075, -0.098), Color(0.80, 0.74, 0.55))))
+		head.add_child(_garment(_bit(Vector3(0.05, 0.08, 0.01), Vector3(0, 0.02, -0.096), BLOOD)))
+		var jaw_at := Vector3(fx * 0.036, 0.045, -0.062)
+		_gore_hole(head, jaw_at, 0.026, 0.06, Vector3(fx * 0.55, 0.0, -0.83).normalized())
+		_gore_inside(head, jaw_at, Vector3(-fx * 0.55, 0.0, 0.83).normalized(), 160.0)
+		wound_count += 1
+	if float(look.get("rot", 0.0)) > 0.0:
+		# skin gone in patches over the arms and the face: the grey under it
+		for i in int(look.get("rot", 0.0) * 6.0):
+			var sp2: Array = spots[rng.randi() % spots.size()]
+			if _gone(sp2[0]):
+				continue
+			(sp2[0] as Node3D).add_child(_garment(_ball(float(sp2[2]) * 0.8, (sp2[1] as Vector3) * 1.04,
+				Color(0.36, 0.30, 0.24) if rng.randf() < 0.5 else Color(0.42, 0.16, 0.14),
+				Vector3(1.0, rng.randf_range(0.8, 1.5), 0.3))))
 	# and down the front, where it ran
-	if rng.randf() < 0.6:
-		torso.add_child(_bit(Vector3(0.10, 0.22, 0.01), Vector3(rng.randf_range(-0.06, 0.06), 0.30, -0.125),
-			BLOOD_DRY))
+	if _dead > 0.0 and rng.randf() < 0.6:
+		torso.add_child(_garment(_bit(Vector3(0.10, 0.22, 0.01), Vector3(rng.randf_range(-0.06, 0.06), 0.30, -0.125),
+			BLOOD_DRY)))
 		wound_count += 1
+
+## A wound of his look carved into his sculpted body: at `at` on joint `j`
+## (its frame), `r` across, `depth` deep, into him along `inward` (or toward
+## the joint's axis).
+func _gore_hole(j: Node3D, at: Vector3, r: float, depth: float, outward := Vector3.ZERO) -> void:
+	if holes.size() >= 10 or not is_instance_valid(j):
+		return
+	var o: Vector3 = outward
+	if o == Vector3.ZERO:
+		o = (at - Vector3(0, 0.12, 0)) if j == head else Vector3(at.x, 0.0, at.z)
+		o = o.normalized() if o.length() > 1e-4 else Vector3(0, 0, -1)
+	holes.append([_bone_of(j), at + o * 0.03, -o, r, depth + 0.03])
+	# deep enough to see into him: his insides put in
+	if depth >= 0.06:
+		_gore_open = true
+
+## What one of those did inside him, put in once he is in the world: a
+## round's worth of damage (`Insides.damage`) along `dir` from `at`, on `j`.
+func _gore_inside(j: Node3D, at: Vector3, dir: Vector3, power: float) -> void:
+	_gore_pending.append([j, at, dir, power])
+
+var _gore_pending: Array = []
+var _gore_open := false
+
+func _gore_apply() -> void:
+	var todo: Array = _gore_pending
+	_gore_pending = []
+	var frs: Array = Organs.frames(self)
+	for g in todo:
+		var j: Node3D = g[0]
+		if not is_instance_valid(j):
+			continue
+		var a: Vector3 = j.to_global((g[1] as Vector3) - (g[2] as Vector3) * 0.04)
+		var b: Vector3 = j.to_global((g[1] as Vector3) + (g[2] as Vector3) * 0.12)
+		Insides.damage(self, Organs.trace_in(frs, a, b), float(g[3]))
+	if _gore_open:
+		Insides.give(self)
+
+## The name of joint `j` as a bone (`BodySkin`).
+func _bone_of(j: Node3D) -> String:
+	for pr in [[head, "head"], [torso, "torso"], [hips, "hips"], [arm_l, "arm_l"], [arm_r, "arm_r"], [fore_l, "fore_l"],
+			[fore_r, "fore_r"], [leg_l, "leg_l"], [leg_r, "leg_r"], [shin_l, "shin_l"], [shin_r, "shin_r"]]:
+		if pr[0] == j:
+			return pr[1]
+	return "torso"
 
 ## The dead, moving: 0 a man, 1 the full shamble.
 var shamble := 0.0
@@ -436,6 +1254,9 @@ var shamble := 0.0
 var arms_style := 0
 ## The leg he drags: -1 the left, 1 the right, 0 neither.
 var limp := 0.0
+## The arm broken in him (`Insides.damage`), hanging: -1 the left, 1 the
+## right, 0 neither.
+var broken_arm := 0.0
 ## Which way his head has fallen, and how far.
 var loll := 0.0
 var _undead_t := 0.0
@@ -463,7 +1284,7 @@ func _undead(delta: float, moving: bool) -> void:
 	for side in [-1.0, 1.0]:
 		var arm: Node3D = arm_l if side < 0.0 else arm_r
 		var fore: Node3D = fore_l if side < 0.0 else fore_r
-		var reach: bool = arms_style == 0 or (arms_style == 1 and side > 0.0)
+		var reach: bool = (arms_style == 0 or (arms_style == 1 and side > 0.0)) and side != broken_arm
 		var ph: float = t * 1.3 + (0.0 if side < 0.0 else 1.7)
 		var up: float
 		var out: float
@@ -511,6 +1332,10 @@ const FINGER_NEAR := 30.0
 
 func _build_hand(fo: Node3D, side: float) -> Dictionary:
 	var wrist := _joint(fo, Vector3(0, -0.275, 0), "Wrist")
+	# at rest the palm faces his thigh and the thumb forward, as a hand hangs;
+	# whatever he holds sets the wrist from the grip (`_grip_fingers`)
+	wrist.rotation.y = -side * PI * 0.5
+	wrist.set_meta("rest_b", wrist.basis)
 	var palm := _joint(wrist, Vector3(0, -0.05, 0), "Palm")
 	palm.add_child(_cap(0.022, 0.095, Vector3(0, -0.005, 0), _hand_col, Vector3(1.9, 1.0, 0.85)))
 	var fingers: Array = []
@@ -529,7 +1354,10 @@ func _build_hand(fo: Node3D, side: float) -> Dictionary:
 	# the thumb comes off the side of the palm toward the body's midline
 	var tside: float = -side
 	var t1 := _joint(palm, Vector3(tside * 0.040, -0.005, -0.012), "Thumb")
-	t1.rotation = Vector3(0.0, 0.0, tside * 0.75)
+	# relaxed, along the side of the hand; spread round a grip (`_grip_fingers`)
+	t1.rotation = Vector3(-0.25, 0.0, tside * 0.35)
+	t1.set_meta("rest_b", t1.basis)
+	t1.set_meta("grip_b", Basis.from_euler(Vector3(0.0, 0.0, tside * 0.75)))
 	t1.add_child(_cap(0.011, 0.045, Vector3(0, -0.018, 0), _hand_col))
 	var t2 := _joint(t1, Vector3(0, -0.036, 0), "Thumb")
 	t2.add_child(_cap(0.010, 0.036, Vector3(0, -0.014, 0), _hand_col))
@@ -544,7 +1372,8 @@ func _show_fingers(h: Dictionary, live: bool) -> void:
 		return
 	h["live"] = live
 	(h["palm"] as Node3D).visible = live
-	(h["mitt"] as Node3D).visible = not live
+	# the sculpted hand is the hand while he is drawn sculpted
+	(h["mitt"] as Node3D).visible = not live and not (_skinned and _hands_sculpted)
 
 ## Turn the wrist to what the hand is holding and curl each finger round it.
 ## `g` is the grip point, `axis` the line of the grip through it and `r` its
@@ -590,6 +1419,8 @@ func _grip_fingers(h: Dictionary, g: Vector3, axis: Vector3, r: float, palm_to: 
 		for k in chain.size():
 			(chain[k] as Node3D).rotation = Vector3(-th * (0.8 if k == 0 else 1.0), 0.0, 0.0)
 	var thumb: Array = h["thumb"]
+	# spread round the grip
+	(thumb[0] as Node3D).basis = (thumb[0] as Node3D).get_meta("grip_b", (thumb[0] as Node3D).basis)
 	(thumb[1] as Node3D).rotation = Vector3(-0.6, 0.0, 0.0)
 
 ## How far each joint of a finger bends to close round a grip `rho` from the
@@ -617,7 +1448,10 @@ func _curl(rho: float, scale_len: float) -> float:
 
 ## Fingers loosely curled: nothing in the hand.
 func _relax_hand(h: Dictionary) -> void:
-	(h["wrist"] as Node3D).transform.basis = Basis()
+	var w: Node3D = h["wrist"]
+	w.transform.basis = w.get_meta("rest_b", Basis())
+	var t0: Node3D = (h["thumb"] as Array)[0]
+	t0.basis = t0.get_meta("rest_b", t0.basis)
 	(h["palm"] as Node3D).position = Vector3(0, -0.05, 0)
 	for chain in h["fingers"]:
 		for k in (chain as Array).size():
@@ -657,6 +1491,13 @@ func set_head_visible(v: bool) -> void:
 	for m in _head_meshes:
 		if is_instance_valid(m) and m is Node3D:
 			_shadow_only(m as Node3D, mode)
+	# what was shown for being near (or far) is shown so again
+	if _skinned:
+		_skinned = false
+		_set_skinned(true)
+	else:
+		_skinned = true
+		_set_skinned(false)
 
 ## The same down through a helmet, goggles, anything worn on the head.
 static func _shadow_only(n: Node3D, mode: GeometryInstance3D.ShadowCastingSetting) -> void:
@@ -899,6 +1740,28 @@ func aim_weapon(pitch_rad: float) -> void:
 	if is_instance_valid(weapon_mount):
 		weapon_mount.rotation = Vector3(pitch_rad, 0.0, 0.0)
 
+## Seated, the hands closed round what they hold: `grips` [left, right]
+## (world), each round `axes` of `radii`, the palm toward `palms` (`_reach`,
+## `_grip_fingers`). The driver's hands on a wheel and a lever.
+func pose_driving(grips: Array, axes: Array, radii: Array, palms: Array) -> void:
+	pose_seated()
+	var to_torso: Transform3D = torso.global_transform.affine_inverse()
+	var sc: float = global_basis.get_scale().y
+	var arms: Array = [[arm_l, fore_l, 1.0, _hand_l], [arm_r, fore_r, -1.0, _hand_r]]
+	for i in 2:
+		var a: Array = arms[i]
+		var g: Vector3 = grips[i]
+		var sh_w: Vector3 = (a[0] as Node3D).global_position
+		# the wrist short of the grip, back toward the shoulder: the palm
+		# and the fingers round it
+		var wr: Vector3 = g + (sh_w - g).normalized() * 0.085 * sc
+		_reach(a[0], a[1], to_torso * wr, float(a[2]))
+		var h: Dictionary = a[3]
+		if h.is_empty():
+			continue
+		_show_fingers(h, true)
+		_grip_fingers(h, g, axes[i], float(radii[i]), palms[i], false)
+
 func pose_seated() -> void:
 	_rot(hips, 0, 0, 0)
 	_rot(torso, -0.14, 0, 0)
@@ -934,20 +1797,22 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 	var best := Vector2.ZERO
 	best.y = INF
 	# [a, b, radius, how hard it takes it]
-	var parts: Array = [
-		[head.to_global(Vector3(0, 0.06, 0)), head.to_global(Vector3(0, 0.2, 0)), 0.13, 2.4],
-		[torso.to_global(Vector3(0, 0.08, 0)), torso.to_global(Vector3(0, 0.42, 0)), 0.19, 1.0],
-		[hips.to_global(Vector3(0, -0.02, 0)), hips.to_global(Vector3(0, 0.12, 0)), 0.15, 1.0],
-	]
-	for pr in [[arm_l, fore_l, "fore_l"], [arm_r, fore_r, "fore_r"]]:
+	var parts: Array = []
+	if not lost.has("head"):
+		parts.append([head.to_global(Vector3(0, 0.06, 0)), head.to_global(Vector3(0, 0.2, 0)), 0.13, 2.4, "head"])
+	parts.append([torso.to_global(Vector3(0, 0.08, 0)), torso.to_global(Vector3(0, 0.42, 0)), 0.19, 1.0, "torso"])
+	parts.append([hips.to_global(Vector3(0, -0.02, 0)), hips.to_global(Vector3(0, 0.12, 0)), 0.15, 1.0, "hips"])
+	for pr in [[arm_l, fore_l, "fore_l", "arm_l"], [arm_r, fore_r, "fore_r", "arm_r"]]:
 		var sh: Node3D = pr[0]
 		var el: Node3D = pr[1]
-		parts.append([sh.global_position, el.global_position, 0.065, 0.75])
+		parts.append([sh.global_position, el.global_position, 0.065, 0.75, pr[3]])
 		if not lost.has(pr[2]):
-			parts.append([el.global_position, el.to_global(Vector3(0, -ARM_2, 0)), 0.06, 0.75])
-	for pr in [[leg_l, shin_l, foot_l], [leg_r, shin_r, foot_r]]:
-		parts.append([(pr[0] as Node3D).global_position, (pr[1] as Node3D).global_position, 0.09, 0.75])
-		parts.append([(pr[1] as Node3D).global_position, (pr[2] as Node3D).global_position, 0.075, 0.75])
+			parts.append([el.global_position, el.to_global(Vector3(0, -ARM_2, 0)), 0.06, 0.75, pr[2]])
+	for pr in [[leg_l, shin_l, foot_l, "_l"], [leg_r, shin_r, foot_r, "_r"]]:
+		parts.append([(pr[0] as Node3D).global_position, (pr[1] as Node3D).global_position, 0.09, 0.75, "thigh" + pr[3]])
+		parts.append([(pr[1] as Node3D).global_position, (pr[2] as Node3D).global_position, 0.075, 0.75, "shin" + pr[3]])
+	last_part = ""
+	var surf_t := 0.0
 	for p in parts:
 		var pts: PackedVector3Array = Geometry3D.get_closest_points_between_segments(
 			from, to, p[0], p[1])
@@ -957,10 +1822,74 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 			# hand in front of it only when it is nearer
 			if t < best.y - 0.002 or (absf(t - best.y) <= 0.002 and float(p[3]) > best.x):
 				best = Vector2(float(p[3]), t)
-	return best if best.x > 0.0 else Vector2.ZERO
+				last_part = p[4]
+				# where the line meets the part's surface, not its middle:
+				# back along the line from the nearest point to its axis
+				var rr: float = float(p[2]) * sc
+				var off: float = pts[0].distance_to(pts[1])
+				surf_t = t - sqrt(maxf(rr * rr - off * off, 0.0)) / span
+	last_path = []
+	if best.x <= 0.0:
+		return Vector2.ZERO
+	# what it went through once it was in him (`Organs`): from where it went
+	# in, on through the depth of a man. How hard he takes it is what it
+	# found there -- through the heart or the spine, or only the meat of him.
+	var dir: Vector3 = (to - from) / span
+	var entry: Vector3 = from.lerp(to, maxf(surf_t, 0.0))
+	last_path = Organs.trace(self, entry - dir * 0.03, entry + dir * 0.75 * sc)
+	last_entry = entry
+	last_dir = dir
+	best.x = Organs.harm(last_part, last_path)
+	return best
+
+## What the last round to find him went through inside him, in order
+## (`Organs.trace`), and where and which way it went in.
+var last_path: Array = []
+var last_entry := Vector3.ZERO
+var last_dir := Vector3.ZERO
+
+## Which part the last round to find him went into (`bullet_hit`): "head",
+## "torso", "hips", "arm_l", "fore_l", "thigh_r", "shin_r" and so on.
+var last_part := ""
+
+## Part `part` taken off him -- a forearm at the elbow, the head at the neck
+## -- and what is left a ragged, bloody end with the bone in it. Returns where
+## it was, to throw what came off from; INF if there was nothing to take.
+func sever(part: String) -> Vector3:
+	drop_skin()
+	Insides.give(self)
+	match part:
+		"head":
+			if lost.has("head") or not is_instance_valid(head):
+				return Vector3.INF
+			lost["head"] = true
+			var at: Vector3 = head.to_global(Vector3(0, 0.12, 0))
+			for c in head.get_children():
+				if c is MeshInstance3D:
+					_head_meshes.erase(c)
+					c.queue_free()
+			head.add_child(_ball(0.07, Vector3(0, 0.0, 0), BLOOD, Vector3(1.0, 0.5, 1.0)))
+			head.add_child(_cap(0.022, 0.07, Vector3(0, 0.02, 0.01), BONE))
+			return at
+		"fore_l", "fore_r", "arm_l", "arm_r":
+			var key: String = "fore_" + part.substr(part.length() - 1)
+			var fo: Node3D = fore_l if key == "fore_l" else fore_r
+			if lost.has(key) or not is_instance_valid(fo):
+				return Vector3.INF
+			lost[key] = true
+			var at2: Vector3 = fo.to_global(Vector3(0, -0.14, 0))
+			for c in fo.get_children():
+				if c is Node3D:
+					(c as Node3D).visible = false
+			fo.add_child(_ball(0.055, Vector3.ZERO, BLOOD))
+			fo.add_child(_cap(0.018, 0.08, Vector3(0, -0.035, 0), BONE))
+			return at2
+	return Vector3.INF
 
 ## Hand the current pose over to a physics ragdoll and remove this figure.
 func make_ragdoll(velocity: Vector3) -> Node3D:
+	# the ragdoll is dressed in his parts: shown again first
+	drop_skin()
 	var rd := Ragdoll.new()
 	rd.spawn_from(global_transform, velocity)
 	var parent := get_parent()
@@ -1016,6 +1945,9 @@ var _stoop_s := 0.0
 ## reload is from empty -- which ends with the charging handle pulled.
 var in_pump := -1.0
 var in_reload_empty := false
+## Nothing in it: a launcher whose round sits out of the front of it (the
+## RPG's warhead) shows the bare tube until it is loaded again.
+var in_spent := false
 ## The weapon is laid on something (a wall top, or the ground, lying down):
 ## a bipod comes down onto it.
 var in_mount := false
@@ -1800,6 +2732,7 @@ func animate(delta: float) -> void:
 			if _vel_s.length() > 60.0:
 				_vel_s = Vector3.ZERO
 		_last_at = gp
+	_cloth_step(delta)
 	_tick_eject(delta)
 	var speed: float = in_move.length()
 	var moving: bool = speed > 0.4
@@ -2762,7 +3695,7 @@ func _hold_weapon() -> void:
 			tgt -= (hold[3] as Vector3).normalized() * (float(hold[2]) + FINGER_R) * 0.8
 		grip = to_torso * tgt
 	elif is_instance_valid(_mag):
-		_mag.visible = true
+		_mag.visible = not in_spent
 		_mag.position = Vector3.ZERO
 	# On a bipod a fifty is steadied from under the butt, not the fore-end:
 	# the support hand goes back to the rear grip once the legs are down.

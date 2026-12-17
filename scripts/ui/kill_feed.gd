@@ -236,7 +236,7 @@ static func _shape(ci: CanvasItem, id: String, o: Vector2, h: float, c: Color) -
 # -------------------------------------------------------------- killstreaks
 ## The killstreaks that have a mark of their own: the same one the deploy
 ## menu shows, so a kill by one is put down to the thing you called in.
-const STREAKS := ["uav", "cuav", "smoke", "supply", "vest", "mortar", "missile", "sentry",
+const STREAKS := ["uav", "cuav", "smoke", "supply", "vest", "mortar", "missile", "sentry", "hmg",
 	"strike", "carpet", "wp", "strafe", "dogs", "swarm", "heli", "chopper", "gunship", "cruise",
 	"armour", "jugg", "emp", "tacnuke", "stratnuke"]
 ## Other names the damage goes by for one of them.
@@ -281,6 +281,13 @@ static func draw_streak(ci: CanvasItem, id: String, c: Vector2, u: float, col: C
 			ci.draw_line(c + Vector2(0, -u * 0.2), c + Vector2(0, u * 0.8), col, 2.0)
 			ci.draw_rect(Rect2(c + Vector2(-u * 0.4, -u * 0.55), Vector2(u * 0.6, u * 0.4)), col)
 			ci.draw_line(c + Vector2(u * 0.2, -u * 0.38), c + Vector2(u * 1.0, -u * 0.38), col, 3.0)
+		"hmg":
+			# the gun on its post, over a row of sandbags
+			ci.draw_line(c + Vector2(-u * 0.8, -u * 0.35), c + Vector2(u * 1.0, -u * 0.35), col, 3.0)
+			ci.draw_rect(Rect2(c + Vector2(-u * 0.75, -u * 0.55), Vector2(u * 0.6, u * 0.4)), col)
+			ci.draw_line(c + Vector2(-u * 0.45, -u * 0.2), c + Vector2(-u * 0.45, u * 0.3), col, 2.0)
+			for k in 3:
+				ci.draw_rect(Rect2(c + Vector2(-u + float(k) * u * 0.68, u * 0.35), Vector2(u * 0.6, u * 0.4)), col)
 		"strike", "carpet", "wp":
 			_streak_plane(ci, c - Vector2(0, u * 0.3), u * 0.9, col, 0.0, false)
 			for k in 3:

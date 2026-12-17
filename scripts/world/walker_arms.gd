@@ -291,7 +291,10 @@ func _fight(delta: float) -> void:
 		# and on everyone else's screen: the flash, the report and the round
 		var nl: Variant = world.get("net") if world != null else null
 		if nl != null and is_instance_valid(nl) and (nl as NetLink).active:
-			(nl as NetLink).send_foot_shot(from, aim, String(g["id"]), quiet, carrier_vel)
+			# a shotgun's load with it ("shotgun/bird"): the pattern and the
+			# wounds it leaves are drawn from it there
+			var kit_s: String = String(g["id"]) + ("/" + String(g["load"]) if g.has("load") else "")
+			(nl as NetLink).send_foot_shot(from, aim, kit_s, quiet, carrier_vel)
 	if is_instance_valid(w.arena) and w.arena.has_method("heard"):
 		# a suppressed shot is heard by whoever is in the same yard, no further
 		w.arena.heard(from, w.side, 14.0 if quiet else 75.0)

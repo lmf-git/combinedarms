@@ -641,6 +641,66 @@ func knock(at_in: Vector3, r: float, push: Vector3) -> int:
 				n += 1
 	return n + fence_n
 
+## Obstacle id -> furniture code, the other way round from `_furn_obs`.
+var _obs_furn: Dictionary = {}
+## Furniture code -> the damage it has taken from rounds.
+var _furn_dmg: Dictionary = {}
+## What a bench, a kiosk and a planter take before they come apart.
+const FURN_HP := {"Seats": 150.0, "Kiosks": 700.0, "Planters": 480.0}
+
+## A round has hit box `id` at `at`: if it is a bench, a kiosk or a
+## planter, it is chipped, and past what it can take it comes apart -- its
+## pieces thrown off and what is left of it gone. Returns whether it was one.
+func furniture_shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
+	if _obs_furn.is_empty() and not _furn_obs.is_empty():
+		for code in _furn_obs:
+			_obs_furn[int(_furn_obs[code])] = code
+	if not _obs_furn.has(id):
+		return false
+	var code: int = _obs_furn[id]
+	if _furn_down.has(code):
+		return true
+	DamageSync.push(["f", code, dir, dmg])
+	return _furn_hit(code, id, at, dir, dmg)
+
+## A bench or a kiosk shot on another machine (`DamageSync`), by its code.
+func furniture_remote(code: int, dir: Vector3, dmg: float) -> void:
+	if _furn_down.has(code) or not _furn_obs.has(code):
+		return
+	var bi: int = code >> 16
+	var ii: int = code & 65535
+	if bi >= _furniture.size() or ii >= (_furniture[bi][1] as Array).size():
+		return
+	var at: Vector3 = ((_furniture[bi][1] as Array)[ii] as Transform3D).origin + Vector3(0, 0.6, 0)
+	_furn_hit(code, int(_furn_obs[code]), at, dir, dmg)
+
+func _furn_hit(code: int, id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
+	var bi: int = code >> 16
+	var ii: int = code & 65535
+	var batch: Array = _furniture[bi]
+	var nm: String = String(batch[2]) if batch.size() > 2 else ""
+	var hp: float = 300.0
+	for key in FURN_HP:
+		if nm.begins_with(String(key)):
+			hp = FURN_HP[key]
+	var mm: MultiMesh = batch[0]
+	var mat: Material = StreetCars.debris_material(mm.mesh)
+	var world: Node = get_tree().current_scene
+	var now: float = float(_furn_dmg.get(code, 0.0)) + dmg
+	_furn_dmg[code] = now
+	if randf() < 0.45:
+		TownSet.chips(world, at - dir * 0.05, -dir, mat, 1, 0.04, 0.12)
+	if now < hp:
+		return true
+	_furn_down[code] = true
+	Obstacles.break_box(id)
+	var xf: Transform3D = (batch[1] as Array)[ii]
+	mm.set_instance_transform(ii, Transform3D(xf.basis.scaled(Vector3.ONE * 0.001), xf.origin - Vector3(0, 5, 0)))
+	TownSet.chips(world, at, -dir + Vector3(0, 0.3, 0), mat, 6, 0.15, 0.5)
+	Effects.dust(world, at, 1.0)
+	Sfx.play_at(world, "impact_hard", at, -2.0, randf_range(0.7, 0.9), 200.0)
+	return true
+
 ## Where each piece of street furniture is, by cell, built the first time it
 ## is asked for.
 func _furn_index() -> void:
@@ -691,6 +751,7 @@ func mend() -> int:
 				mm.set_instance_transform(ii, xf)
 			n += 1
 	_furn_down.clear()
+	_furn_dmg.clear()
 	n += _mend_fence()
 	for mmi3 in _buried:
 		if not is_instance_valid(mmi3) or not _nature_xf.has(mmi3):
@@ -828,13 +889,18 @@ func _detail_batch(mesh: Mesh, xforms: Array, nm: String, stops_rounds := false)
 			if ids[ii] >= 0:
 				_furn_obs[_furniture.size() * 65536 + ii] = ids[ii]
 	var mmi := MeshKit.multimesh(mesh, xforms, nm)
-	_furniture.append([mmi.multimesh, xforms])
+	_furniture.append([mmi.multimesh, xforms, nm])
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# the LOD itself: nothing at all beyond half a kilometre
 	mmi.visibility_range_end = PROP_FADE
 	mmi.visibility_range_end_margin = 90.0
 	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(mmi)
+	if nm.begins_with("Lamps"):
+		# lit after dark, and shot out
+		var sl := StreetLamps.new()
+		sl.setup(xforms)
+		mmi.add_child(sl)
 	return xforms.size()
 
 # ---------------------------------------------------------------- landmarks

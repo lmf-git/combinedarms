@@ -1,6 +1,7 @@
 class_name NetSentries
 extends Node
-## Sentry turrets, on every machine.
+## Sentry turrets, and the heavy machine guns men get on (`GunPost`), on every
+## machine.
 ##
 ## A sentry is put down by a player, and the machine he is on runs it: it
 ## picks its targets and fires the real rounds. It existed nowhere else -- on
@@ -53,9 +54,10 @@ func publish(delta: float) -> void:
 		ang.append(st.facing)
 		ang.append(st._yaw)
 		ang.append(st._pitch)
-		# rounds fired in the low half, the side in bits 16-17, alive in 18
-		info.append(((SentryTurret.BELT - st.rounds) & 0xFFFF) | ((link.lt(st.team) & 3) << 16)
-			| ((1 if st.alive else 0) << 18))
+		# rounds fired in the low half, the side in bits 16-17, alive in 18,
+		# and in 19 whether it is a manned gun (`GunPost`) rather than a sentry
+		info.append(((st.belt - st.rounds) & 0xFFFF) | ((link.lt(st.team) & 3) << 16)
+			| ((1 if st.alive else 0) << 18) | ((1 if st is GunPost else 0) << 19))
 	_out(link.my_id, keys, pos, ang, info)
 	_prune()
 
@@ -85,7 +87,7 @@ func net_sentries(who: int, keys: PackedInt32Array, pos: PackedVector3Array,
 		if st == null:
 			if (bits >> 18) & 1 == 0:
 				continue                    # dead before we ever saw it
-			st = SentryTurret.new()
+			st = GunPost.new() if (bits >> 19) & 1 == 1 else SentryTurret.new()
 			st.ghost = true
 			st.team = link.lt((bits >> 16) & 3)
 			st.facing = ang[i * 3]

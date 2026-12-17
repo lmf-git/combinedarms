@@ -243,6 +243,7 @@ const MODELS := {
 	"fiveseven": preload("res://scripts/infantry/guns/fiveseven.gd"),
 	"qsz92": preload("res://scripts/infantry/guns/qsz92.gd"),
 	"law": preload("res://scripts/infantry/guns/law.gd"),
+	"rpg": preload("res://scripts/infantry/guns/rpg.gd"),
 	"stinger": preload("res://scripts/infantry/guns/stinger.gd"),
 	"gl": preload("res://scripts/infantry/guns/gl.gd"),
 	"mortar": preload("res://scripts/infantry/guns/mortar.gd"),

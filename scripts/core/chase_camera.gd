@@ -41,6 +41,9 @@ var pod_slew := false
 var diag := false
 var clamped_frames := 0
 var _wcam_near_was := 0.0
+## Held on the strike longer than usual once the round is gone: what it
+## went into has something to show (`WoundView`).
+var hold_next := 0.0
 var weapon_cam: Node3D = null:   # ride a round in flight
 	set(v):
 		weapon_cam = v
@@ -209,7 +212,8 @@ func _process(delta: float) -> void:
 			# instant the round frees itself: the explosion is the bit worth
 			# watching and it happens on the frame the node goes away
 			weapon_cam = null
-			_wcam_hold = 1.6
+			_wcam_hold = maxf(1.6, hold_next)
+			hold_next = 0.0
 			remove_meta(&"ride_planes")
 			if _wcam_far_was > 0.0:
 				far = _wcam_far_was
@@ -288,7 +292,9 @@ func _process(delta: float) -> void:
 			# a bullet a metre and a half up rides at a few centimetres, so the
 			# floor that keeps a missile's boom out of the hillside is scaled
 			# to the ride rather than standing three metres over it
-			want.y = maxf(want.y, Sim.height_at(want.x, want.z) + minf(3.0, 0.05 + rs * 40.0))
+			# (for a bullet, or the ride on through a man, a hand's width up: it
+			# stood him a metre over the ground on a slope and looked over him)
+			want.y = maxf(want.y, Sim.height_at(want.x, want.z) + minf(3.0, 0.05 + rs * (12.0 if rs < 0.05 else 40.0)))
 			# Rigid on the round, eased on the boom. Lerping the world position
 			# toward a target doing six hundred metres a second leaves a steady
 			# state lag of v over the gain — about seventy metres — so the

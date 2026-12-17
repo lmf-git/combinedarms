@@ -34,6 +34,7 @@ mod nav;
 mod index;
 mod raster;
 mod router;
+mod sculpt;
 mod sphere;
 mod survey;
 mod tree;

@@ -55,6 +55,8 @@ func _key(n: Node) -> int:
 	return int(n.get_meta("net_unit"))
 
 func _kind(n: Node) -> String:
+	if n is Zombie:
+		return "zombie:%d:%d" % [int(n.get_meta("look_seed", 0)), 1 if (n as Zombie).runner else 0]
 	if n is Soldier:
 		return "man:%s:%s" % [(n as Soldier).kit, (n as Soldier).launcher]
 	if n is Tank:
@@ -71,6 +73,12 @@ func _host_units() -> Array:
 		for s in fight.soldiers:
 			if is_instance_valid(s) and (s as Soldier).alive:
 				out.append(s)
+	# the dead, in survival: the host runs them round everyone
+	var zl = world.get("zombie_land")
+	if zl != null and is_instance_valid(zl):
+		for z in zl.zombies:
+			if is_instance_valid(z) and (z as Soldier).alive and not (z as Soldier).ghost:
+				out.append(z)
 	for v in world.get_tree().get_nodes_in_group("vehicles"):
 		var t := v as Tank
 		if t == null or not is_instance_valid(t) or t.is_in_group("remote") \
@@ -165,6 +173,19 @@ func net_units_roster(keys: PackedInt32Array, kinds: PackedStringArray,
 		var bits := kinds[i].split(":")
 		var n: Node3D = null
 		match bits[0]:
+			"zombie":
+				var zl = world.get("zombie_land")
+				if zl == null or not is_instance_valid(zl):
+					continue
+				var z := Zombie.new()
+				z.dress(Zombie.roll(int(bits[1]) if bits.size() > 1 else 0))
+				z.runner = bits.size() > 2 and bits[2] == "1"
+				z.team = 1
+				z.callsign = names[i]
+				z.name = "%s %d" % [names[i], key]
+				z.ghost = true
+				(zl as ZombieLand).adopt_ghost(z)
+				n = z
 			"man":
 				var s := Soldier.new()
 				s.team = link.lt(teams[i])

@@ -158,7 +158,7 @@ func blind(secs: float) -> void:
 ## Seconds since he last fired, near enough: a shot gives a man away.
 var loud := 0.0
 ## What he carries on his back for the things a rifle does nothing to: "law"
-## for armour, "stinger" for aircraft, or nothing.
+## (an AT4) or "rpg" for armour, "stinger" for aircraft, or nothing.
 var launcher := ""
 var rounds_heavy := 3
 var _heavy_cd := 4.0
@@ -219,8 +219,14 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 	var r: Vector2 = body.bullet_hit(from, to) if is_instance_valid(body) and body.visible \
 		else Firearm.body_hit(global_position, crouching, from, to)
 	if r.x > 0.0:
-		_last_head = r.x > 2.0
-		_last_low = r.x < 0.9
+		# from the figure, by where it went in; the column only has a number
+		var part: String = body.last_part if is_instance_valid(body) and body.visible else ""
+		if part != "":
+			_last_head = part == "head"
+			_last_low = part.begins_with("thigh") or part.begins_with("shin")
+		else:
+			_last_head = r.x > 2.0
+			_last_low = r.x < 0.9
 		_shot_now = true
 		_hit_dir = (to - from).normalized()
 	return r
@@ -440,13 +446,13 @@ func _heavy(delta: float) -> bool:
 		var aim0: Vector3 = _heavy_at.global_position + Vector3(0, 1.4, 0) - eye()
 		pitch = lerpf(pitch, atan2(aim0.y, Vector2(aim0.x, aim0.z).length()), clampf(delta * 8.0, 0.0, 1.0))
 		state = FIGHT
-		crouching = launcher == "law"
+		crouching = launcher == "law" or launcher == "rpg"
 		_heavy_aim -= delta
 		if _heavy_aim <= 0.0:
 			var world := get_tree().current_scene
 			var from: Vector3 = eye() + Vector3(-sin(yaw), 0, -cos(yaw)) * 0.5
 			var dir: Vector3 = (_heavy_at.global_position + Vector3(0, 1.2, 0) - from).normalized()
-			if launcher == "law":
+			if launcher == "law" or launcher == "rpg":
 				# lead it, and miss by a little: it is a tube, not a gun sight
 				var d: float = from.distance_to(_heavy_at.global_position)
 				var lead := Vector3.ZERO
@@ -455,11 +461,11 @@ func _heavy(delta: float) -> bool:
 				dir = (_heavy_at.global_position + lead + Vector3(0, 1.2 + d * 0.012, 0) - from).normalized()
 				var b := Basis.looking_at(dir, Vector3.UP)
 				dir = (b * Vector3(randfn(0.0, 0.016 / skill), randfn(0.0, 0.012 / skill), -1.0)).normalized()
-				Firearm.rocket(world, self, team, Firearm.spec("law"), from, dir)
+				Firearm.rocket(world, self, team, Firearm.spec(launcher), from, dir)
 			else:
 				Firearm.sam(world, self, team, from, dir, _heavy_at)
 			rounds_heavy -= 1
-			_heavy_cd = 9.0 if launcher == "law" else 16.0
+			_heavy_cd = 9.0 if launcher != "stinger" else 16.0
 			loud = 2.5
 			arena.heard(from, team)
 			body.equip(gun)
@@ -475,7 +481,7 @@ func _heavy(delta: float) -> bool:
 		if not ("team" in n) or n.team == team:
 			continue
 		var d2: float = eye().distance_to((n as Node3D).global_position)
-		if launcher == "law":
+		if launcher == "law" or launcher == "rpg":
 			if not (n is Tank) or d2 > 170.0 or d2 < 9.0:
 				continue
 			if not Firearm.can_see(eye(), (n as Node3D).global_position + Vector3(0, 1.6, 0)):
@@ -1394,8 +1400,12 @@ func ghost_shot() -> void:
 	var muzzle: Vector3 = body.muzzle_pos() if body != null and body.has_gun() else eye()
 	Effects.muzzle_flash(world, muzzle + aim * 0.12, aim, 0.16)
 	Firearm.report(world, gun, muzzle)
-	Effects.bullet(world, muzzle, aim * float(gun["muzzle"]), null, 0.0, team, 1.0, 3.5,
+	var cp: Tracer = Effects.bullet(world, muzzle, aim * float(gun["muzzle"]), null, 0.0, team, 1.0, 3.5,
 		Firearm.drag_of(gun), 0.0)
+	# what it was, for the wound it leaves here (`Wounds`)
+	if cp != null:
+		cp.wound_power = float(gun.get("dmg", 26.0))
+		cp.wound_through = float(gun.get("pen", 0.0)) >= Tracer.MAN_COST
 
 ## The host says he died: he falls here the way he fell there.
 func ghost_die(head: bool) -> void:

@@ -752,6 +752,8 @@ func _environment() -> void:
 	fill.light_energy = 0.3
 	fill.light_color = Color(0.72, 0.82, 1.0)
 	fill.shadow_enabled = false
+	# not what is only seen indoors: with no shadows it came through the walls
+	fill.light_cull_mask = ~Furnish.INDOOR_LAYER
 	add_child(fill)
 	_fill = fill
 

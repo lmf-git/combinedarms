@@ -79,6 +79,7 @@ func _ready() -> void:
 	# after everything that moves the eye, the rifle and the camera's planes
 	process_priority = 1001
 	_vp = SubViewport.new()
+	Effects.zoom_views.append(_vp)
 	_vp.size = Vector2i(512, 512)
 	_vp.transparent_bg = false
 	_vp.own_world_3d = false

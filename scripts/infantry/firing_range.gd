@@ -145,6 +145,7 @@ func _ready() -> void:
 		add_child(t)
 		t.global_position = p
 		targets.append(t)
+	_place_bodies(right)
 	# the rack: every weapon there is, laid out behind the line
 	var kits: Array = []
 	for k in Firearm.KIT:
@@ -259,6 +260,106 @@ static func _arc_clear(eye: Vector3, at: Vector3) -> bool:
 
 ## The line itself: a painted stripe across the lane and a bench to rest on,
 ## and a stake every fifty metres down it so the distance can be read off.
+# ------------------------------------------------------------------ bodies
+## People to shoot at, in a lane of their own to the right of the boards: a
+## soldier, one of the dead and a man in the street, at each of a few
+## distances. They are the same men a fight has (`Soldier`, `Zombie`) with
+## their thinking switched off: they stand, facing the line, and take a
+## round as anyone does -- the marks and the holes (`Wounds`), what it went
+## through inside (`Organs`, the bullet camera's X-ray), an arm or a head
+## off, the fall. Each stands up again, somebody new, a few seconds after.
+const BODY_AT := [10.0, 25.0, 50.0]
+const BODY_KINDS := ["soldier", "dead", "civilian"]
+const BODY_LANE := 9.0
+## How long a dummy shot down lies there, to be looked at and shot again,
+## before it is cleared away and stands up again.
+const BODY_BACK := 10.0
+var bodies: Array = []
+
+func _place_bodies(right: Vector3) -> void:
+	for di in BODY_AT.size():
+		for ki in BODY_KINDS.size():
+			var lat: float = BODY_LANE + float(ki) * 2.2
+			var p: Vector3 = origin + dir * float(BODY_AT[di]) + right * lat
+			p.y = Sim.height_at(p.x, p.z)
+			_stand_body(String(BODY_KINDS[ki]), p)
+	# a sign over the lane
+	var lb := Label3D.new()
+	lb.text = "BODIES  ·  soldier  ·  dead  ·  civilian"
+	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lb.font_size = 48
+	lb.pixel_size = 0.01
+	lb.modulate = Color(1.0, 0.85, 0.6)
+	add_child(lb)
+	var sp: Vector3 = origin + dir * 6.0 + right * (BODY_LANE + 2.2)
+	lb.global_position = sp + Vector3(0, Sim.height_at(sp.x, sp.z) - sp.y + 3.0, 0)
+
+func _stand_body(kind: String, at: Vector3) -> void:
+	if world == null or not is_instance_valid(world):
+		return
+	var s: Soldier
+	match kind:
+		"soldier":
+			s = Soldier.new()
+			s.kit = "ak"
+		"dead":
+			var z := Zombie.new()
+			z.dress(Zombie.roll(randi()))
+			s = z
+		_:
+			# a man in the street: one of the dead's builds and clothes, alive
+			var c := Zombie.new()
+			var lk: Dictionary = Look.random(randi(), false)
+			lk.merge({"lost": [], "wounds": 0, "ribs": false, "guts": false, "torn_jaw": false, "rot": 0.0,
+				"arms": 0, "limp": 0.0, "loll": 0.0, "shirt": lk["top_col"], "trousers": lk["bottom_col"]}, true)
+			c.dress(lk)
+			s = c
+	s.team = 1
+	s.callsign = {"soldier": "Range soldier", "dead": "Range zombie"}.get(kind, "Range civilian")
+	s.name = s.callsign
+	world.add_child(s)
+	s.global_position = at
+	s.yaw = atan2(dir.x, dir.z)
+	s.rotation.y = s.yaw
+	# standing still, thinking nothing: only there to be shot
+	s.set_physics_process(false)
+	s.set_process(false)
+	if is_instance_valid(s.body):
+		s.body.pose_idle()
+	s.died.connect(_body_down.bind(s, kind, at))
+	bodies.append(s)
+
+func _body_down(_who: Variant, _killer: Variant, _head: Variant, s: Soldier, kind: String, at: Vector3) -> void:
+	bodies.erase(s)
+	_stand_again.append([Time.get_ticks_msec() + int(BODY_BACK * 1000.0), kind, at])
+
+## Bodies to stand up again: [when (ms), kind, where].
+var _stand_again: Array = []
+
+func _stand_up_due() -> void:
+	var now: int = Time.get_ticks_msec()
+	for i in range(_stand_again.size() - 1, -1, -1):
+		var e: Array = _stand_again[i]
+		if now >= int(e[0]):
+			_stand_again.remove_at(i)
+			# what is left of the last one cleared off the spot first: a new
+			# one stood in the body still lying there fell into it when shot,
+			# and the two threw each other into the air
+			_clear_bodies_at(e[2])
+			_stand_body(String(e[1]), e[2])
+
+## Every body lying within a couple of metres of `at` (`Ragdoll.live`), gone.
+func _clear_bodies_at(at: Vector3) -> void:
+	for r in Ragdoll.live.duplicate():
+		if not is_instance_valid(r):
+			continue
+		var rd: Ragdoll = r
+		for b in rd.bodies.values():
+			if is_instance_valid(b) and Vector2((b as Node3D).global_position.x - at.x,
+					(b as Node3D).global_position.z - at.z).length() < 2.5:
+				rd.queue_free()
+				break
+
 func _firing_line(right: Vector3) -> void:
 	var st := MeshKit.begin()
 	var bs := Basis(right, Vector3.UP, -dir)
@@ -320,6 +421,10 @@ func _lay_rack() -> void:
 		_rack[id] = drop
 
 func _exit_tree() -> void:
+	for b in bodies:
+		if is_instance_valid(b):
+			(b as Node).queue_free()
+	bodies.clear()
 	if Effects.round_log == Callable(self, "_on_round"):
 		Effects.round_log = Callable()
 	_slow(false)
@@ -553,6 +658,10 @@ func _draw_panel() -> void:
 	_panel.text = "\n".join(PackedStringArray(lines))
 
 func _process(delta: float) -> void:
+	# the bodies shot down stand up again, in real seconds (the clock is
+	# slowed while a round is ridden)
+	if not _stand_again.is_empty():
+		_stand_up_due()
 	# slow motion while the camera is on one of his rounds, and the round
 	# drawn as itself, to its calibre, for the lens to look at
 	var ridden := _ridden()

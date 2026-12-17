@@ -94,6 +94,8 @@ shader_type spatial;
 render_mode cull_back;
 
 uniform bool use_instance = true;
+// 0 by day, 1 at night (`Weather`): some of the windows are lit
+global uniform float city_night;
 uniform bool windows = true;
 uniform vec4 style_u = vec4(0.06, 0.5, 0.5, 0.5);
 
@@ -141,6 +143,7 @@ vec3 pick(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
 }
 
 void fragment() {
+	vec3 glow = vec3(0.0);
 	int style = clamp(int(sty.r * 8.0), 0, 5);
 	float seed = sty.g;
 	float tint = sty.b;
@@ -271,6 +274,13 @@ void fragment() {
 				if (pane > 0.78 && fy > wy1 - (wy1 - wy0) * 0.45) {
 					col = vec3(0.55, 0.52, 0.46);
 				}
+				// and after dark, a light on in some of them: warm, cold, a
+				// television's blue
+				float on = h21(vec2(fl * 1.31 + seed * 7.0, k * 0.77 + floor(lpos.x * 0.37 + lpos.z * 0.29)));
+				if (city_night > 0.01 && on < 0.38) {
+					vec3 lamp = on < 0.05 ? vec3(0.45, 0.55, 1.0) : (on < 0.12 ? vec3(0.95, 0.95, 0.88) : vec3(1.0, 0.74, 0.42));
+					glow = lamp * (0.7 + pane * 0.8);
+				}
 				rough = 0.08;
 				metal = 0.2;
 				spec = 0.8;
@@ -294,6 +304,7 @@ void fragment() {
 			vec3 glass_avg = vec3(0.10, 0.13, 0.16);
 			vec3 avg = style == 3 ? mix(wall * 0.8, glass_avg, share) : mix(wall, glass_avg, share);
 			col = mix(col, avg, far_w);
+			glow = mix(glow, vec3(1.0, 0.76, 0.46) * share * 0.38, far_w);
 			rough = mix(rough, 0.5, far_w);
 			metal = mix(metal, 0.1, far_w);
 		}
@@ -306,6 +317,7 @@ void fragment() {
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	SPECULAR = spec;
+	EMISSION = glow * city_night * 1.6;
 }
 """
 	return _shader

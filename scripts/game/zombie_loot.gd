@@ -7,9 +7,12 @@ extends RefCounted
 ## a shotgun in it if anything, a shop a sub-machine gun, the police station
 ## the rifles and shotguns, and the army trucks parked in a town the military
 ## weapons. Ammunition boxes and first aid kits turn up in all of them. It
-## lies on the ground floor, in the rooms, where you have to walk in and look
-## -- and where the dead often are too. It stays until it is picked up; a
-## town that is taken down and built again later is stocked again.
+## lies in the rooms, on any floor the stairs go up to -- on the floor, or on a
+## table, a desk or a counter -- where you have to walk in and look, and where
+## the dead often are too. A building on the edge of town is stocked when it
+## is opened up as you come near it (`TownSet.open_near`). It stays until it
+## is picked up; a town that is taken down and built again later is stocked
+## again.
 
 ## What each kind of place has in it: [what, weight]. "ammo" and "medkit" are
 ## `Supply`; anything else is a weapon off `Firearm.KIT`.
@@ -29,6 +32,8 @@ const ODDS := {"house": [0.5, 1], "shop": [0.8, 2], "police": [1.0, 3], "militar
 var land: ZombieLand
 ## TownSet -> the things put in it.
 var _stocked: Dictionary = {}
+## TownSet -> {block id: true} for each of its buildings stocked.
+var _seen: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
 ## Every place stocked, for the harness: [kind, where, what].
 var placed: Array = []          # [kind, at, what, node], for the harness
@@ -43,6 +48,7 @@ func clear() -> void:
 			if is_instance_valid(n):
 				(n as Node).queue_free()
 	_stocked.clear()
+	_seen.clear()
 
 func tick() -> void:
 	# the things in a town that has been taken down go with it
@@ -52,23 +58,77 @@ func tick() -> void:
 				if is_instance_valid(n):
 					(n as Node).queue_free()
 			_stocked.erase(ts)
+			_seen.erase(ts)
 	for t in TownSet.live:
-		if is_instance_valid(t) and not (t as TownSet).building and not _stocked.has(t):
+		if not is_instance_valid(t) or (t as TownSet).building:
+			continue
+		if not _stocked.has(t):
 			_stock(t)
+		elif (_seen[t] as Dictionary).size() < (t as TownSet)._hollowed.size():
+			_stock_new(t)
 
-## The buildings of `ts` that can be walked into: [centre, half size, yaw].
+## The buildings of `ts` that can be walked into: [centre, half size, yaw,
+## its shell or null, its block id].
 static func rooms_of(ts: TownSet) -> Array:
 	var out: Array = []
 	for h in ts._hollowed:
 		var id: int = int(h[0])
 		if Obstacles.gone(id):
 			continue
-		out.append([Obstacles.centre_of(id), Obstacles.half_of(id), Obstacles.yaw_of(id)])
+		var sh: Variant = h[6] if (h as Array).size() > 6 and is_instance_valid(h[6]) else null
+		if sh != null:
+			# its own frame: the block's box is the ground-floor slab by
+			# now, a strip of it, not the building
+			var b: BuildingShell = sh
+			var bx: Vector3 = b.frame.basis.x
+			out.append([b.frame.origin, b.half, atan2(-bx.z, bx.x), sh, id])
+			continue
+		out.append([Obstacles.centre_of(id), Obstacles.half_of(id), Obstacles.yaw_of(id), sh, id])
 	return out
+
+## The buildings opened since the town was stocked: on its edge, as someone
+## came near them. A house, or a shop if it is a big one.
+func _stock_new(ts: TownSet) -> void:
+	var seen: Dictionary = _seen[ts]
+	var put: Array = _stocked[ts]
+	for room in rooms_of(ts):
+		var id: int = room[4]
+		if seen.has(id):
+			continue
+		# when its rooms have been furnished, so nothing is put down on it
+		if room[3] != null and not (room[3] as BuildingShell).furnished:
+			continue
+		seen[id] = true
+		var hv: Vector2 = room[1]
+		var kind: String = "shop" if hv.x * hv.y > 160.0 and _rng.randf() < 0.4 else "house"
+		_fill(room, kind, put)
+	# and those taken down since, so the count can catch up
+	for h in ts._hollowed:
+		if Obstacles.gone(int(h[0])):
+			seen[int(h[0])] = true
+
+## Building `room`, stocked as a `kind`.
+func _fill(room: Array, kind: String, put: Array) -> void:
+	var odds: Array = ODDS[kind]
+	if _rng.randf() > float(odds[0]):
+		return
+	# a building with floors to go up to has more in it, spread over them
+	var n: int = _rng.randi_range(1, int(odds[1]))
+	if room[3] != null:
+		n += _rng.randi_range(0, mini((room[3] as BuildingShell).storeys.size() - 1, 2))
+	for k in n:
+		var at: Vector3 = room_spot(room)
+		if at == Vector3.INF:
+			continue
+		put.append(_place(_pick(kind), at, kind))
 
 func _stock(ts: TownSet) -> void:
 	var put: Array = []
 	_stocked[ts] = put
+	var seen: Dictionary = {}
+	_seen[ts] = seen
+	for h in ts._hollowed:
+		seen[int(h[0])] = true
 	var rooms: Array = rooms_of(ts)
 	if rooms.is_empty():
 		return
@@ -98,14 +158,7 @@ func _stock(ts: TownSet) -> void:
 			kind = "police"
 		elif hv.x * hv.y > 160.0 and _rng.randf() < 0.4:
 			kind = "shop"
-		var odds: Array = ODDS[kind]
-		if _rng.randf() > float(odds[0]):
-			continue
-		for k in _rng.randi_range(1, int(odds[1])):
-			var at: Vector3 = room_spot(rooms[i])
-			if at == Vector3.INF:
-				continue
-			put.append(_place(_pick(kind), at, kind))
+		_fill(rooms[i], kind, put)
 	# the army's trucks, with what the army left in them
 	for pr in ts.props:
 		if String(pr[0]) != "army":
@@ -132,8 +185,59 @@ func _pick(kind: String) -> String:
 			return String(e[0])
 	return String(table[0][0])
 
-## A clear spot on the ground floor of a room: [centre, half, yaw].
+## A clear spot in a building (`rooms_of`): on any of its floors the stairs
+## go up to, and now and then on a table, a desk or a counter.
 func room_spot(room: Array) -> Vector3:
+	var sh: BuildingShell = room[3] if room.size() > 3 and room[3] != null and is_instance_valid(room[3]) else null
+	if sh != null:
+		var top: int = mini(sh.storeys.size() - 1, sh._inside_n) if sh.interior else 0
+		var k: int = _rng.randi_range(0, top)
+		var p: Vector3 = _furniture_top(sh, k) if _rng.randf() < 0.45 else Vector3.INF
+		if p == Vector3.INF and k > 0:
+			p = _floor_spot(sh, k)
+		if p != Vector3.INF:
+			return p
+	return _ground_spot(room)
+
+## On top of a piece of furniture on floor `k` that things can be put on.
+func _furniture_top(sh: BuildingShell, k: int) -> Vector3:
+	var tops: Array = []
+	for p in (sh.storeys[k] as Dictionary)["parts"]:
+		if bool(p[3]) and String(p[4]) == "furn" and bool((p[5] as Dictionary).get("top", false)):
+			tops.append(p)
+	if tops.is_empty():
+		return Vector3.INF
+	var p: Array = tops[_rng.randi() % tops.size()]
+	var size: Vector3 = p[0]
+	var mid: Vector3 = p[1]
+	var lp := Vector3(mid.x + _rng.randf_range(-0.25, 0.25) * size.x, mid.y + size.y * 0.5,
+		mid.z + _rng.randf_range(-0.25, 0.25) * size.z)
+	return sh.frame * lp
+
+## On the floor of upper floor `k`, somewhere clear with a floor under it.
+func _floor_spot(sh: BuildingShell, k: int) -> Vector3:
+	var fy: float = sh.floor_y(k)
+	var hx: float = sh.half.x - TownSet.WALL_T - 0.8
+	var hz: float = sh.half.y - TownSet.WALL_T - 0.8
+	var keep_out: Array = sh.keep_out_rects()
+	for _t in 10:
+		var lp := Vector3(_rng.randf_range(-hx, hx), fy, _rng.randf_range(-hz, hz))
+		var inside := false
+		for r in keep_out:
+			if (r as Rect2).has_point(Vector2(lp.x, lp.z)):
+				inside = true
+		if inside:
+			continue
+		var w: Vector3 = sh.frame * lp
+		if Obstacles.blocks(w + Vector3(0, 0.05, 0), 0.3) >= 0:
+			continue
+		if absf(Obstacles.floor_under(w.x, w.z, w.y + 0.3) - w.y) > 0.25:
+			continue
+		return w
+	return Vector3.INF
+
+## A clear spot on the ground floor of a room.
+func _ground_spot(room: Array) -> Vector3:
 	var c: Vector3 = room[0]
 	var half: Vector2 = room[1]
 	var bs := Basis(Vector3.UP, float(room[2]))

@@ -35,6 +35,10 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 	var seed_v: float = float(mi.get_instance_id() % 997)
 	# down on its rims, and down further at the corner that lost its wheel
 	var drop: float = 0.13 if how == "crushed" else 0.2
+	# its bonnet and boot lid (`CarLids`): buckled, or blown off
+	var lids: Node = mi.get_node_or_null("Lids")
+	if lids is CarLids:
+		(lids as CarLids).wreck(how, push, drop)
 	var corner := Vector2(1.0 if fmod(seed_v, 2.0) < 1.0 else -1.0,
 		1.0 if fmod(seed_v, 4.0) < 2.0 else -1.0)
 	var lean: float = 0.0 if how == "crushed" else 0.16

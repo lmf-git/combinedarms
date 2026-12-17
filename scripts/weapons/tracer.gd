@@ -18,6 +18,11 @@ var light := false
 ## bursting like the real one, hurting nothing. The real one, on the
 ## machine that owns the gun, deals the damage.
 var harmless := false
+## A copy of somebody else's round (it does no damage here): the calibre
+## it was, for what it leaves on a body (`Wounds`), and whether it went on
+## through. -1 for a real round, which uses its own.
+var wound_power := -1.0
+var wound_through := false
 var glow := 1.0
 var _whizzed := false
 ## How much it can still go through, as metres of wall. A round used to
@@ -29,11 +34,17 @@ var _whizzed := false
 ## the next. Soft things -- a car door, a kiosk -- cost a third as much as
 ## masonry, and a man costs `MAN_COST`.
 var pen := 0.0
+## How hard it bites into the wall of a building, per point of damage: a
+## belt-fed gun's rounds and anything heavy take pieces out of it
+## (`BuildingShell.chip`); a rifle's or a pistol's only mark it.
+var chip := 0.0
 ## What a small-arms round does to a car, against what it does to a man.
 const CAR_ROUND := 0.07
 const MAN_COST := 0.3
 ## An anti-materiel round: marks more than the paint on a vehicle.
 var heavy := false
+## A ball of shot, its diameter (metres); 0 for a bullet (`Wounds`).
+var ball_d := 0.0
 var _struck: Array = []
 var _resume := Vector3.ZERO
 ## Who this round has already gone close past. A round that misses a man
@@ -242,6 +253,24 @@ func _finish_ready(mi: MeshInstance3D, half: float) -> void:
 	add_child(mi)
 	_mi = mi
 	_len = half * 2.0
+	if not small:
+		# A shell's tracer is a pellet of burning compound in its base: a
+		# white-hot point at the head of the line, and the line itself hot
+		# in the middle and coloured at its edges -- not one flat smear.
+		var res: Dictionary = Effects.tracer_res()
+		var core := MeshInstance3D.new()
+		core.mesh = _mi.mesh
+		core.material_override = res["core_m"]
+		core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# narrower, and only the front of the line
+		core.scale = Vector3(0.32, 0.32, 0.55)
+		mi.add_child(core)
+		_head = MeshInstance3D.new()
+		_head.mesh = res["head"]
+		_head.material_override = res["head_m"] if not light else res["head_red_m"]
+		_head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_head_w = 0.9 if not light else 0.35
+		add_child(_head)
 	# nothing to draw until it has gone somewhere
 	mi.scale = Vector3(1.0, 1.0, 0.001)
 	top_level = true
@@ -249,6 +278,10 @@ func _finish_ready(mi: MeshInstance3D, half: float) -> void:
 
 var _mi: MeshInstance3D = null
 var _len := 1.0
+## The burning point at the head of a shell's line, and how wide it is drawn
+## up close (metres).
+var _head: MeshInstance3D = null
+var _head_w := 0.9
 ## Where it left the barrel. The streak is never longer than the distance
 ## the round has actually covered, so it grows out of the muzzle instead of
 ## appearing full length across it.
@@ -273,6 +306,9 @@ func _process(_dt: float) -> void:
 		s = clampf(far / 22.0, 1.0, 24.0)
 	var gone: float = 0.0 if _born == Vector3.INF else _born.distance_to(global_position)
 	_mi.scale = Vector3(s, s, clampf(gone / _len, 0.001, 1.0))
+	if _head != null:
+		# it flickers as it burns
+		_head.scale = Vector3.ONE * _head_w * s * randf_range(0.8, 1.15)
 
 ## What the kill feed puts a kill by this round down to, if not the gun in
 ## the shooter's hands: whatever was being fired when it was made.
@@ -308,6 +344,7 @@ func _fly(delta: float) -> void:
 	# through a window on the way: the pane goes, the round carries on
 	if not harmless:
 		TownSet.glass_hit(from, to)
+		StreetLamps.shot(from, to)
 	if small:
 		if _small_step(from, to):
 			return
@@ -405,6 +442,7 @@ func _fly(delta: float) -> void:
 			var rat: Vector3 = from.lerp(end, float(rh[0]))
 			(rh[1] as Ragdoll).struck(String(rh[2]), rat, end - from, dmg * 2.0)
 			Effects.blood(get_tree().current_scene, rat)
+			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, end - from, dmg)
 	if wall_t < 1.0 and wall_t <= dirt_t:
 		ended_at = end
 		# just short of the face, so the burst is on this side of it
@@ -661,6 +699,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			var rat: Vector3 = from.lerp(rag_to, float(rh[0]))
 			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, dmg)
 			Effects.blood(world, rat)
+			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, stop - from, dmg)
 	# into the inside of the aircraft he is in, and nobody in the way: the
 	# aircraft takes it, where the round met it -- the wall he can see, not
 	# the outside of the skin a metre beyond it
@@ -697,6 +736,18 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		var where := from.lerp(stop, clampf(best_t, 0.0, 1.0))
 		ended_at = where
 		var was_alive: bool = not best.has_method("is_alive") or best.is_alive()
+		# where it went in, and out, and what it took with it (`Wounds`) --
+		# before the damage: a round that kills him puts him down as a
+		# ragdoll there and then, and the holes go with the body he falls as
+		if best.has_method("bullet_hit") and not best.is_in_group("range_target"):
+			var fig_w: Pilot = best.get("body") as Pilot if "body" in best else (best as Pilot if best is Pilot else null)
+			if fig_w != null and is_instance_valid(fig_w):
+				var near_w: float = 999.0 if _born == Vector3.INF else _born.distance_to(where)
+				var wp: float = dmg if wound_power < 0.0 else wound_power
+				Wounds.shot(fig_w, where, vel.normalized(), wp * (2.5 if heavy else 1.0), ball_d > 0.0 or wp < 15.0,
+					pen >= MAN_COST or wound_through, near_w, ball_d)
+				# and inside him: the bones it broke, the organs it tore
+				Insides.damage(fig_w, fig_w.last_path, wp * (2.5 if heavy else 1.0))
 		# a rifle round does nothing to armour plate but mark the paint
 		var plate: bool = (best is Tank and not (best as Tank).is_civil()) or best is Ship
 		if best == crew_node and best_t == crew_t and crew_i >= 0:
@@ -736,6 +787,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		var flesh: bool = best.has_method("bullet_hit") and not best.is_in_group("range_target")
 		if flesh:
 			Effects.blood(world, where)
+			# ridden on the bullet camera: what it went through in him
+			_xray(best)
 		else:
 			# paper on a board takes a round with a thwack, not a ricochet;
 			# and the hole goes with whatever it is in
@@ -783,6 +836,13 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		if face_n == Vector3.ZERO:
 			face_n = -dir          # a bridge deck: not an entry in the field
 		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n)
+		if wall <= dirt and chip > 0.0 and wall_id >= 0:
+			BuildingShell.chip(wall_id, stop + dir * 0.05, dir, dmg * chip)
+			# and the street's clutter: a crate, a stall, a bench
+			if not Door.shot(wall_id, stop, dir, dmg * (0.5 + chip)) \
+					and not TownSet.prop_shot(wall_id, stop, dir, dmg * (0.5 + chip)) \
+					and Scenery.current != null and is_instance_valid(Scenery.current):
+				Scenery.current.furniture_shot(wall_id, stop, dir, dmg * (0.5 + chip))
 		if wall <= dirt and pen > 0.0:
 			var span: float = from.distance_to(to_in)
 			var thick: float = (wall_exit - wall) * span * (0.3 if wall_soft else 1.0)
@@ -828,3 +888,39 @@ func _he(at: Vector3, size: float, d: float) -> void:
 	Effects.he_impact(get_tree().current_scene, at, size, 0.0 if harmless else d,
 		shooter, team)
 	Effects.mute_blast = was
+
+## Into one of the dead, lying: wounded as a live man is (`Ragdoll.wound`),
+## and if this is the round being ridden, the camera on through him.
+func _rag_wound(rd: Ragdoll, k: String, at: Vector3, dir: Vector3, power: float) -> void:
+	if not is_instance_valid(rd) or dir.length() < 1e-6:
+		return
+	var wp: float = power if wound_power < 0.0 else wound_power
+	var near_w: float = 999.0 if _born == Vector3.INF else _born.distance_to(at)
+	var path: Array = rd.wound(k, at, dir, wp * (2.5 if heavy else 1.0), ball_d > 0.0 or wp < 15.0, true, near_w, ball_d)
+	var world: Node = get_tree().current_scene if is_inside_tree() else null
+	if world == null or not ("cam" in world):
+		return
+	var cam: ChaseCamera = world.get("cam") as ChaseCamera
+	if cam == null or cam.weapon_cam != self:
+		return
+	var part: String = String((Ragdoll.SEG.get(k, ["", 0, "", "torso"]) as Array)[3])
+	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(), Organs.harm(part, path))
+	if v != null:
+		v.ride_on(cam)
+
+## The round being ridden has gone into a man: his insides, and its way
+## through them, for the camera to hold on (`WoundView`).
+func _xray(who: Node) -> void:
+	var world: Node = get_tree().current_scene if is_inside_tree() else null
+	if world == null or not ("cam" in world):
+		return
+	var cam: ChaseCamera = world.get("cam") as ChaseCamera
+	if cam == null or cam.weapon_cam != self:
+		return
+	var fig: Pilot = who.get("body") as Pilot if "body" in who else (who as Pilot if who is Pilot else null)
+	if fig == null or not is_instance_valid(fig) or fig.last_part == "":
+		return
+	# and the camera rides on through him with it, slowed right down
+	var v: WoundView = WoundView.show_hit(world, fig, Organs.harm(fig.last_part, fig.last_path))
+	if v != null:
+		v.ride_on(cam)

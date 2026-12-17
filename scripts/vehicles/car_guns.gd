@@ -508,6 +508,55 @@ func _kit_for(i: int) -> Dictionary:
 		return Firearm.spec(DRIVER_KIT) if i == 0 else _player_kit()
 	return Firearm.spec(rider_kit if i == 1 else DRIVER_KIT)
 
+## The player's own figure in the driver's seat (`Pilot`, built as he is on
+## foot), made the first time he is seen there.
+var _me: Pilot = null
+
+## Shown in place of the seat's figure, or the seat's figure again.
+func _own_body(fig: Node3D, on: bool) -> Pilot:
+	if on and (_me == null or not is_instance_valid(_me)):
+		_me = Pilot.new()
+		_me.name = "Driver"
+		_me.build(Pilot.SUIT, Pilot.HELMET, Color(0, 0, 0, 0), Look.mine())
+		tank.add_child(_me)
+	if _me != null and is_instance_valid(_me):
+		_me.visible = on
+		if on:
+			_me.pose_seated()
+			# his hips where the seat's figure has its own
+			_me.position = fig.position - Vector3(0, _me.hips.position.y * _me.scale.y, 0)
+			_me.rotation = fig.rotation
+	for c in fig.get_children():
+		if c is VisualInstance3D:
+			(c as VisualInstance3D).visible = not on
+	return _me
+
+## The player's own hands on the wheel and the lever: true if drawn so.
+func _drive_body(fig: Node3D, first := false) -> bool:
+	var ck: CarCockpit = tank.cockpit as CarCockpit if tank.cockpit != null and is_instance_valid(tank.cockpit) else null
+	if ck == null:
+		return false
+	var me: Pilot = _own_body(fig, true)
+	# from his own eyes: his body, not the inside of his head
+	if me.get_meta("first", false) != first:
+		me.set_meta("first", first)
+		me.set_head_visible(not first)
+	var xf: Transform3D = tank.global_transform
+	var tg: Array = ck.hand_targets()
+	var fr: Array = ck.grip_frames()
+	var grips: Array = []
+	var axes: Array = []
+	var radii: Array = []
+	var palms: Array = []
+	for h in 2:
+		var f: Array = fr[h]
+		grips.append(xf * (tg[h] as Vector3))
+		axes.append(xf.basis * (f[0] as Vector3))
+		radii.append(float(f[1]))
+		palms.append(xf.basis * (f[2] as Vector3))
+	me.pose_driving(grips, axes, radii, palms)
+	return true
+
 ## Seat `i`'s arms, made the first time they are wanted.
 func _rig(i: int) -> CarArms:
 	var r: CarArms = _rigs.get(i, null)
@@ -571,7 +620,17 @@ func _pose_rigs() -> void:
 		var shown: bool = (fig.visible or first) and bool(tank.crew[i]["alive"])
 		if not shown:
 			_put_down(i)
+			if i == 0:
+				_own_body(fig, false)
 			continue
+		# the player at the wheel, seen from outside: himself, as he is on foot
+		# (`Look.mine`), his hands round the wheel and on the lever -- until a
+		# weapon comes up, which the seat's rig holds
+		if i == 0:
+			if mine and _up[0] <= 0.01 and _drive_body(fig, first):
+				_put_down(0)
+				continue
+			_own_body(fig, false)
 		var r: CarArms = _rig(i)
 		r.visible = true
 		var dir: Vector3 = _aim_dir(i)

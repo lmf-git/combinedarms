@@ -162,8 +162,21 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 		p.append(Vector2(float(zc) + ra, cl))
 	p.append(Vector2(back - 0.06, cl + 0.10))
 	p.append(Vector2(back, cl + 0.42))
-	# the tail: a boot, a hatch, or the back of a van or a pickup's bed
-	p.append(Vector2(back - 0.05, belt - 0.02))
+	# the tail: a boot, a hatch, or the back of a van or a pickup's bed --
+	# where a lid shuts over it (`lid_geom`), let in under the lid
+	var geo: Array = lid_geom(style, d)
+	var tail_lid: Dictionary = {}
+	for g in geo:
+		if String(g["kind"]) == "boot":
+			tail_lid = g
+	if tail_lid.is_empty():
+		p.append(Vector2(back - 0.05, belt - 0.02))
+	else:
+		var o: Vector2 = tail_lid["o"]
+		for q in (tail_lid["chain"] as Array):
+			if String(tail_lid["face"]) == "back" and q == (tail_lid["chain"] as Array)[0]:
+				p.append(q)
+			p.append((q as Vector2) + o * LID_IN)
 	p.append(Vector2(tail_z, belt + 0.02))
 	# down into the cabin at the back of it, along its floor, up at the front
 	p.append(Vector2(cab_b, belt))
@@ -172,13 +185,17 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 		p.append(Vector2(float(sg[1]), float(sg[2])))
 		p.append(Vector2(float(sg[0]), float(sg[2])))
 	p.append(Vector2(cab_f, belt))
-	p.append(Vector2(bonnet_z, belt))
-	# the bonnet falls away to the nose
-	p.append(Vector2(front + 0.30, belt - 0.12))
-	p.append(Vector2(front + 0.04, belt - 0.22))
+	# the bonnet, falling away to the nose: let in under its lid
+	for q in (geo[0]["chain"] as Array):
+		p.append((q as Vector2) + (geo[0]["o"] as Vector2) * LID_IN)
 	p.append(Vector2(front, cl + 0.40))
 	st.set_color(paint)
 	_extrude(st, p, hw, hw)
+	# and under each lid, dark: the shut line, and what is under it opened
+	st.set_color(TRIM)
+	for g in geo:
+		if g.has("chain"):
+			_extrude(st, _lid_poly(g, LID_T, LID_IN), hw - 0.006, hw - 0.006)
 	# the doors, standing up either side of the cabin's well -- a piece a
 	# step of its floor, so they fill the well's side and no more: one box
 	# down to the lowest step stood over the wheel arches, its face in the
@@ -232,7 +249,7 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 		for sx in [-1.0, 1.0]:
 			MeshKit.box(st, Vector3(0.08, 0.30, back - rs0 - 0.05), Vector3(sx * (hw - 0.04), belt + 0.15,
 				(rs0 + back) * 0.5))
-		MeshKit.box(st, Vector3(hw * 2.0, 0.30, 0.08), Vector3(0, belt + 0.15, back - 0.04))
+		# (the tailgate is a lid of its own: `lids`)
 		st.set_color(TRIM)
 		MeshKit.box(st, Vector3(hw * 2.0 - 0.18, 0.02, back - rs0 - 0.14), Vector3(0, belt + 0.03, (rs0 + back) * 0.5))
 	# ---- the trim ----
@@ -291,6 +308,81 @@ static func car(style: String, paint: Color, faction := "", wheels := true) -> A
 	m.surface_set_material(m.get_surface_count() - 1, cabin_material())
 	_cache[key] = m
 	return m
+
+## How thick a lid is, and how far in under it the body is let in: the
+## difference is the dark of the shut line.
+const LID_T := 0.03
+const LID_IN := 0.05
+
+## The lids of a car of `style` -- the bonnet, and a boot lid or a tailgate --
+## in its own frame: [{kind, chain (the outside of it along the profile, z
+## and y), o (which way is in from it), hinge (z, y), open (how far it
+## swings, signed about x), face}] or a box for a pickup's tailgate.
+static func lid_geom(style: String, d: Dictionary) -> Array:
+	if style == "police":
+		style = "saloon"
+	var L: float = d["len"]
+	var front: float = -L * 0.5
+	var back: float = L * 0.5
+	var belt: float = d["belt"]
+	var cl: float = d["clear"]
+	var bonnet_z: float = d["ws0"]
+	var tail_z: float = float(d["tail"]) - 0.05 if style == "saloon" or style == "taxi" else back - 0.10
+	var out: Array = [{"kind": "bonnet", "face": "top",
+		"chain": [Vector2(bonnet_z, belt), Vector2(front + 0.30, belt - 0.12), Vector2(front + 0.04, belt - 0.22)],
+		"o": Vector2(0, -1), "hinge": Vector2(bonnet_z, belt), "open": 1.15}]
+	if style == "saloon" or style == "taxi":
+		out.append({"kind": "boot", "face": "top",
+			"chain": [Vector2(back - 0.05, belt - 0.02), Vector2(tail_z, belt + 0.02)],
+			"o": Vector2(0, -1), "hinge": Vector2(tail_z, belt + 0.02), "open": -1.2})
+	elif style in ["hatch", "estate", "suv"]:
+		var top := Vector2(back - 0.05, belt - 0.02)
+		var base := Vector2(back, cl + 0.42)
+		var bot: Vector2 = base.lerp(top, 0.14 / maxf(top.y - base.y, 0.2))
+		out.append({"kind": "boot", "face": "back", "chain": [bot, top],
+			"o": Vector2(-1, 0), "hinge": top, "open": -1.3})
+	elif style == "pickup":
+		out.append({"kind": "tailgate", "box": [Vector3(float(d["w"]), 0.30, 0.08), Vector3(0, 0.15, -0.04)],
+			"hinge": Vector2(back, belt), "open": 1.5})
+	return out
+
+## The outline of the band `a` to `b` in from lid `g`'s outside.
+static func _lid_poly(g: Dictionary, a: float, b: float) -> PackedVector2Array:
+	var poly := PackedVector2Array()
+	var o: Vector2 = g["o"]
+	var ch: Array = g["chain"]
+	for q in ch:
+		poly.append((q as Vector2) + o * a)
+	for i in range(ch.size() - 1, -1, -1):
+		poly.append((ch[i] as Vector2) + o * b)
+	return poly
+
+static var _lid_cache := {}
+
+## The lids of a car, as meshes about their hinges: [{kind, mesh, pivot,
+## open}] each, the same for every car of one style and paint.
+static func lids(style: String, paint: Color) -> Array:
+	var key := "%s|%s" % [style, paint.to_html(false)]
+	if _lid_cache.has(key):
+		return _lid_cache[key]
+	var d := dims("saloon" if style == "police" else style)
+	var hw: float = float(d["w"]) * 0.5
+	var out: Array = []
+	for g in lid_geom(style, d):
+		var h: Vector2 = g["hinge"]
+		var st := MeshKit.begin()
+		st.set_color(paint)
+		if g.has("box"):
+			MeshKit.box(st, g["box"][0], g["box"][1])
+		else:
+			var poly: PackedVector2Array = _lid_poly(g, 0.0, LID_T)
+			for i in poly.size():
+				poly[i] = poly[i] - h
+			_extrude(st, poly, hw, hw)
+		out.append({"kind": g["kind"], "mesh": MeshKit.finish(st, material()),
+			"pivot": Vector3(0, h.y, h.x), "open": g["open"]})
+	_lid_cache[key] = out
+	return out
 
 ## A box lorry: a cab over the front wheels, a box body behind it, six wheels.
 static func lorry(paint: Color, box: Color, faction := "") -> ArrayMesh:

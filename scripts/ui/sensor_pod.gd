@@ -71,6 +71,7 @@ func _ready() -> void:
 	visible = false
 
 	_vp = SubViewport.new()
+	Effects.zoom_views.append(_vp)
 	_vp.size = Vector2i(SIZE)
 	_vp.transparent_bg = false
 	# Drawn only while the page is up: see `_render_when_up`.

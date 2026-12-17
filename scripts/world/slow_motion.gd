@@ -68,7 +68,9 @@ func wanted() -> float:
 	if not riding:
 		_bullet = false
 	elif is_instance_valid(cam.weapon_cam):
-		_bullet = cam.weapon_cam is Tracer and (cam.weapon_cam as Tracer).small
+		# (or the ride on through a man it went into: `WoundView`)
+		_bullet = (cam.weapon_cam is Tracer and (cam.weapon_cam as Tracer).small) \
+			or cam.weapon_cam.has_meta(&"bullet_ride")
 	if _bullet:
 		return BULLET
 	if not on:

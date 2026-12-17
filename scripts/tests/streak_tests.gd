@@ -8,6 +8,8 @@ extends TestSuite
 func parse_arg(a: String) -> bool:
 	if a == "--sentrytest":
 		_sentry_test = true
+	elif a == "--hmgtest":
+		_hmg_test = true
 	elif a == "--droptest":
 		_drop_test = true
 	elif a.begins_with("--dropshot="):
@@ -34,6 +36,9 @@ func tick_sentry() -> void:
 	if _sentry_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
 		_sentry_test = false
 		_run_sentry_test()
+	if _hmg_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_hmg_test = false
+		_run_hmg_test()
 
 func _run_sentry_test() -> void:
 	for i in 20:
@@ -101,6 +106,92 @@ func _run_sentry_test() -> void:
 	if fired <= 0:
 		bad.append("it never fired")
 	print("[sentry] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+
+#region --hmgtest
+## The HMG EMPLACEMENT: set down, got on, laid on one of theirs in its arc and
+## fired; then got off. --preset=cqb:foot --hmgtest
+var _hmg_test := false
+
+func _run_hmg_test() -> void:
+	for i in 20:
+		await world.get_tree().physics_frame
+	world.street_fight._on_cqb_deploy("foot")
+	if is_instance_valid(world.deploy_ui):
+		world.deploy_ui.visible = false
+	for i in 10:
+		await world.get_tree().physics_frame
+	var cq: CqbMatch = world.cqb
+	var w: Walker = world.walker
+	var them: Vector3 = cq.spawn_point(1, 0)
+	var to: Vector3 = them - w.global_position
+	w.yaw = atan2(-to.x, -to.z)
+	for i in 5:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	cq.streaks.bank["hmg"] = 1
+	var ok: bool = cq.streaks.call_in("hmg")
+	var gp: GunPost = w.post
+	print("[hmg] set down: %s, he is %s it" % [ok, "on" if is_instance_valid(gp) else "NOT on"])
+	if not ok or not is_instance_valid(gp):
+		print("[hmg] RESULT: FAILED -- it did not go down, or he is not on it")
+		world.get_tree().quit()
+		return
+	await world.get_tree().physics_frame
+	print("[hmg] sandbag boxes in the field: %d" % gp._boxes.size())
+	if gp._boxes.size() != 3:
+		bad.append("the sandbags are not solid")
+	w.sheltered = true
+	var fw := Vector3(-sin(gp.facing), 0.0, -cos(gp.facing))
+	var spot := Vector3.INF
+	for k in 9:
+		var ang: float = (float(k) - 4.0) * 0.2
+		for d in [35.0, 25.0, 15.0]:
+			var q: Vector3 = gp.global_position + fw.rotated(Vector3.UP, ang) * float(d)
+			q.y = Sim.height_at(q.x, q.z)
+			if Obstacles.blocks(q + Vector3(0, 0.5, 0), 0.5) < 0 \
+					and Firearm.can_see(gp.global_position + Vector3(0, 1.6, 0), q + Vector3(0, 1.2, 0)):
+				spot = q
+				break
+		if spot != Vector3.INF:
+			break
+	var foe: Soldier = null
+	for sd in cq.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).team == 1 and (sd as Soldier).alive and spot != Vector3.INF:
+			foe = sd
+			(sd as Node3D).global_position = spot
+			break
+	var kills0: int = cq.kills
+	var fired0: int = gp.rounds
+	# two seconds on the trigger: on him while he stands, down its line after
+	for i in Engine.physics_ticks_per_second * 2:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(gp) or not gp.alive:
+			break
+		if is_instance_valid(foe) and foe.alive:
+			var aim: Vector3 = Soldier.chest_of(foe) - w.cam.global_position
+			w.yaw = atan2(-aim.x, -aim.z)
+			w.pitch = atan2(aim.y, Vector2(aim.x, aim.z).length())
+		gp.work(w, true)
+	var fired: int = fired0 - (gp.rounds if is_instance_valid(gp) else 0)
+	print("[hmg] %d rounds fired, heat %.2f, %d kills, foe %s" % [fired,
+		gp.heat if is_instance_valid(gp) else -1.0, cq.kills - kills0,
+		"none placed" if foe == null else ("down" if not foe.alive else "standing")])
+	if fired <= 0:
+		bad.append("it never fired")
+	if foe != null and foe.alive:
+		bad.append("the man in front of it lived")
+	if is_instance_valid(gp) and gp.heat <= 0.0 and fired > 0:
+		bad.append("the barrel did not heat")
+	w.leave_post()
+	await world.get_tree().physics_frame
+	if is_instance_valid(gp) and gp.gunner != null:
+		bad.append("he did not get off it")
+	if is_instance_valid(w.body.gun_node) and not w.body.gun_node.visible:
+		bad.append("his rifle did not come back")
+	print("[hmg] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
 	world.get_tree().quit()
 #endregion
 

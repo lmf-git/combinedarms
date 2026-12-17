@@ -58,6 +58,8 @@ func parse_arg(a: String) -> bool:
 		world.street_fight.skip_deploy = true
 	elif a == "--nointeriors":
 		TownSet.interiors_on = false
+	elif a == "--nofurniture":
+		Furnish.on = false
 	elif a == "--floorsbench":
 		_fl_test = true
 		_fl_bench_only = true
@@ -176,6 +178,20 @@ func parse_arg(a: String) -> bool:
 		_car_test = true
 		_fl_shot = a.substr(10)
 		world.street_fight.skip_deploy = true
+	elif a.begins_with("--furnishshot="):
+		_fu_shot = a.substr(14)
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--nightshot="):
+		_night_shot = a.substr(12)
+		world.street_fight.skip_deploy = true
+	elif a == "--lidtest":
+		_lid_test = true
+	elif a.begins_with("--lidshot="):
+		_lid_test = true
+		_fl_shot = a.substr(10)
+		world.street_fight.skip_deploy = true
+	elif a == "--chiptest":
+		_chip_test = true
 	elif a == "--shelltest":
 		_st_test = true
 		world.street_fight.skip_deploy = true
@@ -968,8 +984,13 @@ func _run_arms_test() -> void:
 			spawned.append(shot)
 	var bad: Array = []
 	var tried := {}
-	for ci in Firearm.CLASSES.size():
-		var c: Dictionary = (Firearm.CLASSES[ci] as Dictionary).duplicate()
+	# every class, and then what no class carries but the gunsmith offers
+	var loose: Array = ["rpg"]
+	for ci in Firearm.CLASSES.size() + loose.size():
+		var c: Dictionary = (Firearm.CLASSES[mini(ci, Firearm.CLASSES.size() - 1)] as Dictionary).duplicate()
+		if ci >= Firearm.CLASSES.size():
+			c["name"] = "loose"
+			c["second"] = loose[ci - Firearm.CLASSES.size()]
 		w.apply_class(c)
 		for si in 2:
 			var idx: int = int(w.slots[si])
@@ -2827,6 +2848,436 @@ func _run_shell_test() -> void:
 	world.get_tree().quit()
 #endregion
 
+#region --furnishshot
+## Pictures of furnished rooms: inside the ground floor and an upper floor of
+## a building with floors to go up to, and one from over it with its storeys
+## above taken off. --preset=cqb:foot --cqbtown=1 --furnishshot=DIR (windowed)
+var _fu_shot := ""
+
+func tick_furnish_shot() -> void:
+	if _fu_shot == "" or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	var dir: String = _fu_shot
+	_fu_shot = ""
+	_run_furnish_shot(dir)
+
+func _run_furnish_shot(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var shells: Array = []
+	for t in TownSet.live:
+		shells.append_array((t as TownSet).interiors())
+	shells.sort_custom(func(a: BuildingShell, b: BuildingShell) -> bool:
+		return a.storeys.size() > b.storeys.size())
+	if shells.is_empty():
+		print("[furnish] RESULT: FAILED -- no building with floors")
+		world.get_tree().quit()
+		return
+	_fl_shot = dir
+	var n := 0
+	for sh in shells.slice(0, 3):
+		var bs: BuildingShell = sh
+		var fr: Transform3D = bs.frame
+		var count := 0
+		for k in bs.storeys.size():
+			for p in (bs.storeys[k] as Dictionary)["parts"]:
+				if String(p[4]) == "furn" and bool(p[3]):
+					count += 1
+		print("[furnish] building %d: %d storeys, %d pieces, ground floor a %s, upper a %s" % [n,
+			bs.storeys.size(), count, Furnish.use_of(bs, 0), Furnish.use_of(bs, 1)])
+		for k in [0, mini(2, bs.storeys.size() - 1)]:
+			var fy: float = bs.floor_y(k)
+			var hx: float = bs.half.x - 0.8
+			var hz: float = bs.half.y - 0.8
+			for c in [[Vector2(-hx, -hz), Vector2(hx, hz)], [Vector2(hx, hz), Vector2(-hx, -hz)]]:
+				var e: Vector2 = c[0]
+				var l: Vector2 = c[1]
+				var eye: Vector3 = fr * Vector3(e.x, fy + 1.7, e.y)
+				var look: Vector3 = fr * Vector3(l.x * 0.3, fy + 0.6, l.y * 0.3)
+				await _fl_photo("furn_b%d_f%d_%s" % [n, k, "a" if e.x < 0 else "b"], eye, look)
+		# from over it, the floors over the first hidden
+		for k in range(2, bs.storeys.size()):
+			var mv: Variant = (bs.storeys[k] as Dictionary)["mesh"]
+			if is_instance_valid(mv):
+				(mv as Node3D).visible = false
+		if is_instance_valid(world.scenery) and world.scenery.has_method("hide_block"):
+			world.scenery.hide_block(bs.block_at)
+		var top: Vector3 = fr * Vector3(0, bs.floor_y(1) + 9.0, bs.half.y * 0.6)
+		await _fl_photo("furn_b%d_over" % n, top, fr * Vector3(0, bs.floor_y(1), 0))
+		n += 1
+	print("[furnish] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --nightshot
+## The town after dark (with --hour=22.5): a street under its lamps, the town
+## from over it with its windows lit, a lit room; then a street lamp and a
+## lamp in a room shot out. --preset=cqb:foot --cqbtown=1 --hour=22.5
+## --nightshot=DIR (windowed)
+var _night_shot := ""
+
+func tick_night_shot() -> void:
+	if _night_shot == "" or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	var dir: String = _night_shot
+	_night_shot = ""
+	_run_night_shot(dir)
+
+func _run_night_shot(dir: String) -> void:
+	world.cqb.set_process(false)
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd):
+			(sd as Node).set_process(false)
+			(sd as Node3D).global_position += Vector3(0, -500, 0)
+	if is_instance_valid(world.weather):
+		world.weather.time_rate = 0.0
+	for i in 90:
+		await world.get_tree().physics_frame
+	_fl_shot = dir
+	var bad: Array = []
+	print("[night] daylight %.2f, StreetLamps.night %.2f, %d batches of street lamps" % [
+		world.weather.daylight(), StreetLamps.night, StreetLamps.all.size()])
+	# the lantern nearest the man
+	var w: Vector3 = world.walker.global_position
+	var best: StreetLamps = null
+	var bi := -1
+	var bd := INF
+	for s in StreetLamps.all:
+		var sl: StreetLamps = s
+		for i in sl._pos.size():
+			var p: Vector3 = sl.global_transform * sl._pos[i]
+			var d: float = p.distance_to(w)
+			if d < bd:
+				bd = d
+				best = sl
+				bi = i
+	if best == null:
+		print("[night] RESULT: FAILED -- no street lamps")
+		world.get_tree().quit()
+		return
+	var lamp: Vector3 = best.global_transform * best._pos[bi]
+	var lit := 0
+	for l in best._lights:
+		if (l as Light3D).visible:
+			lit += 1
+	print("[night] nearest lantern %.0f m off, %d lights lit in its batch" % [bd, lit])
+	if StreetLamps.night > 0.5 and lit == 0:
+		bad.append("no street lamp lit at night")
+	var foot: Vector3 = Vector3(lamp.x, Sim.height_at(lamp.x, lamp.z), lamp.z)
+	var side: Vector3 = (best.global_transform.basis * (best._xf[bi] as Transform3D).basis.x).normalized()
+	var eye: Vector3 = foot + side * 9.0 + Vector3(0, 1.7, 0) + (best.global_transform.basis * (best._xf[bi] as Transform3D).basis.z) * 6.0
+	await _fl_photo("night_street", eye, foot + Vector3(0, 1.0, 0))
+	var c: Vector3 = Vector3(world.cqb.centre.x, 0, world.cqb.centre.y)
+	c.y = Sim.height_at(c.x, c.z)
+	await _fl_photo("night_town", c + Vector3(-90, 70, -90), c)
+	var shells: Array = world.cqb.dressing.interiors()
+	if not shells.is_empty():
+		var sh: BuildingShell = shells[0]
+		var fy: float = sh.floor_y(1)
+		await _fl_photo("night_room", sh.frame * Vector3(-sh.half.x + 1.0, fy + 1.7, -sh.half.y + 1.0),
+			sh.frame * Vector3(0, fy + 0.8, 0))
+	# shoot the lantern out
+	var from: Vector3 = foot + side * 6.0 + Vector3(0, 1.6, 0)
+	for k in 6:
+		if best._broken.has(bi):
+			break
+		Firearm.fire(world, null, 0, Firearm.spec("carbine"), from, (lamp - from).normalized(), 0.0)
+		for t in 6:
+			await world.get_tree().physics_frame
+	print("[night] a lantern shot at: %s" % ("out" if best._broken.has(bi) else "still lit"))
+	if not best._broken.has(bi):
+		bad.append("the lantern could not be shot out")
+	for t in 30:
+		await world.get_tree().physics_frame
+	await _fl_photo("night_street_out", eye, foot + Vector3(0, 1.0, 0))
+	# and a lamp in a room
+	var fit: Node3D = null
+	for k in Furnish.lamp_cells:
+		for f in (Furnish.lamp_cells[k] as Array):
+			if is_instance_valid(f):
+				fit = f
+				break
+		if fit != null:
+			break
+	if fit == null:
+		bad.append("no lamps in the buildings")
+	else:
+		var fp: Vector3 = fit.global_position
+		Firearm.fire(world, null, 0, Firearm.spec("pistol"), fp + Vector3(1.5, -1.2, 0.5), (fp - (fp + Vector3(1.5, -1.2, 0.5))).normalized(), 0.0)
+		for t in 10:
+			await world.get_tree().physics_frame
+		print("[night] a lamp in a room shot at: %s" % ("out" if fit.has_meta("out") else "still lit"))
+		if not fit.has_meta("out"):
+			bad.append("a lamp in a room could not be shot out")
+	print("[night] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --lidtest
+## Parked cars' bonnets and boot lids (`CarLids`): shut flush to begin with,
+## sprung by a magazine into the front of a car, knocked open by a blast near
+## another, and thrown off one blown up. --preset=cqb:foot --cqbtown=1
+## --lidtest (or --lidshot=DIR, windowed, for pictures)
+var _lid_test := false
+
+func tick_lid_test() -> void:
+	if not _lid_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_lid_test = false
+	_run_lid_test()
+
+func _lid_state(cl: CarLids) -> String:
+	var out: Array = []
+	for l in cl.lids:
+		out.append("%s %s %.2f" % [String(l[7]), "shut" if bool(l[4]) else "loose", float(l[2])])
+	return ", ".join(out)
+
+func _run_lid_test() -> void:
+	world.cqb.set_process(false)
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd):
+			(sd as Node).set_process(false)
+			(sd as Node3D).global_position += Vector3(0, -500, 0)
+	for i in 30:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var cars: Array = []
+	for c in CarLids.all:
+		if is_instance_valid(c) and (c as CarLids).lids.size() >= 2:
+			cars.append(c)
+	print("[lids] %d parked cars with a bonnet and a boot lid or tailgate" % cars.size())
+	if cars.size() < 3:
+		print("[lids] RESULT: FAILED -- not three cars to try")
+		world.get_tree().quit()
+		return
+	var a: CarLids = cars[0]
+	var car_a: Node3D = a.get_parent()
+	var xf: Transform3D = car_a.global_transform
+	var nose: Vector3 = xf * Vector3(0, 0.75, -2.0)
+	var eye: Vector3 = xf * Vector3(2.6, 1.9, -5.0)
+	if _fl_shot != "":
+		await _fl_photo("lids_shut", eye, xf * Vector3(0, 0.6, 0))
+	await _chip_fire(Firearm.spec("carbine"), xf * Vector3(0.4, 1.1, -9.0), nose, 30, 0.09)
+	print("[lids] a magazine into the front of a car: %s" % _lid_state(a))
+	if bool(a.lids[0][4]):
+		bad.append("a magazine into a car's front left its bonnet shut")
+	if _fl_shot != "":
+		await _fl_photo("lids_shot", eye, xf * Vector3(0, 0.6, 0))
+	var b: CarLids = cars[1]
+	var xb: Transform3D = (b.get_parent() as Node3D).global_transform
+	Effects.explosion(world, xb * Vector3(3.5, 0.3, 0.0), 3.0, true, false)
+	for k in int(Engine.physics_ticks_per_second * 0.25):
+		await world.get_tree().physics_frame
+	var swung := 0.0
+	for l in b.lids:
+		swung = maxf(swung, absf(float(l[2])))
+	print("[lids] a blast 3.5 m from a car: %s (most open %.2f rad)" % [_lid_state(b), swung])
+	if swung < 0.15:
+		bad.append("a blast beside a car left its lids shut")
+	if _fl_shot != "":
+		await _fl_photo("lids_blast", xb * Vector3(4.0, 2.2, -5.0), xb * Vector3(0, 0.6, 0))
+	for k in Engine.physics_ticks_per_second * 3:
+		await world.get_tree().physics_frame
+	print("[lids] three seconds later: %s; still swinging %s" % [_lid_state(b), b.is_physics_processing()])
+	var c: CarLids = cars[2]
+	var car_c: MeshInstance3D = c.get_parent()
+	var n0: int = c.lids.size()
+	CarWreck.make(car_c, "burnt", Vector3(4, 0, 0))
+	print("[lids] a car burnt out: %d of %d lids still on it" % [c.lids.size(), n0])
+	print("[lids] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --chiptest
+## Walls bitten away a piece at a time: a .50 and an LMG fired into the outside
+## walls of a ground floor break them up and knock pieces out, and crack them;
+## a carbine only marks one; the edge of a small blast holes a wall rather
+## than taking all of it. --preset=cqb:foot --cqbtown=1 --chiptest
+var _chip_test := false
+
+func tick_chip_test() -> void:
+	if not _chip_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_chip_test = false
+	_run_chip_test()
+
+## Outside walls of ground floors that a round fired from twelve metres out
+## reaches first: [shell, part, from, to], as many as `n`.
+func _chip_targets(n: int) -> Array:
+	var out: Array = []
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if (h as Array).size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var sh: BuildingShell = h[6]
+			for p in (sh.storeys[0] as Dictionary)["parts"]:
+				if String(p[4]) != "wall" or not bool(p[3]) or int(p[2]) < 0:
+					continue
+				var size: Vector3 = p[0]
+				var mid: Vector3 = p[1]
+				if maxf(size.x, size.z) < 2.0 or size.y < 2.0:
+					continue
+				var outward: Vector3 = Vector3(signf(mid.x), 0, 0) if size.x < size.z else Vector3(0, 0, signf(mid.z))
+				var to: Vector3 = sh.frame * (mid + Vector3(0, -size.y * 0.15, 0))
+				var from: Vector3 = sh.frame * (mid + Vector3(0, -size.y * 0.15, 0) + outward * 12.0)
+				if Obstacles.segment(from, to + (to - from).normalized() * 0.5) >= 1.0 \
+						or Obstacles.seg_id != int(p[2]):
+					continue
+				out.append([sh, p, from, to])
+				break
+			if out.size() >= n:
+				return out
+	return out
+
+func _chip_fire(g: Dictionary, from: Vector3, to: Vector3, rounds: int, every: float) -> void:
+	# nobody's: a shooter twelve metres from the muzzle would have the
+	# buildings between him and it, and every round would foul on them
+	for i in rounds:
+		Firearm.fire(world, null, 0, g, from, (to - from).normalized(), 0.004)
+		for k in maxi(1, int(every * Engine.physics_ticks_per_second)):
+			await world.get_tree().physics_frame
+	for k in int(Engine.physics_ticks_per_second * 0.5):
+		await world.get_tree().physics_frame
+
+func _chip_state(p: Array) -> Array:
+	var f: Dictionary = BuildingShell._frac_of(p)
+	if f.is_empty():
+		return [0, 0, 0]
+	var gone := 0
+	var cracked := 0
+	for c in f["ch"]:
+		if not bool(c[0]):
+			gone += 1
+		elif float(c[2]) > 0.12:
+			cracked += 1
+	return [(f["ch"] as Array).size(), gone, cracked]
+
+func _run_chip_test() -> void:
+	world.cqb.set_process(false)
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd):
+			(sd as Node).set_process(false)
+			(sd as Node3D).global_position += Vector3(0, -500, 0)
+	world.walker.sheltered = true
+	for i in 30:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var tg: Array = _chip_targets(4)
+	if tg.size() < 4:
+		print("[chip] RESULT: SKIPPED -- %d clear walls found, not four" % tg.size())
+		world.get_tree().quit()
+		return
+	var hmg: Dictionary = GunPost.new().gun_spec()
+	await _chip_fire(hmg, tg[0][2], tg[0][3], 40, 0.11)
+	var a: Array = _chip_state(tg[0][1])
+	var cracks: bool = is_instance_valid((tg[0][0] as BuildingShell).storeys[0]["mesh"]) and \
+		((tg[0][0] as BuildingShell).storeys[0]["mesh"] as Node).has_node("Cracks")
+	print("[chip] 40 rounds of .50: %d pieces, %d knocked out, %d cracked; cracks drawn %s; standing %.0f%%" % [
+		a[0], a[1], a[2], cracks, BuildingShell._frac_up(tg[0][1]) * 100.0])
+	if int(a[0]) == 0:
+		bad.append(".50 did not break the wall up")
+	elif int(a[1]) == 0:
+		bad.append(".50 knocked nothing out")
+	if int(a[0]) > 0 and int(a[1]) >= int(a[0]):
+		bad.append("40 rounds of .50 took the whole bay")
+	if not cracks:
+		bad.append("no cracks drawn")
+	await _chip_fire(Firearm.spec("lmg"), tg[1][2], tg[1][3], 60, 0.072)
+	var b: Array = _chip_state(tg[1][1])
+	print("[chip] 60 rounds of 5.56 from the LMG: %d pieces, %d knocked out, %d cracked" % [b[0], b[1], b[2]])
+	if int(b[1]) == 0:
+		bad.append("the LMG knocked nothing out")
+	await _chip_fire(Firearm.spec("carbine"), tg[2][2], tg[2][3], 30, 0.09)
+	var c: Array = _chip_state(tg[2][1])
+	print("[chip] a magazine of 5.56 from the M4: %d pieces, %d out, %d cracked" % [c[0], c[1], c[2]])
+	if int(c[2]) + int(c[1]) == 0:
+		bad.append("a magazine of 5.56 left no mark on the wall")
+	if int(c[0]) > 0 and int(c[1]) > 3:
+		bad.append("a magazine of 5.56 knocked %d pieces out" % int(c[1]))
+	# a crate in the street, and a bench
+	var crate_id := -1
+	var ts0: TownSet = world.cqb.dressing
+	for bid in ts0._breaks:
+		if String((ts0._breaks[bid] as Array)[1]) == "crates":
+			crate_id = int(bid)
+			break
+	if crate_id < 0:
+		print("[chip] no crate in the street to shoot")
+	else:
+		var cc: Vector3 = Obstacles.centre_of(crate_id) + Vector3(0, 0.6, 0)
+		var from_c: Vector3 = cc + Vector3(6.0, 0.3, 0.5)
+		await _chip_fire(Firearm.spec("carbine"), from_c, cc, 30, 0.09)
+		var crate_gone: bool = not ts0._breaks.has(crate_id)
+		print("[chip] a magazine of 5.56 into a crate: %s" % ("in pieces" if crate_gone else "still standing"))
+		if not crate_gone:
+			bad.append("a magazine of 5.56 left a crate standing")
+	var sc: Scenery = Scenery.current
+	var bench := -1
+	if sc != null:
+		for code in sc._furn_obs:
+			var nm: String = String((sc._furniture[int(code) >> 16] as Array)[2])
+			var oid: int = int(sc._furn_obs[code])
+			if nm.begins_with("Seats") and not Obstacles.gone(oid) \
+					and Vector2(Obstacles.centre_of(oid).x - ts0.centre.x, Obstacles.centre_of(oid).z - ts0.centre.y).length() < 400.0:
+				bench = int(code)
+				break
+	if bench < 0:
+		print("[chip] no bench near the town to shoot")
+	else:
+		var oid2: int = int(sc._furn_obs[bench])
+		var bc: Vector3 = Obstacles.centre_of(oid2) + Vector3(0, 0.25, 0)
+		var dir2: Vector3 = Vector3(5.0, 0.6, 1.0)
+		await _chip_fire(Firearm.spec("carbine"), bc + dir2, bc, 15, 0.09)
+		print("[chip] half a magazine into a bench: %s (damage %.0f)" % [
+			"broken" if sc._furn_down.has(bench) else "whole", float(sc._furn_dmg.get(bench, 0.0))])
+		if not sc._furn_down.has(bench):
+			bad.append("half a magazine left a bench whole")
+	# a door: a magazine through it, straight on
+	var door: Door = null
+	for dd in Door.all:
+		if is_instance_valid(dd) and (dd as Door).is_shut():
+			door = dd
+			break
+	if door == null:
+		print("[chip] no shut door to shoot")
+	else:
+		var dm: Vector3 = door.global_transform * Vector3(0, 1.1, 0)
+		var df: Vector3 = door.global_transform.basis.z.normalized()
+		await _chip_fire(Firearm.spec("carbine"), dm + df * 3.0, dm, 30, 0.12)
+		var out := 0
+		var n := 0
+		for l in door._leaves:
+			if (l as Array).size() >= 5:
+				for brd in (l[4] as Array):
+					n += 1
+					if not bool(brd[1]):
+						out += 1
+		print("[chip] a magazine through a door: %d of %d boards out, door %s" % [out, n,
+			"gone" if door.state == Door.GONE else "still shut"])
+		if out == 0:
+			bad.append("a magazine knocked nothing out of a door")
+	# the edge of a small blast: at one end of the bay
+	var sh: BuildingShell = tg[3][0]
+	var p: Array = tg[3][1]
+	var size: Vector3 = p[0]
+	var mid: Vector3 = p[1]
+	var along := Vector3(1, 0, 0) if size.x >= size.z else Vector3(0, 0, 1)
+	var end_at: Vector3 = sh.frame * (mid + along * maxf(size.x, size.z) * 0.5)
+	sh.blast(end_at, 1.4)
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+	var d: Array = _chip_state(p)
+	print("[chip] a 1.4 m blast at the end of a bay: %d pieces, %d out, %d cracked, part %s" % [d[0], d[1], d[2],
+		"standing" if bool(p[3]) else "GONE"])
+	if not bool(p[3]):
+		bad.append("the edge of a small blast took the whole bay")
+	elif int(d[1]) == 0:
+		bad.append("the blast holed nothing")
+	print("[chip] wreckage pieces lying about: %d" % world.get_tree().get_node_count_in_group("wreckage"))
+	print("[chip] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
 #region --collapseprof
 ## What a building coming down costs the frame: a tall block shot round its
 ## second storey and then its ground floor until it is down, every frame timed
@@ -3613,6 +4064,9 @@ func _tick_cqb_test(delta: float) -> void:
 		print("[cqb] buildings: %d of %d with a ground floor to go into (%d on too much of a slope), %d doors cut, %d of them reachable on foot from the start line" % [
 			int(ts_in.stats.get("interiors", 0)), int(ts_in.stats.get("blocks", 0)),
 			int(ts_in.stats.get("too_steep", 0)), int(ts_in.stats.get("doors", 0)), walk_in])
+		print("[cqb] blocks left shut: %d the scenery would not lift; %d with floors above to go up to; %d pieces of furniture" % [
+			int(ts_in.stats.get("not_raised", 0)),
+			int(ts_in.stats.get("stairs", 0)), int(ts_in.stats.get("furniture", 0))])
 		var route: PackedVector2Array = world.cqb.path(a, b)
 		var walked := 0.0
 		for i in range(1, route.size()):
@@ -6771,6 +7225,14 @@ func _run_floors_test() -> void:
 				(Obstacles.top_of(hs.block_id) - Obstacles.centre_of(hs.block_id).y) / TownSet.STOREY))
 			why[key] = int(why.get(key, 0)) + 1
 	print("[floors]   %s" % str(why))
+	var f_us := 0
+	var f_worst := 0
+	var f_n := 0
+	for t in TownSet.live:
+		f_us += int((t as TownSet).stats.get("furnish_us", 0))
+		f_worst = maxi(f_worst, int((t as TownSet).stats.get("furnish_worst_us", 0)))
+		f_n += int((t as TownSet).stats.get("furniture", 0))
+	print("[floors] furnishing them: %d pieces, %.1f ms in all, worst %.1f ms" % [f_n, f_us / 1000.0, f_worst / 1000.0])
 	_fl_bench()
 	if _fl_bench_only:
 		print("[floors] RESULT: bench only")

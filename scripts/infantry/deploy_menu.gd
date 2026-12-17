@@ -18,7 +18,7 @@ signal side_picked(abs_side: int)
 
 const LONG := ["carbine", "ak", "scar", "smg", "vector", "shotgun", "aa20", "lmg", "dmr", "sniper",
 	"fifty"]
-const SECOND := ["smg", "vector", "glock", "carbine", "shotgun", "aa20", "gl", "law", "stinger", "mortar"]
+const SECOND := ["smg", "vector", "glock", "carbine", "shotgun", "aa20", "gl", "law", "rpg", "stinger", "mortar"]
 
 # ------------------------------------------------------------------ the look
 const BG := Color(0.035, 0.045, 0.06, 0.94)
@@ -53,7 +53,7 @@ var _quiet: CheckButton
 var _grip: CheckButton
 var _mag: CheckButton
 var _choke: OptionButton
-var _slug: CheckButton
+var _load: OptionButton
 var _stats: Label
 var _bars: Dictionary = {}
 var _stand: SubViewport = null
@@ -410,7 +410,9 @@ func _build_gunsmith_page() -> Control:
 	_choke = _choice(right, "MUZZLE", [], false)
 	for ck in Firearm.CHOKES:
 		_choke.add_item(String(Firearm.CHOKE_NAMES[ck]))
-	_slug = _tick(right, "Slugs — one heavy round, no spread, hits very hard")
+	_load = _choice(right, "LOAD", [], false)
+	for ld in Firearm.LOADS:
+		_load.add_item(String(Firearm.LOAD_NAMES[ld]))
 	return page
 
 ## A stand for the weapon on the bench: lit, turning, against nothing.
@@ -774,14 +776,14 @@ func _to_bench(which: int) -> void:
 	_mag.button_pressed = bool(s["mag"]) and not no_mag
 	var shot: bool = Firearm.is_shotgun(g)
 	_choke.select(maxi(Firearm.CHOKES.find(String(s.get("choke", "none"))), 0) if shot else 0)
-	_slug.button_pressed = bool(s.get("slug", false)) and shot
+	_load.select(maxi(Firearm.LOADS.find(Firearm.load_of(s)), 0) if shot else 0)
 	_filling = false
 	_sight.disabled = g.has("launcher")
 	_quiet.disabled = not Firearm.can_suppress(g)
 	_grip.disabled = bare
 	_mag.disabled = no_mag
 	_choke.disabled = not shot
-	_slug.disabled = not shot
+	_load.disabled = not shot
 	_show_stats(c)
 
 ## A different weapon was chosen for one of the two slots.
@@ -821,7 +823,8 @@ func _changed() -> void:
 	s["mag"] = _mag.button_pressed
 	if not _choke.disabled:
 		s["choke"] = Firearm.CHOKES[_choke.selected]
-		s["slug"] = _slug.button_pressed
+		s["load"] = Firearm.LOADS[_load.selected]
+		s["slug"] = s["load"] == "slug"
 	_show_stats(c)
 
 ## One weapon as it is fitted, in words.

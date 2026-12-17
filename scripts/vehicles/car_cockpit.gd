@@ -31,6 +31,8 @@ var _gear_seen := 0
 var _shift := SHIFT_T
 var _from_tilt := Vector2.ZERO
 var _ang := 0.0                   # the wheel's turn as drawn
+## How far the inside hand has gone over to the lever, 0 to 1.
+var _reach_k := 0.0
 
 static func make(tk: Tank, at: Array, drv: float, shift: Vector3, _sxw: float, _shirt: Color,
 		_skin: Color) -> CarCockpit:
@@ -93,6 +95,7 @@ func update(delta: float, lock: float) -> void:
 	var reach: float = clampf(_shift / 0.15, 0.0, 1.0) if _shift < 0.40 \
 		else clampf(1.0 - (_shift - 0.40) / 0.15, 0.0, 1.0)
 	var move: float = smoothstep(0.15, 0.40, _shift)
+	_reach_k = reach
 	_lever_tilt = _from_tilt.lerp(_gate(_gear_seen), move)
 	_lever.basis = Basis(Vector3.RIGHT, _lever_tilt.x) * Basis(Vector3.BACK, -_lever_tilt.y)
 	var hold: float = ang
@@ -111,3 +114,21 @@ func update(delta: float, lock: float) -> void:
 ## His hands, [left, right], in the car's frame: on the wheel and the lever.
 func hand_targets() -> Array:
 	return [_grips[0], _grips[1]] if _drv < 0.0 else [_grips[1], _grips[0]]
+
+## What each hand is holding, in the same order as `hand_targets` and the
+## car's frame: [the axis of what it closes round, its radius, which way the
+## palm faces]. On the wheel, round the rim; on the lever, over the knob.
+func grip_frames() -> Array:
+	var c: Vector3 = _steer.position
+	var nrm: Vector3 = _steer.basis.z.normalized()
+	var out: Array = []
+	for i in 2:
+		var g: Vector3 = _grips[i]
+		var radial: Vector3 = (g - c).normalized()
+		var rim: Array = [nrm.cross(radial).normalized(), 0.014, (-nrm * 0.8 - radial * 0.6).normalized()]
+		if i == 1 and _reach_k > 0.5:
+			var up: Vector3 = _lever.basis.y.normalized()
+			out.append([_lever.basis.x.normalized(), 0.022, -up])
+		else:
+			out.append(rim)
+	return [out[0], out[1]] if _drv < 0.0 else [out[1], out[0]]

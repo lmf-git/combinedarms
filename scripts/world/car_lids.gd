@@ -1,0 +1,198 @@
+class_name CarLids
+extends Node3D
+## A car's bonnet and boot lid (or tailgate), hung on their hinges
+## (`StreetCars.lids`), shut flush in the body until something springs them.
+##
+## Shut, a lid is latched and still. Rounds into the front or the back of the
+## car, a blast near it, or a hard enough knock to the car itself spring the
+## latch; from then on the lid swings on its hinge, about a rest it has been
+## bent to, under its own weight and whatever the car does under it -- a
+## driven car's loose bonnet flaps over the bumps and flies up under braking.
+## A car blown up throws its lids off; one run over has its bonnet buckled up.
+##
+## Each lid is a pivot under this node with its mesh under it, so it is drawn
+## with the car and goes where the car goes.
+
+## Every car's lids, for blasts to find (`blast`).
+static var all: Array = []
+
+## [pivot, open (signed, the furthest it swings), angle, rate, latched,
+## rest, knocks taken while latched, kind] each.
+var lids: Array = []
+## A car someone drives: it keeps watching its own motion for knocks.
+var driven := false
+var _last := Vector3.INF
+var _last_vel := Vector3.ZERO
+var _still := 0.0
+
+const KNOCKS_TO_SPRING := 55.0
+## A change of speed in one tick, metres a second, that springs a latch.
+const JOLT := 3.5
+
+static func attach(mi: Node3D, style: String, paint: Color, is_driven := false) -> CarLids:
+	if mi == null:
+		return null
+	var geo: Array = StreetCars.lids(style, paint)
+	if geo.is_empty():
+		return null
+	var cl := CarLids.new()
+	cl.name = "Lids"
+	cl.driven = is_driven
+	mi.add_child(cl)
+	for g in geo:
+		var piv := Node3D.new()
+		piv.name = String(g["kind"]).capitalize()
+		piv.position = g["pivot"]
+		cl.add_child(piv)
+		var m := MeshInstance3D.new()
+		m.mesh = g["mesh"]
+		piv.add_child(m)
+		cl.lids.append([piv, float(g["open"]), 0.0, 0.0, true, 0.0, 0.0, String(g["kind"])])
+	return cl
+
+func _enter_tree() -> void:
+	all.append(self)
+
+func _exit_tree() -> void:
+	all.erase(self)
+
+func _ready() -> void:
+	set_physics_process(driven)
+
+## Something has hit the car at `at` (world) for `strength`: the lid at that
+## end takes it -- a round's worth adds up, a blow springs it.
+func kick(at: Vector3, strength: float) -> void:
+	if lids.is_empty():
+		return
+	var lz: float = to_local(at).z
+	var best: Array = lids[0]
+	var bd := INF
+	for l in lids:
+		var d: float = absf((l[0] as Node3D).position.z - lz)
+		if d < bd:
+			bd = d
+			best = l
+	# nowhere near either end: a round into a door is not a lid's business
+	if bd > 1.6 and strength < 40.0:
+		return
+	_hit(best, strength)
+
+func _hit(l: Array, strength: float) -> void:
+	if bool(l[4]):
+		l[6] = float(l[6]) + strength
+		if float(l[6]) < KNOCKS_TO_SPRING and strength < 40.0:
+			return
+		_spring(l)
+	var s: float = signf(float(l[1]))
+	l[3] = float(l[3]) + s * clampf(strength * 0.06, 0.5, 9.0)
+	_wake()
+
+func _spring(l: Array) -> void:
+	l[4] = false
+	# bent by whatever sprang it: it no longer comes all the way down
+	l[5] = float(l[1]) * randf_range(0.03, 0.22)
+
+func _wake() -> void:
+	_still = 0.0
+	set_physics_process(true)
+
+func _physics_process(delta: float) -> void:
+	var p: Vector3 = global_position
+	var acc := Vector3.ZERO
+	if _last != Vector3.INF and delta > 0.0:
+		var vel: Vector3 = (p - _last) / delta
+		var dv: Vector3 = vel - _last_vel
+		_last_vel = vel
+		# a hard knock to the car: a latch goes, and the lid flies
+		if dv.length() > JOLT and _last_vel != Vector3.ZERO:
+			for l in lids:
+				_hit(l, dv.length() * 14.0)
+		acc = global_transform.basis.inverse() * (dv / delta)
+	_last = p
+	var moving := false
+	for l in lids:
+		if bool(l[4]):
+			continue
+		var open: float = l[1]
+		var s: float = signf(open)
+		var a: float = l[2]
+		var v: float = l[3]
+		# its weight brings it down onto its rest; what the car does under
+		# it throws it about: braking (the car's frame accelerating
+		# backwards, +z) lifts a bonnet and drops a boot lid, a bump up
+		# lifts both
+		var ext: float = (acc.z * 0.035 * (1.0 if open > 0.0 else -1.0) + acc.y * 0.03 * s) \
+			if String(l[7]) != "tailgate" else acc.z * 0.03
+		var spring: float = 14.0 if String(l[7]) != "tailgate" else 4.0
+		v += (-(a - float(l[5])) * spring - v * 2.2 + ext) * delta
+		a += v * delta
+		# its stops: shut on the body, and as far as the hinge goes
+		var lo: float = minf(0.0, open)
+		var hi: float = maxf(0.0, open)
+		if a < lo:
+			a = lo
+			v = -v * 0.3
+		elif a > hi:
+			a = hi
+			v = -v * 0.25
+		l[2] = a
+		l[3] = v
+		(l[0] as Node3D).basis = Basis(Vector3.RIGHT, a)
+		if absf(v) > 0.02 or absf(a - float(l[5])) > 0.01:
+			moving = true
+	if moving or driven:
+		_still = 0.0
+	else:
+		_still += delta
+		if _still > 1.0:
+			_last = Vector3.INF
+			_last_vel = Vector3.ZERO
+			set_physics_process(false)
+
+## The car is a wreck now (`CarWreck`), `how`, sunk `drop` onto its rims:
+## run over, the bonnet buckles up and stays; blown up, the lids go.
+func wreck(how: String, push: Vector3, drop: float) -> void:
+	position.y -= drop
+	var world: Node = get_tree().current_scene if is_inside_tree() else null
+	for l in lids:
+		var piv: Node3D = l[0]
+		if how == "crushed":
+			l[4] = true
+			l[2] = float(l[1]) * randf_range(0.08, 0.3)
+			piv.basis = Basis(Vector3.RIGHT, float(l[2]))
+			continue
+		# off its hinges, and away
+		if world == null or randf() < 0.35:
+			l[4] = true
+			l[2] = float(l[1]) * randf_range(0.4, 1.0)
+			piv.basis = Basis(Vector3.RIGHT, float(l[2]))
+			continue
+		var xf: Transform3D = piv.global_transform
+		var d := Effects.Debris.new()
+		var m: MeshInstance3D = piv.get_child(0) as MeshInstance3D
+		if m != null:
+			m.reparent(d, false)
+		d.vel = push.normalized() * randf_range(3.0, 7.0) + Vector3(randf_range(-2, 2), randf_range(5.0, 9.0), randf_range(-2, 2))
+		d.spin = Vector3(randf_range(-6, 6), randf_range(-3, 3), randf_range(-6, 6))
+		d.rest_offset = 0.04
+		d.life = 60.0
+		world.add_child(d)
+		d.global_transform = xf
+		piv.queue_free()
+	lids = lids.filter(func(l: Array) -> bool: return is_instance_valid(l[0]) and not (l[0] as Node).is_queued_for_deletion())
+	set_physics_process(false)
+
+## A blast at `at`, `r` across: every car near it has its lids knocked, the
+## nearer the harder.
+static func blast(at: Vector3, r: float) -> void:
+	var reach: float = r * 3.0 + 3.0
+	for c in all:
+		if not is_instance_valid(c):
+			continue
+		var cl: CarLids = c
+		var d: float = cl.global_position.distance_to(at)
+		if d > reach:
+			continue
+		var k: float = 1.0 - d / reach
+		for l in cl.lids:
+			cl._hit(l, 30.0 + 140.0 * k * randf_range(0.6, 1.0))

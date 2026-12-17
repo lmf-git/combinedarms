@@ -29,7 +29,7 @@ const KIT := [
 		"hip": 0.044, "ads": 0.034, "fov": 58.0, "reload": 0.52, "kick": 0.050,
 		"side": 0.012, "sound": "shotgun", "db": 0.0, "work": "pump", "cycle": "pump",
 		"len": 0.52, "stock": 0.26, "mag_len": 0.0, "sight": 0.045, "dot": false,
-		"shells": true,
+		"shells": true, "ball_d": 0.0084,
 		"grip_l": Vector3(0.0, -0.05, -0.30), "move": 0.97, "reach": 12.0},
 	{"id": "dmr", "name": "M110 MARKSMAN", "mag": 10, "spare": 4, "cd": 0.30,
 		"auto": false, "dmg": 64.0, "muzzle": 930.0, "pellets": 1,
@@ -142,7 +142,7 @@ const KIT := [
 		"hip": 0.046, "ads": 0.036, "fov": 56.0, "reload": 3.1, "kick": 0.030,
 		"side": 0.012, "sound": "shotgun", "db": -1.0, "work": "bolt",
 		"len": 0.46, "stock": 0.24, "mag_len": 0.10, "sight": 0.088, "dot": true,
-		"drum": true,
+		"drum": true, "ball_d": 0.0084,
 		"grip_l": Vector3(0.0, -0.05, -0.27), "move": 0.93, "reach": 13.0},
 	# The JUGGERNAUT's gun, from the kill streak and nowhere else: six barrels,
 	# a motor and a belt from the pack on his back. Not a weapon to aim so
@@ -219,6 +219,16 @@ const KIT := [
 		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
+	# The RPG-7: the warhead rides out of the front of the tube until it is
+	# fired ("warhead"), leaves at a walking pace for a rocket, and its own
+	# motor lights a dozen metres out and takes it to three hundred a second.
+	{"id": "rpg", "name": "RPG-7", "mag": 1, "spare": 3, "cd": 0.6,
+		"auto": false, "dmg": 120.0, "muzzle": 117.0, "pellets": 1,
+		"hip": 0.034, "ads": 0.005, "fov": 38.0, "reload": 4.0, "kick": 0.065,
+		"side": 0.012, "sound": "launch", "db": -1.0, "work": "bolt",
+		"len": 0.62, "stock": 0.0, "mag_len": 0.0, "sight": 0.085, "dot": false,
+		"launcher": "rocket", "warhead": true,
+		"grip_l": Vector3(0.0, -0.08, -0.20), "move": 0.87, "reach": 200.0},
 ]
 
 ## Every hand gun on the table, for the sidearm slot.
@@ -294,7 +304,7 @@ static func setup_for(c: Dictionary, id: String, make := false) -> Dictionary:
 		"quiet": false if hand else bool(c.get("quiet", false)),
 		"grip": false if hand else bool(c.get("grip", false)),
 		"mag": false if hand else bool(c.get("mag", false)),
-		"choke": "none", "slug": false}
+		"choke": "none", "slug": false, "load": "buck"}
 	if make:
 		fit[id] = s
 		c["fit"] = fit
@@ -312,6 +322,8 @@ const PEN := {"pistol": 0.10, "glock": 0.10, "m1911": 0.12, "deagle": 0.30, "rev
 static func pen_of(g: Dictionary) -> float:
 	if g.get("slug", false):
 		return 0.30
+	if g.has("load_pen"):
+		return float(g["load_pen"])
 	return float(PEN.get(String(g.get("id", "")), 0.0))
 
 ## What goes on the end of a shotgun, and what it does to the pattern.
@@ -423,7 +435,7 @@ static func fitted(id: String, c: Dictionary) -> Dictionary:
 		g["mag_len"] = float(g["mag_len"]) * 1.4
 		g["move"] = float(g["move"]) * 0.98
 	if is_shotgun(g):
-		_fit_shotgun(g, String(c.get("choke", "none")), bool(c.get("slug", false)))
+		_fit_shotgun(g, String(c.get("choke", "none")), load_of(c))
 	return g
 
 ## A hand gun on the bench: a red dot on the slide, a longer magazine
@@ -446,7 +458,30 @@ static func _fit_hand(g: Dictionary, c: Dictionary) -> void:
 ## sweeps a doorway or a corridor; a slug is one heavy lead round instead of
 ## a handful of balls -- no pattern at all, a long reach, and it hits like a
 ## rifle round the size of a thumb.
-static func _fit_shotgun(g: Dictionary, choke: String, slug: bool) -> void:
+## What a shotgun is loaded with: 00 buckshot, nine balls of eight and a
+## half millimetres; #4 buckshot, twenty of six; birdshot, a cloud of little
+## ones of two and a half that a pattern of them peppers a man with at any
+## range and is one ragged hole close up; or a slug.
+const LOADS := ["buck", "buck4", "bird", "slug"]
+const LOAD_NAMES := {"buck": "00 buckshot — nine heavy balls", "buck4": "#4 buckshot — twenty smaller balls, a fuller pattern",
+	"bird": "Birdshot — a cloud of tiny shot, cruel close, little past a room",
+	"slug": "Slug — one heavy round, no spread, hits very hard"}
+
+## The load in a loadout's fit (`fit_of`): its "load", or a slug as it used to
+## be ticked.
+static func load_of(c: Dictionary) -> String:
+	var ld: String = String(c.get("load", ""))
+	if LOADS.has(ld):
+		return ld
+	return "slug" if bool(c.get("slug", false)) else "buck"
+
+static func _fit_shotgun(g: Dictionary, choke: String, load_id: String) -> void:
+	_fit_choke(g, choke)
+	fit_load(g, load_id)
+
+## A shotgun's spec loaded with `load_id` (`LOADS`): here, and a shot from
+## another machine drawn as he loaded it.
+static func _fit_choke(g: Dictionary, choke: String) -> void:
 	g["choke"] = choke
 	match choke:
 		"choke":
@@ -457,6 +492,33 @@ static func _fit_shotgun(g: Dictionary, choke: String, slug: bool) -> void:
 			g["pattern"] = Vector2(2.3, 0.32)
 			g["hip"] = float(g["hip"]) * 0.95
 			g["ads"] = float(g["ads"]) * 0.95
+
+static func fit_load(g: Dictionary, load_id: String) -> void:
+	if not LOADS.has(load_id):
+		return
+	var slug: bool = load_id == "slug"
+	g["load"] = load_id
+	match load_id:
+		"buck4":
+			var b9: int = int(g["pellets"])
+			g["pellets"] = int(round(float(b9) * 20.0 / 9.0))
+			g["dmg"] = float(g["dmg"]) * float(b9) / float(g["pellets"]) * 1.05
+			g["ball_d"] = 0.0061
+			g["load_pen"] = 0.04
+			g["hip"] = float(g["hip"]) * 1.05
+		"bird":
+			# far more of them, far lighter: the whole charge lighter than
+			# buck's, and slowed by the air within a street
+			var b0: int = int(g["pellets"])
+			g["pellets"] = 30
+			g["dmg"] = float(g["dmg"]) * float(b0) / 30.0 * 0.45
+			g["ball_d"] = 0.0024
+			g["load_pen"] = 0.01
+			g["muzzle"] = 380.0
+			g["reach"] = float(g["reach"]) * 0.55
+			g["hip"] = float(g["hip"]) * 1.15
+			g["ads"] = float(g["ads"]) * 1.15
+			g["drag"] = 0.006
 	if slug:
 		var balls: int = int(g["pellets"])
 		g["slug"] = true
@@ -468,6 +530,7 @@ static func _fit_shotgun(g: Dictionary, choke: String, slug: bool) -> void:
 		g["kick"] = float(g["kick"]) * 1.3
 		g["reach"] = 55.0
 		g.erase("pattern")
+		g.erase("ball_d")
 
 
 ## What the air takes off each round, per metre at sea level: see
@@ -510,6 +573,8 @@ static func mass_of(id: String) -> float:
 	return float((CAL.get(id, CAL["carbine"]) as Dictionary)["gr"]) * 6.479891e-5
 
 static func drag_of(g: Dictionary) -> float:
+	if g.has("drag"):
+		return float(g["drag"])
 	return float(DRAG.get(String(g.get("id", "")), 0.0011))
 
 ## Where the trigger hand closes, in weapon space. The same for all of them:
@@ -581,6 +646,13 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 	if foul < 1.0:
 		Effects.bullet_impact(world, chest.lerp(muzzle, foul) - dir * 0.05, true)
 		n = 0
+	# what it does to a building's walls, and to what stands in the street:
+	# belt-fed guns and heavy rounds chew pieces out of them
+	# (`BuildingShell.chip`, `TownSet.prop_shot`)
+	var p_of: float = pen_of(g)
+	# and anything else marks it: a magazine of 5.56 into one place cracks
+	# it, and may take a piece out
+	var chip_k: float = (0.5 + p_of) if (g.get("box", false) or p_of >= 0.5) else 0.12 + p_of * 0.7
 	for i in n:
 		# a disc, not a box: the corners of a square spread are 40% further
 		# out than its sides, and a shotgun pattern does not have corners
@@ -589,7 +661,7 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 		var d: Vector3 = (basis * Vector3(cos(a) * r * fan.x, sin(a) * r * fan.y, -1.0)).normalized()
 		# fired from something moving -- an aircraft he is riding in -- the
 		# round has its speed as well as its own
-		Effects.bullet(world, muzzle, d * float(g["muzzle"]) * randf_range(0.97, 1.03)
+		var rnd: Tracer = Effects.bullet(world, muzzle, d * float(g["muzzle"]) * randf_range(0.97, 1.03)
 			* (0.93 if quiet else 1.0) + carrier_vel,
 			shooter, float(g["dmg"]) * dmg_scale, team,
 			# Three and a half seconds of flight for a bullet: at 1.4 every rifle
@@ -597,7 +669,11 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 			# whatever it was fired from, and the thousand metre board on the
 			# range could not be hit with a sniper rifle. A pellet keeps its
 			# short life -- it is a ball, and slow long before then.
-			0.55 if n > 1 else 1.0, 0.45 if n > 1 else 3.5, drag_of(g), pen_of(g))
+			0.55 if n > 1 else 1.0, 0.45 if n > 1 else 3.5, drag_of(g), p_of)
+		if rnd != null:
+			rnd.chip = chip_k
+			# a ball of shot, its size, for the wound it makes (`Wounds`)
+			rnd.ball_d = float(g.get("ball_d", 0.0))
 	if quiet:
 		# no flash to speak of, no crack, and nothing that carries
 		Effects.muzzle_flash(world, muzzle + dir * 0.05, dir, 0.045)
@@ -1130,6 +1206,18 @@ class Rocket extends Node3D:
 	var arm := 0.0
 	## A 40 mm grenade rather than a rocket: smaller, and nothing burning.
 	var small := false
+	## Which round it is, for the look of it: "law" (the AT4's), "rpg", or
+	## "gl" for a 40 mm grenade.
+	var kind := ""
+	## A motor that lights once it is clear of the firer (the RPG's
+	## sustainer): the speed it takes the round to, from `IGNITE` out.
+	var boost_to := 0.0
+	const IGNITE := 11.0
+	const BURN := 420.0
+	var _lit := false
+	var _model: Node3D = null
+	var _glow: MeshInstance3D = null
+	var _trail: GPUParticles3D = null
 	## Only the look of it: see `Frag.harmless`.
 	var harmless := false
 	var _flown := 0.0
@@ -1137,17 +1225,46 @@ class Rocket extends Node3D:
 	var ended_at := Vector3.INF
 
 	func _ready() -> void:
+		if kind == "":
+			kind = "gl" if small else "law"
+		physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_model = Node3D.new()
+		add_child(_model)
 		var st := MeshKit.begin()
-		if small:
-			MeshKit.cone(st, 0.022, 0.022, -0.05, 0.05, Vector3.ZERO, 6)
-			add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.32, 0.30, 0.18), 0.6, 0.3)), "M"))
-			physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		var dark := MeshKit.begin()
+		if kind == "gl":
+			# a 40 mm round: an olive body, a gold ogive and a copper band
+			var nose := MeshKit.begin()
+			MeshKit.cone(st, 0.020, 0.020, 0.030, -0.004, Vector3.ZERO, 12)
+			MeshKit.cone(nose, 0.020, 0.007, -0.004, -0.036, Vector3.ZERO, 12)
+			MeshKit.cone(dark, 0.0206, 0.0206, 0.018, 0.010, Vector3.ZERO, 12)
+			_model.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.30, 0.32, 0.20), 0.6, 0.2)), "Body"))
+			_model.add_child(MeshKit.mi(MeshKit.finish(nose, MeshKit.mat(Color(0.80, 0.64, 0.25), 0.35, 0.85)), "Nose"))
+			_model.add_child(MeshKit.mi(MeshKit.finish(dark, MeshKit.mat(Color(0.72, 0.40, 0.22), 0.35, 0.9)), "Band"))
 			return
-		MeshKit.cone(st, 0.04, 0.04, -0.25, 0.25, Vector3.ZERO, 6)
-		add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.25, 0.27, 0.22), 0.6, 0.2)), "M"))
-		var glow := MeshInstance3D.new()
+		if kind == "rpg":
+			Rocket.rpg_head(st, 0.0)
+			# the motor, its nozzle and the fins that spring out of it
+			MeshKit.cone(dark, 0.022, 0.022, -0.06, 0.30, Vector3.ZERO, 10)
+			MeshKit.cone(dark, 0.016, 0.022, 0.30, 0.37, Vector3.ZERO, 10)
+			MeshKit.box(dark, Vector3(0.16, 0.004, 0.07), Vector3(0, 0, 0.32))
+			MeshKit.box(dark, Vector3(0.004, 0.16, 0.07), Vector3(0, 0, 0.32))
+		else:
+			# the AT4's: an ogive with its stand-off probe, the body, a boom
+			# and the fins
+			MeshKit.cone(st, 0.009, 0.009, -0.27, -0.20, Vector3.ZERO, 8)
+			MeshKit.cone(st, 0.012, 0.042, -0.20, -0.02, Vector3.ZERO, 14)
+			MeshKit.cone(st, 0.042, 0.040, -0.02, 0.10, Vector3.ZERO, 14)
+			MeshKit.cone(dark, 0.040, 0.020, 0.10, 0.16, Vector3.ZERO, 10)
+			MeshKit.cone(dark, 0.018, 0.018, 0.16, 0.27, Vector3.ZERO, 8)
+			MeshKit.box(dark, Vector3(0.12, 0.004, 0.07), Vector3(0, 0, 0.24))
+			MeshKit.box(dark, Vector3(0.004, 0.12, 0.07), Vector3(0, 0, 0.24))
+		_model.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.28, 0.31, 0.22), 0.6, 0.2)), "Body"))
+		_model.add_child(MeshKit.mi(MeshKit.finish(dark, MeshKit.mat(Color(0.12, 0.12, 0.12), 0.5, 0.5)), "Motor"))
+		var tail: float = 0.38 if kind == "rpg" else 0.29
+		_glow = MeshInstance3D.new()
 		var qm := QuadMesh.new()
-		qm.size = Vector2(0.7, 0.7)
+		qm.size = Vector2(0.55, 0.55)
 		var gm := StandardMaterial3D.new()
 		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1156,10 +1273,37 @@ class Rocket extends Node3D:
 		gm.albedo_texture = Effects.glow_texture()
 		gm.albedo_color = Color(1.6, 1.0, 0.5, 0.9)
 		qm.material = gm
-		glow.mesh = qm
-		glow.position = Vector3(0, 0, 0.3)
-		add_child(glow)
-		physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_glow.mesh = qm
+		_glow.position = Vector3(0, 0, tail + 0.05)
+		_glow.visible = kind != "rpg"
+		add_child(_glow)
+		# the smoke it leaves: thin off the AT4, which burns out in the
+		# tube, and thick off the RPG once its motor is going
+		_trail = Effects.trail_particles(Color(0.85, 0.85, 0.85), 0.35 if kind == "rpg" else 0.22,
+			64 if kind == "rpg" else 32)
+		_trail.position = Vector3(0, 0, tail)
+		_trail.emitting = kind != "rpg"
+		add_child(_trail)
+
+	## The PG-7's warhead, its nose at `z0`: the probe, the cone and the fat
+	## body, then the neck down to the motor. Drawn the same in flight and
+	## sat in the end of the tube (`guns/rpg.gd`).
+	static func rpg_head(st: SurfaceTool, z0: float, at := Vector3.ZERO) -> void:
+		MeshKit.cone(st, 0.008, 0.010, z0 - 0.48, z0 - 0.40, at, 8)
+		MeshKit.cone(st, 0.012, 0.042, z0 - 0.40, z0 - 0.23, at, 14)
+		MeshKit.cone(st, 0.042, 0.042, z0 - 0.23, z0 - 0.15, at, 14)
+		MeshKit.cone(st, 0.042, 0.022, z0 - 0.15, z0 - 0.06, at, 14)
+
+	## How close the weapon camera sits. A rocket is half a metre to a metre
+	## long and a grenade a few centimetres: on a missile's twenty metre
+	## boom either was a speck. A grenade is ridden as a bullet is, from
+	## just behind it.
+	func ride_scale() -> float:
+		if kind == "gl":
+			return 0.03
+		return 0.10 if kind == "rpg" else 0.08
+
+
 
 	func _physics_process(delta: float) -> void:
 		life -= delta
@@ -1167,8 +1311,22 @@ class Rocket extends Node3D:
 		if small:
 			# a 40 mm round has nothing holding it up: the whole model
 			vel = Ballistics.step(from, vel, Firearm.DRAG["gl"], delta, _flown)
+			# and it spins off the rifling
+			if is_instance_valid(_model):
+				_model.rotate_object_local(Vector3.BACK, delta * 60.0)
 		else:
 			vel.y -= fall * delta
+			if boost_to > 0.0 and _flown >= IGNITE:
+				if not _lit:
+					_lit = true
+					if is_instance_valid(_glow):
+						_glow.visible = true
+					if is_instance_valid(_trail):
+						_trail.emitting = true
+					Sfx.play_at(get_tree().current_scene, "launch", from, -4.0, 1.9, 600.0)
+				var sp: float = vel.length()
+				if sp < boost_to:
+					vel = vel / maxf(sp, 0.01) * minf(sp + BURN * delta, boost_to)
 		var to := from + vel * delta
 		_flown += from.distance_to(to)
 		var wall: float = Obstacles.segment(from, to)
@@ -1213,9 +1371,13 @@ class Rocket extends Node3D:
 
 	func _burst(at: Vector3, struck: Node) -> void:
 		ended_at = at
+		# its smoke stays in the air where it was
+		if is_instance_valid(_trail):
+			Effects.leave_smoke(_trail, 2.4)
+			_trail = null
 		var world := get_tree().current_scene
 		var was_cause: String = KillFeed.cause
-		KillFeed.cause = "gl" if small else "law"
+		KillFeed.cause = "gl" if small else ("rpg" if kind == "rpg" else "law")
 		if harmless:
 			var was_m: bool = Effects.mute_blast
 			Effects.mute_blast = true
@@ -1265,6 +1427,14 @@ static func rocket(world: Node, shooter: Node, team: int, g: Dictionary, from: V
 	r.shooter = shooter
 	r.dmg = float(g["dmg"])
 	r.vel = dir * float(g["muzzle"])
+	r.kind = String(g.get("id", "law"))
+	if r.kind == "rpg":
+		# out of the tube slow, then the sustainer; and it goes off on its own
+		# at the end of its burn, about nine hundred metres out
+		r.boost_to = 295.0
+		r.fall = 1.6
+		r.life = 4.4
+		r.blast = 4.2
 	world.add_child(r)
 	r.global_position = from + dir * 0.4
 	Effects.watch(r, shooter)
@@ -1286,6 +1456,7 @@ static func grenade40(world: Node, shooter: Node, team: int, g: Dictionary, from
 	r.blast = 4.8
 	r.arm = 10.0
 	r.small = true
+	r.kind = "gl"
 	r.life = 9.0
 	world.add_child(r)
 	r.global_position = from + dir * 0.3

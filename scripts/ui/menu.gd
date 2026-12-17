@@ -379,6 +379,12 @@ func _ready() -> void:
 		_side_btns.append(b)
 	_side_row.visible = false
 
+	# who you are: face, build, clothes, what you carry (`CharacterScreen`)
+	var who := Button.new()
+	who.text = "CHARACTER"
+	who.custom_minimum_size = Vector2(140, 52)
+	who.pressed.connect(open_character)
+	btns.add_child(who)
 	var settings := Button.new()
 	settings.text = "SETTINGS"
 	settings.custom_minimum_size = Vector2(130, 52)
@@ -418,6 +424,18 @@ func _ready() -> void:
 	_select_weather(Sim.weather)
 	# again now there is something to fit: the first was before the grids
 	_fit()
+
+## The character screen, over the menu until it is closed.
+func open_character() -> CharacterScreen:
+	# a layer of its own over everything: inside the menu it would be laid
+	# out as one more row of it
+	var layer := CanvasLayer.new()
+	layer.layer = 60
+	get_tree().root.add_child(layer)
+	var cs := CharacterScreen.new()
+	layer.add_child(cs)
+	cs.closed.connect(layer.queue_free)
+	return cs
 
 func _select_faction(f: String) -> void:
 	faction = f

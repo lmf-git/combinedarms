@@ -914,6 +914,9 @@ func _apply_sun(force: bool) -> void:
 	_sun_node.shadow_enabled = day > 0.06
 	# Moonlight stands in for the fill once the sun has gone.
 	var night := 1.0 - day
+	# the city's own lights: windows (`Facade`), street lamps (`StreetLamps`)
+	RenderingServer.global_shader_parameter_set("city_night", night)
+	StreetLamps.night = night
 	_fill_node.light_energy = lerpf(0.5 if current in ["overcast", "rain", "storm"] else 0.3, 0.10, night)
 	_fill_node.light_color = Color(0.72, 0.82, 1.0).lerp(Color(0.55, 0.66, 0.95), night)
 	if _psm != null:

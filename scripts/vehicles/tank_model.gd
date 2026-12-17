@@ -451,6 +451,9 @@ func _build_car(ch: Dictionary) -> void:
 	var bmi := MeshKit.mi(StreetCars.car(style, paint, tank.faction_look, false), "Chassis")
 	bmi.position = shift
 	tank.add_child(bmi)
+	# its bonnet and boot lid on their hinges: sprung by a crash or a round,
+	# and loose after that
+	CarLids.attach(bmi, style, paint, true)
 	var quads: Array = StreetCars.glazing(style)
 	for i in quads.size():
 		var g := MeshInstance3D.new()

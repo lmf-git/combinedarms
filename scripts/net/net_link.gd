@@ -39,6 +39,12 @@ func name_of(id: int) -> String:
 	return "P%d" % id
 var ghosts := {}              # peer id -> Aircraft (remote)
 var foot_ghosts := {}         # peer id -> Pilot mesh for players on foot
+## What each player looks like (`Look`, from their character screen), so a
+## man on foot is drawn as himself on every machine. Each sends his own now
+## and then (`_look_t`); the host passes it on.
+var looks := {}
+var _look_t := 0.0
+var _redress := {}
 var veh_ghosts := {}          # peer id -> Tank driven by a remote player
 var ai_ghosts := {}           # ai index -> Aircraft stand-in on a client
 var ai_kinds := {}            # ai index -> airframe id, from the roster
@@ -614,6 +620,19 @@ func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float,
 	if is_host:
 		rpc("net_state", id, pos, rot, vel, thr, flags, aim)
 
+## A player's look (`Look`). Drawn already in another, he is drawn again.
+@rpc("any_peer", "call_remote", "reliable")
+func net_look(id: int, look: Dictionary) -> void:
+	if id == my_id:
+		return
+	if is_host:
+		rpc("net_look", id, look)
+	if looks.get(id, {}) == look:
+		return
+	looks[id] = Look.full(look)
+	# the next packet of him swaps the figure: he is never missing between
+	_redress[id] = true
+
 ## On-foot players, including anyone riding in someone else's cargo hold. The
 ## hold owner is sent as a peer id so the passenger stays attached to the right
 ## aircraft on every machine instead of drifting in world space.
@@ -628,9 +647,13 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 	# a Variant first: a freed object handed to a typed variable is an error
 	var gv: Variant = foot_ghosts.get(id)
 	var g: Node3D = gv as Node3D if is_instance_valid(gv) else null
+	if g != null and _redress.has(id):
+		g.queue_free()
+		g = null
+	_redress.erase(id)
 	if g == null:
 		var pil := Pilot.new()
-		pil.build()
+		pil.build(Pilot.SUIT, Pilot.HELMET, Color(0, 0, 0, 0), looks.get(id, {}))
 		pil.name = "Crew %d" % id
 		# what everyone else's rounds, grenades and riflemen find: see NetMan
 		var man := NetMan.new()
@@ -743,7 +766,10 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 		return
 	if is_host:
 		rpc("net_foot_shot", id, from, dir, kit, quiet, carrier_vel)
-	var g: Dictionary = Firearm.spec(kit)
+	var g: Dictionary = Firearm.spec(kit.get_slice("/", 0))
+	if kit.contains("/") and Firearm.is_shotgun(g):
+		g = g.duplicate()
+		Firearm.fit_load(g, kit.get_slice("/", 1))
 	var muzzle: Vector3 = from
 	var gh: Variant = foot_ghosts.get(id)
 	if is_instance_valid(gh) and (gh as Pilot).has_gun():
@@ -761,8 +787,46 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 	# On his side: a copy with no side struck everyone, his friends and the
 	# man at this keyboard included -- no damage, but the hit and the blood.
 	var t_side: int = peer_team(id)
-	Effects.bullet(world, muzzle, dir * float(g["muzzle"]) + carrier_vel,
-		null, 0.0, t_side, 1.0, 3.5, Firearm.drag_of(g), 0.0)
+	# a shotgun's balls each, spread as his gun spreads them -- not the same
+	# balls as his, but the same load and the same pattern: drawn, and the
+	# wounds they leave, from what he fired
+	var n: int = mini(int(g.get("pellets", 1)), 12)
+	var spread: float = float(g.get("hip", 0.0)) if n > 1 else 0.0
+	var bs := Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.95 else Vector3.RIGHT)
+	for k in n:
+		var a: float = randf() * TAU
+		var r: float = sqrt(randf()) * spread
+		var d: Vector3 = (bs * Vector3(cos(a) * r, sin(a) * r, -1.0)).normalized() if n > 1 else dir
+		var cp: Tracer = Effects.bullet(world, muzzle, d * float(g["muzzle"]) + carrier_vel,
+			null, 0.0, t_side, 1.0 if k == 0 else 0.0, 3.5, Firearm.drag_of(g), 0.0)
+		# what it was, for the wound it leaves here (`Wounds`)
+		if cp != null:
+			cp.wound_power = float(g.get("dmg", 26.0))
+			cp.wound_through = float(g.get("pen", 0.0)) >= Tracer.MAN_COST
+			cp.ball_d = float(g.get("ball_d", 0.0))
+
+## What this machine's rounds did to the town -- walls chipped, props split,
+## lamps put out -- sent on ten times a second (`DamageSync`). Through the host.
+var _dmg_t := 0.0
+
+func _tick_damage(delta: float) -> void:
+	_dmg_t += delta
+	if _dmg_t < 0.1 or DamageSync.out.is_empty():
+		return
+	_dmg_t = 0.0
+	var ev: Array = DamageSync.take()
+	if is_host:
+		rpc("net_damage", my_id, ev)
+	else:
+		rpc_id(1, "net_damage", my_id, ev)
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_damage(id: int, ev: Array) -> void:
+	if id == my_id:
+		return
+	if is_host:
+		rpc("net_damage", id, ev)
+	DamageSync.apply(ev)
 
 ## A fuel drum gone up here: everybody else shows the blast and loses the
 ## drum, without hurting anyone again (`ExplosiveBarrel`). Through the host,
@@ -1103,6 +1167,7 @@ func _physics_process(delta: float) -> void:
 	# survive the several early returns in it.
 	var _pn := Sim.prof_at()
 	_tick_net(delta)
+	_tick_damage(delta)
 	_tick_foot_ghosts(delta)
 	units.tick(delta)
 	Sim.prof_end(&"net.total", _pn)
@@ -1144,6 +1209,11 @@ func _tick_net(delta: float) -> void:
 	if _acc < RATE:
 		return
 	_acc = 0.0
+	# nothing to send to until the link is up: sent while still connecting,
+	# every packet was an error
+	var mp: MultiplayerPeer = multiplayer.multiplayer_peer
+	if mp == null or mp.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return
 	var _ps := Sim.prof_at()
 	_send(delta)
 	Sim.prof_end(&"net.send", _ps)
@@ -1268,6 +1338,11 @@ func _send(_delta: float) -> void:
 						host_id = pid
 			rpc("net_foot", my_id, w.position, w.yaw, w.crouching, host_id,
 				String(w.gun_spec().get("id", "")), w.pitch, w._ads, bool(w.dead))
+			# who he is: every few seconds, for whoever has joined since
+			var now: float = Time.get_ticks_msec() * 0.001
+			if now - _look_t > 5.0:
+				_look_t = now
+				rpc("net_look", my_id, Look.mine())
 		return
 	var p = world.get("player")
 	if p == null or not is_instance_valid(p):

@@ -853,7 +853,7 @@ func _spawn(team: int, slot: int) -> void:
 	# One man in each squad carries the rockets when there is armour about,
 	# and one the missile when there is anything overhead.
 	if armour and slot == 2:
-		s.launcher = "law"
+		s.launcher = "law" if team == 0 else "rpg"
 		s.callsign += " (AT)"
 	elif slot == 4 or (slot == 1 and side_size(team) < 5):
 		# always one, air or no air: the other side can put a drone up, and a
@@ -1328,7 +1328,7 @@ func spawn_man(team: int, at: Vector3, kit := "", callsign := "",
 	s.dmg_scale = enemy_dmg if team == 1 else 1.0
 	if s.kit == "law":
 		s.kit = "ak" if team == 1 else "carbine"
-		s.launcher = "law"
+		s.launcher = "rpg" if team == 1 else "law"
 	s.yaw = 0.0 if team == 0 else PI
 	add_child(s)
 	s.global_position = p
@@ -1432,7 +1432,8 @@ func indoor_spot(near: Vector3) -> Vector3:
 	var halls: Array = []
 	for h in dressing._hollowed:
 		var id: int = int(h[0])
-		if Obstacles.gone(id):
+		# not out on the outskirts, off the grid the men walk on
+		if Obstacles.gone(id) or TownSet.outskirt(h):
 			continue
 		var c: Vector3 = h[3]
 		halls.append([Vector2(c.x - near.x, c.z - near.z).length(), id, c, _hall_half(h)])

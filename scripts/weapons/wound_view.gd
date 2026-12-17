@@ -1,0 +1,338 @@
+class_name WoundView
+extends Node3D
+## What the bullet camera shows when the round it is riding goes into a man:
+## his insides drawn through him, as an X-ray -- his skeleton and his organs
+## round where it went in, faint -- and the round going on through them, slowed
+## right down, the camera still on it. Each bone and organ it meets lights up
+## and is named as it gets there, and it crawls through each one; out the far
+## side, how hard he took it (`Organs.harm`).
+##
+## Made once, at the moment of the hit, where everything was then: held in
+## the world while the camera rides through and holds on it, and gone. Only
+## for the round being ridden, so it costs nothing anywhere else. Its clock is
+## the screen's, not the game's: the game is already slowed.
+
+## How fast the ride goes through him, metres a real second; and inside
+## something it hit.
+const SPEED := 0.30
+const SPEED_IN := 0.075
+## How far before and after him the ride starts and ends.
+const LEAD := 0.30
+const TAIL := 0.30
+## How long it holds once the ride is over.
+const HOLD := 1.6
+
+var _path: Array = []
+var _entry := Vector3.ZERO
+var _dir := Vector3.FORWARD
+var _end := Vector3.ZERO
+var _k := 1.0
+## The ride's way along: metres from where it started (`LEAD` before him).
+var _s := 0.0
+var _len := 0.0
+## For each thing it goes through: [mesh, label or null, how far along it
+## goes in, lit].
+var _lit: Array = []
+var _trail: MeshInstance3D = null
+var _sum: Label3D = null
+var _log: Label = null
+var _ride: Ride = null
+var _done_at := -1
+
+static var _mats: Dictionary = {}
+
+## The round as the camera rides it through him: drawn over everything, and
+## carrying what the camera asks of a ride.
+class Ride extends Node3D:
+	var vel := Vector3.FORWARD
+	func ride_scale() -> float:
+		return 0.032
+
+static func _mat(col: Color, alpha: float, vcol := false) -> StandardMaterial3D:
+	var k := "%s%.2f%s" % [col.to_html(), alpha, str(vcol)]
+	if not _mats.has(k):
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.no_depth_test = true
+		m.cull_mode = BaseMaterial3D.CULL_BACK
+		m.albedo_color = Color(col.r, col.g, col.b, alpha)
+		m.vertex_color_use_as_albedo = vcol
+		m.render_priority = 10
+		_mats[k] = m
+	return _mats[k]
+
+## Shown for the hit just taken by `fig` (its `last_path`), in `parent`.
+static func show_hit(parent: Node, fig: Pilot, k: float) -> WoundView:
+	if not is_instance_valid(fig) or fig.last_part == "":
+		return null
+	return show_path(parent, fig.last_path, fig.last_entry, fig.last_dir, Organs.frames(fig), k)
+
+## Shown for a round that went in at `entry` going `dir` through `path`
+## (`Organs.trace_in`) of a man whose insides are in `frs` (`Organs.frames`).
+static func show_path(parent: Node, path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> WoundView:
+	var v := WoundView.new()
+	v.name = "WoundView"
+	v.top_level = true
+	parent.add_child(v)
+	v._build(path, entry, dir, frs, k)
+	return v
+
+func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> void:
+	_path = path
+	_entry = entry
+	_dir = dir.normalized()
+	_k = k
+	_end = entry + _dir * 0.30
+	if not path.is_empty():
+		_end = path[path.size() - 1][4]
+	_len = LEAD + entry.distance_to(_end) + TAIL
+	# his skeleton and organs round the wound, faint: every joint the line
+	# comes near
+	for fr in frs:
+		var xf: Transform3D = fr[1]
+		var c: Vector3 = xf * Vector3(0, 0.2, 0)
+		var near: Vector3 = Geometry3D.get_closest_point_to_segment(c, entry - _dir * 0.3, _end + _dir * 0.3)
+		if near.distance_to(c) > 0.55:
+			continue
+		var mi := MeshInstance3D.new()
+		mi.mesh = Insides.mesh_for(String(fr[0]), int(fr[2]))
+		mi.material_override = _mat(Color.WHITE, 0.13, true)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		mi.global_transform = xf
+	# the ones it goes through: lit as it gets to them, and named the first
+	# time it meets each
+	# named, as it gets to each, in a list beside the wound: one line a thing
+	var named := {}
+	# (on the screen, not in the world: the camera is a hand's width off)
+	var layer := CanvasLayer.new()
+	layer.layer = 5
+	add_child(layer)
+	_log = Label.new()
+	_log.add_theme_font_size_override("font_size", 22)
+	_log.add_theme_color_override("font_color", Color(1.0, 0.92, 0.75))
+	_log.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_log.add_theme_constant_override("outline_size", 6)
+	_log.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_log.position = Vector2(-420, -160)
+	_log.size = Vector2(400, 320)
+	_log.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_log.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_log.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_log)
+	for p in path:
+		var mi2 := _shape(p, 0.85)
+		mi2.visible = false
+		var line := ""
+		if not named.has(p[0]):
+			named[p[0]] = true
+			line = String(p[0]).to_upper() + ("  (bone)" if bool(p[13]) else "")
+		var at: float = LEAD + entry.distance_to(p[3] as Vector3)
+		var out_at: float = LEAD + entry.distance_to(p[4] as Vector3)
+		_lit.append([mi2, line, at, out_at, false, p])
+	# the line it has taken so far
+	_trail = MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.0025
+	cm.bottom_radius = 0.0025
+	cm.height = 1.0
+	cm.radial_segments = 6
+	cm.rings = 1
+	_trail.mesh = cm
+	_trail.material_override = _mat(Color(1.0, 0.85, 0.3), 0.9)
+	_trail.visible = false
+	add_child(_trail)
+	var dot := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.006
+	sm.height = 0.012
+	dot.mesh = sm
+	dot.material_override = _mat(Color(1.0, 0.9, 0.4), 1.0)
+	add_child(dot)
+	dot.global_position = entry
+	# the round itself, ridden
+	_ride = Ride.new()
+	_ride.name = "Ride"
+	_ride.set_meta(&"bullet_ride", true)
+	add_child(_ride)
+	var b := MeshInstance3D.new()
+	var bm := CapsuleMesh.new()
+	bm.radius = 0.0035
+	bm.height = 0.016
+	b.mesh = bm
+	b.material_override = _mat(Color(0.95, 0.75, 0.35), 1.0)
+	b.rotation = Vector3(PI * 0.5, 0, 0)
+	_ride.add_child(b)
+	_ride.vel = _dir * 60.0
+	_place_ride()
+	_sum = Label3D.new()
+	var names: Array = []
+	for p in Organs.merged(path):
+		names.append(String(p[0]))
+	_sum.text = "%s  ×%.1f" % [", ".join(names) if not names.is_empty() else "flesh wound", k]
+	_sum.font_size = 28
+	_sum.outline_size = 8
+	_sum.pixel_size = 0.0010
+	_sum.no_depth_test = true
+	_sum.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_sum.modulate = Color(1.0, 0.9, 0.5)
+	_sum.render_priority = 12
+	_sum.visible = false
+	add_child(_sum)
+	_sum.global_position = _end + Vector3(0, -0.10, 0)
+
+## Straight to the end of its way through him, everything lit: for a picture.
+func reveal() -> void:
+	_s = _len - TAIL
+	for e in _lit:
+		_light(e)
+	_sum.visible = true
+	_place_ride()
+
+func _light(e: Array) -> void:
+	if bool(e[4]):
+		return
+	e[4] = true
+	(e[0] as MeshInstance3D).visible = true
+	var p: Array = e[5]
+	if bool(p[13]):
+		_shatter(p)
+	elif p.size() > 4:
+		# torn: a dark mouth where it goes in, a bigger one out
+		for at in [p[3], p[4]]:
+			var w := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 0.006 + 0.008 * clampf(_k / 3.0, 0.0, 1.0)
+			sm.height = sm.radius * 2.0
+			w.mesh = sm
+			w.material_override = _mat(Insides.WOUND, 0.95)
+			add_child(w)
+			w.global_position = at
+	if String(e[1]) != "":
+		_log.text += ("\n" if _log.text != "" else "") + String(e[1])
+
+## The round, to be ridden on `cam` from here on.
+func ride_on(cam: ChaseCamera) -> void:
+	if cam != null and is_instance_valid(_ride):
+		cam.weapon_cam = _ride
+		cam.hold_next = HOLD
+
+func _shape(p: Array, alpha: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var col: Color = p[6]
+	var xf: Transform3D = p[7]
+	var a: Vector3 = p[8]
+	var b: Vector3 = p[9]
+	if int(p[11]) == Organs.ELL:
+		var sm := SphereMesh.new()
+		sm.radius = 1.0
+		sm.height = 2.0
+		sm.radial_segments = 16
+		sm.rings = 8
+		mi.mesh = sm
+		mi.material_override = _mat(col, alpha)
+		add_child(mi)
+		mi.global_transform = xf * Transform3D(Basis.from_scale(b), a)
+	else:
+		var r: float = float(p[12])
+		var cm := CapsuleMesh.new()
+		cm.radius = r
+		cm.height = maxf(a.distance_to(b) + r * 2.0, r * 2.0 + 0.001)
+		cm.radial_segments = 10
+		cm.rings = 2
+		mi.mesh = cm
+		mi.material_override = _mat(col, alpha)
+		add_child(mi)
+		var up: Vector3 = (b - a).normalized()
+		var sd: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
+		mi.global_transform = xf * Transform3D(Basis(sd, up, sd.cross(up)), (a + b) * 0.5)
+	mi.set_meta("base", mi.scale)
+	return mi
+
+func _place_ride() -> void:
+	var at: Vector3 = _entry - _dir * LEAD + _dir * _s
+	if not is_instance_valid(_ride):
+		return
+	_ride.global_transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT), at)
+	# the line behind it, from where it went in
+	var into: float = _s - LEAD
+	if into > 0.002:
+		_trail.visible = true
+		var a: Vector3 = _entry
+		var b: Vector3 = _entry + _dir * into
+		var up: Vector3 = _dir
+		var sd: Vector3 = up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
+		_trail.global_transform = Transform3D(Basis(sd, up * a.distance_to(b), sd.cross(up)), (a + b) * 0.5)
+
+## Splinters, flying: [node, velocity (metres a real second), spin].
+var _shards: Array = []
+
+## A bone the round has gone through breaking: splinters thrown out of it
+## along the round's way, slowly, and a crack across it.
+func _shatter(p: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(p[0]) + _shards.size()
+	var at: Vector3 = ((p[3] as Vector3) + (p[4] as Vector3)) * 0.5
+	var n: int = 6 + int(_k * 3.0)
+	for i in n:
+		var sh := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(rng.randf_range(0.002, 0.005), rng.randf_range(0.004, 0.012), rng.randf_range(0.002, 0.004))
+		sh.mesh = bm
+		sh.material_override = _mat(Organs.BONE, 1.0)
+		add_child(sh)
+		sh.global_position = at
+		sh.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU)
+		var v: Vector3 = (_dir * rng.randf_range(0.4, 1.0) + Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1),
+			rng.randf_range(-1, 1)) * 0.6).normalized() * rng.randf_range(0.02, 0.07)
+		_shards.append([sh, v, Vector3(rng.randf_range(-6, 6), rng.randf_range(-6, 6), rng.randf_range(-6, 6))])
+	# the crack: dark, across the bone where it went through
+	var c := MeshInstance3D.new()
+	var cm := BoxMesh.new()
+	var r: float = maxf(float(p[12]), 0.012) * 2.6
+	cm.size = Vector3(r, 0.0015, r)
+	c.mesh = cm
+	c.material_override = _mat(Insides.CRACK, 1.0)
+	add_child(c)
+	c.global_transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT)
+		* Basis(Vector3.RIGHT, PI * 0.5), at)
+
+func _process(delta: float) -> void:
+	# the screen's seconds: the game's are slowed
+	var real: float = delta / Engine.time_scale if Engine.time_scale > 0.0 else delta
+	real = minf(real, 0.1)
+	if _done_at >= 0:
+		if Time.get_ticks_msec() - _done_at > int(HOLD * 1000.0) + 200:
+			queue_free()
+		return
+	# slowed right down inside whatever it is going through
+	var inside := false
+	for e in _lit:
+		if _s >= float(e[2]) and _s <= float(e[3]):
+			inside = true
+	_s += real * (SPEED_IN if inside else SPEED)
+	for e in _lit:
+		if not bool(e[4]) and _s >= float(e[2]):
+			_light(e)
+	for sd in _shards:
+		var sn := sd[0] as Node3D
+		if is_instance_valid(sn):
+			sn.global_position += (sd[1] as Vector3) * real
+			sn.rotation += (sd[2] as Vector3) * real
+			sd[1] = (sd[1] as Vector3) * (1.0 - minf(real * 0.6, 1.0))
+	# the lit ones beat
+	var pulse: float = 1.0 + 0.06 * sin(float(Time.get_ticks_msec()) * 0.014)
+	for e in _lit:
+		var mi := e[0] as MeshInstance3D
+		if is_instance_valid(mi) and mi.visible:
+			mi.scale = (mi.get_meta("base") as Vector3) * pulse
+	if _s >= _len:
+		_s = _len
+		_sum.visible = true
+		_done_at = Time.get_ticks_msec()
+		# off the ride: the camera holds where it is (`ChaseCamera.hold_next`)
+		if is_instance_valid(_ride):
+			_ride.queue_free()
+		return
+	_place_ride()

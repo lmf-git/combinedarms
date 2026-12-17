@@ -501,7 +501,7 @@ var frame_owner: Node = null
 
 func _ready() -> void:
 	body = Pilot.new()
-	body.build()
+	body.build(Pilot.SUIT, Pilot.HELMET, Color(0, 0, 0, 0), Look.mine())
 	add_child(body)
 	for i in Firearm.KIT.size():
 		_rounds.append(0)
@@ -969,6 +969,11 @@ func _tick_walk_p(delta: float) -> void:
 	if is_instance_valid(ride):
 		_tick_ride(delta)
 		return
+	if post != null:
+		if is_instance_valid(post):
+			_tick_post(delta)
+			return
+		leave_post()
 	if rope != Vector3.INF:
 		_tick_rope(delta)
 		return
@@ -1247,6 +1252,11 @@ func _tick_walk_p(delta: float) -> void:
 	_scan()
 	# A lift: called from its door, ridden from inside it.
 	_lift_here = Lift.near(global_position) if frame == null and not Lift.all.is_empty() else []
+	# A heavy machine gun of his side, free and within reach: U gets on it.
+	_post_near = GunPost.near(global_position, side) if frame == null and on_floor else null
+	if _post_near != null and Sim.tapped(&"interact"):
+		man_post(_post_near)
+		return
 	if not _lift_here.is_empty() and Sim.tapped(&"interact"):
 		(_lift_here[0] as Lift).call_to(int(_lift_here[1]))
 		return
@@ -1259,6 +1269,89 @@ func _tick_walk_p(delta: float) -> void:
 ## weapon stays down -- nobody shoots out of a cabin full of his own squad.
 var _ride_of: Node3D = null
 var _ride_face := 0.0
+
+## The heavy machine gun he is on (`GunPost`), while he is, and the one within
+## reach of getting on, for the prompt.
+var post: GunPost = null
+var _post_near: GunPost = null
+## 0 to 1: the view closing in down the gun, on the right button.
+var _post_zoom := 0.0
+
+## Onto a heavy machine gun: the rifle goes on his back, and he stands behind
+## the grips with the gun laid the way it is.
+func man_post(p: GunPost) -> void:
+	if cover.active:
+		cover.leave()
+	arms._pack_tube()
+	binos = false
+	hold_ads = false
+	ads_latched = false
+	post = p
+	p.gunner = self
+	yaw = p.clamp_yaw(p._yaw)
+	pitch = clampf(pitch, GunPost.PITCH_MIN, GunPost.PITCH_MAX)
+	stance = 0
+	if is_instance_valid(body) and is_instance_valid(body.gun_node):
+		body.gun_node.visible = false
+	Sfx.play_ui(get_tree().current_scene, "clink", -8.0, 0.8)
+	Sim.report("on the %s — %d rounds; U to get off" % [String(p.gun_spec()["name"]), p.rounds],
+		Sim.Ev.INFO)
+
+## Off it again, the rifle back in his hands.
+func leave_post() -> void:
+	if is_instance_valid(post) and post.gunner == self:
+		post.gunner = null
+	post = null
+	_post_zoom = 0.0
+	if is_instance_valid(body) and is_instance_valid(body.gun_node):
+		body.gun_node.visible = true
+	_shot_cd = maxf(_shot_cd, 0.38)
+
+## A round off the gun: it shoves the view a little, up and to one side.
+func post_kick() -> void:
+	_recoil += 0.0045
+	yaw += randf_range(-0.0018, 0.0018)
+
+## Stood behind a heavy machine gun: the mouse lays it, the trigger fires it,
+## U or SPACE gets him off. He swings round behind it as it traverses.
+func _tick_post(delta: float) -> void:
+	var p: GunPost = post
+	if not p.alive or Sim.tapped(&"interact") or Sim.tapped(&"jump"):
+		leave_post()
+		return
+	if Sim.tapped(&"camera"):
+		third = not third
+	yaw = p.clamp_yaw(yaw)
+	pitch = clampf(pitch, GunPost.PITCH_MIN, GunPost.PITCH_MAX)
+	global_position = p.seat(yaw)
+	vel = Vector3.ZERO
+	on_floor = true
+	stance = 0
+	crouching = false
+	prone = false
+	_sprint = false
+	_slide = 0.0
+	_fall_peak = 0.0
+	hold_ads = false
+	ads_latched = false
+	binos = false
+	rotation.y = yaw
+	body.in_aim_yaw = 0.0
+	body.floor_fn = Callable()
+	_animate(delta, Vector3.ZERO, true)
+	# no sights to come up to: the right button closes the view in a little
+	_ads = 0.0
+	body.in_ads = 0.0
+	_post_zoom = move_toward(_post_zoom, 1.0 if Sim.held(&"ads") else 0.0, delta * 6.0)
+	look_fov = lerpf(BASE_FOV, 40.0, _post_zoom * _post_zoom * (3.0 - 2.0 * _post_zoom))
+	if is_instance_valid(cam):
+		cam.fov = look_fov
+		cam.set_meta(&"look_fov", look_fov)
+	_view(delta, Basis.IDENTITY)
+	_fight_idle(delta)
+	if regen and _since_hit > 5.0 and suppression < 0.25 and health < 100.0:
+		health = minf(health + delta * 22.0, 100.0)
+	p.work(self, _trigger())
 
 func _tick_ride(delta: float) -> void:
 	global_position = ride.global_transform * ride_at
@@ -1694,6 +1787,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		_canopy.rotation = Vector3(0.0, 0.0, -_chute_turn * 0.28)
 	body.in_reload = (1.0 - clampf(reloading / _reload_span, 0.0, 1.0)) if reloading > 0.0 else -1.0
 	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
+	body.in_spent = bool(g.get("warhead", false)) and ammo <= 0
 	body.in_pump = _pump_t
 	if _trav == "":
 		if _grab_t >= 0.0:
@@ -1899,8 +1993,14 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 		else (body.bullet_hit(from, to) if is_instance_valid(body)
 		else Firearm.body_hit(global_position, crouching, from, to))
 	if r.x > 0.0:
-		_last_head = r.x > 2.0
-		_last_low = r.x < 0.9
+		# from the figure, by where it went in; the column only has a number
+		var part: String = body.last_part if is_instance_valid(body) and not prone else ""
+		if part != "":
+			_last_head = part == "head"
+			_last_low = part.begins_with("thigh") or part.begins_with("shin")
+		else:
+			_last_head = r.x > 2.0
+			_last_low = r.x < 0.9
 		_shot_now = true
 		_hit_dir = (to - from).normalized()
 	return r
@@ -2006,6 +2106,7 @@ func take_hit(amount: float, from: Node = null) -> void:
 func _go_ragdoll(v: Vector3) -> void:
 	dead = true
 	arms._pack_tube()
+	leave_post()
 	# The same as anybody else: what killed him decides what is left.
 	var from_dir := Vector3.ZERO
 	if is_instance_valid(last_attacker) and last_attacker is Node3D and last_attacker != self:
@@ -2054,6 +2155,10 @@ func _scan() -> void:
 var _lift_here: Array = []
 
 func prompt() -> String:
+	if is_instance_valid(post):
+		return "U   off the gun        RMB   closer"
+	if frame == null and is_instance_valid(_post_near) and _lift_here.is_empty():
+		return "U   get on the %s" % String(_post_near.gun_spec()["name"])
 	if frame == null and not _lift_here.is_empty():
 		return String(_lift_here[2])
 	if frame == null and not near_ladder.is_empty() and _wall < 0:
@@ -2113,6 +2218,7 @@ func prompt() -> String:
 
 func _exit_tree() -> void:
 	arms._pack_tube()
+	leave_post()
 
 ## See `WalkerArms.hit_confirm`.
 func hit_confirm(head: bool, killed: bool) -> void:

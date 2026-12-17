@@ -1,0 +1,291 @@
+class_name Insides
+extends RefCounted
+## What is under his skin, drawn: the skeleton and the organs of `Organs`,
+## the same shapes a round is traced through -- what you see through a hole
+## is what the round went through.
+##
+## One mesh to a joint, made once for every man (`mesh_for`) and shared: the
+## bones in one surface, dry, and the organs in another, wet, in their
+## colours. Widened with his trunk (`Organs.trunk_scale`) by the instance,
+## not by the mesh. Hung on his joints, so they move with him and go with him
+## into the ragdoll.
+##
+## Inside him they cannot be seen, so they are only put in once he is opened
+## up (`Wounds`): through a hole, a crater, a limb gone, they are what is
+## there -- and a man nobody has hurt costs nothing for them.
+
+static var _meshes: Dictionary = {}
+static var _mat_bone: StandardMaterial3D = null
+static var _mat_wet: StandardMaterial3D = null
+
+static func _mats() -> void:
+	if _mat_bone != null:
+		return
+	_mat_bone = StandardMaterial3D.new()
+	_mat_bone.vertex_color_use_as_albedo = true
+	_mat_bone.roughness = 0.6
+	_mat_bone.metallic_specular = 0.4
+	_mat_wet = StandardMaterial3D.new()
+	_mat_wet.vertex_color_use_as_albedo = true
+	_mat_wet.roughness = 0.22
+	_mat_wet.metallic_specular = 0.65
+
+## The unit shapes the insides are made of, as arrays: a ball, and a tube a
+## metre long and a metre thick.
+static var _ball_a: Array = []
+static var _tube_a: Array = []
+
+static func _prims() -> void:
+	if not _ball_a.is_empty():
+		return
+	var sm := SphereMesh.new()
+	sm.radius = 1.0
+	sm.height = 2.0
+	sm.radial_segments = 14
+	sm.rings = 7
+	_ball_a = sm.get_mesh_arrays()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 1.0
+	cm.bottom_radius = 1.0
+	cm.height = 1.0
+	cm.radial_segments = 8
+	cm.rings = 1
+	cm.cap_top = false
+	cm.cap_bottom = false
+	_tube_a = cm.get_mesh_arrays()
+
+static func _add(st: SurfaceTool, arr: Array, xf: Transform3D, col: Color) -> void:
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+	var nb: Basis = xf.basis.inverse().transposed()
+	for i in idx:
+		st.set_color(col)
+		st.set_normal((nb * n[i]).normalized())
+		st.add_vertex(xf * v[i])
+
+## The insides of a joint of kind `kind` (`Organs`) on side `side`, as one
+## mesh, made once and shared by everybody whose insides there are whole.
+static func mesh_for(kind: String, side: int) -> Mesh:
+	var key := "%s%d" % [kind, side]
+	if not _meshes.has(key):
+		_meshes[key] = _build(kind, side, [])
+	return _meshes[key]
+
+const WOUND := Color(0.30, 0.02, 0.03)
+const CRACK := Color(0.16, 0.04, 0.03)
+
+## The same with what rounds did there (`damage`): his own, made each time it
+## changes. `dmg` [entry index, side of a pair, in (joint), out (joint),
+## power], as `damage` keeps them.
+static func _build(kind: String, side: int, dmg: Array) -> Mesh:
+	_prims()
+	_mats()
+	var am := ArrayMesh.new()
+	for bone in [true, false]:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var any := false
+		for o in Organs.of_joint(kind):
+			if bool(o[Organs.IS_BONE]) != bone:
+				continue
+			var sxs: Array = [-1.0, 1.0] if int(o[Organs.SIDE]) == Organs.PAIR else [1.0]
+			for sx in sxs:
+				var hits: Array = []
+				for d in dmg:
+					if int(d[0]) == int(o[Organs.INDEX]) and is_equal_approx(float(d[1]), float(sx)):
+						hits.append(d)
+				_part(st, o, side, sx, hits)
+				any = true
+		if any:
+			st.commit(am)
+			am.surface_set_material(am.get_surface_count() - 1, _mat_bone if bone else _mat_wet)
+	return am
+
+## One thing inside him, as it is: whole, or with what the rounds through it
+## did to it.
+static func _part(st: SurfaceTool, o: Array, side: int, sx: float, hits: Array) -> void:
+	var pq: Array = Organs.placed(o, side, sx)
+	var p: Vector3 = pq[0]
+	var q: Vector3 = pq[1]
+	var col: Color = o[Organs.COL]
+	var bone: bool = o[Organs.IS_BONE]
+	var rng := RandomNumberGenerator.new()
+	if int(o[Organs.SHAPE]) == Organs.CAP:
+		var r: float = float(o[Organs.R])
+		if not bone or hits.is_empty():
+			_tube(st, p, q, r, col)
+			# a vessel or a gut torn where it went through: dark, and open
+			for h in hits:
+				_ball(st, ((h[2] as Vector3) + (h[3] as Vector3)) * 0.5, r * 1.5, WOUND)
+			return
+		# A long bone broken: in pieces either side of where the round went
+		# through, the ends apart and out of line, splinters round the break
+		# -- more of it, and further, the heavier the round.
+		var cuts: Array = []
+		for h in hits:
+			var mid: Vector3 = ((h[2] as Vector3) + (h[3] as Vector3)) * 0.5
+			var t: float = clampf((mid - p).dot(q - p) / maxf((q - p).length_squared(), 1e-8), 0.05, 0.95)
+			cuts.append([t, clampf(float(h[4]) / 300.0, 0.15, 1.0), h])
+		cuts.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
+		var t0 := 0.0
+		var along: Vector3 = q - p
+		var lng: float = along.length()
+		var dirn: Vector3 = along / maxf(lng, 1e-6)
+		var perp: Vector3 = dirn.cross(Vector3.FORWARD if absf(dirn.z) < 0.9 else Vector3.RIGHT).normalized()
+		var kink := Vector3.ZERO
+		for c in cuts:
+			var sev: float = c[1]
+			var gap: float = (0.004 + 0.022 * sev)
+			var tc: float = float(c[0])
+			var t_end: float = tc - gap * 0.5 / maxf(lng, 1e-6)
+			if t_end > t0:
+				_tube(st, p + along * t0 + kink, p + along * t_end + kink, r, col)
+			rng.seed = hash(c[2])
+			var hb: Vector3 = p + along * tc
+			var hd: Vector3 = ((c[2][3] as Vector3) - (c[2][2] as Vector3)).normalized()
+			# the splinters: thrown on along the round's way, and the marrow
+			for i in 3 + int(sev * 7.0):
+				var off: Vector3 = (hd * rng.randf_range(0.0, 1.0) + Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1),
+					rng.randf_range(-1, 1)) * 0.7).normalized() * rng.randf_range(r, r * (2.0 + 5.0 * sev))
+				var sz := Vector3(rng.randf_range(0.3, 0.7), rng.randf_range(0.8, 1.8), rng.randf_range(0.2, 0.5)) * r
+				var b := Basis.from_euler(Vector3(rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU))
+				_add(st, _ball_a, Transform3D(b * Basis.from_scale(sz), hb + off), col.darkened(rng.randf_range(0.0, 0.25)))
+			_ball(st, hb, r * 0.9, WOUND)
+			# the rest of it knocked out of line
+			kink += (perp.rotated(dirn, rng.randf() * TAU)) * r * (0.6 + 2.0 * sev)
+			t0 = tc + gap * 0.5 / maxf(lng, 1e-6)
+		if t0 < 1.0:
+			_tube(st, p + along * t0 + kink, q + kink, r, col)
+		return
+	# an ellipsoid
+	_add(st, _ball_a, Transform3D(Basis.from_scale(q * (1.0 if bone else 0.92)), p), col)
+	for h in hits:
+		var a: Vector3 = h[2]
+		var b2: Vector3 = h[3]
+		var pw: float = float(h[4])
+		var sev2: float = clampf(pw / 300.0, 0.15, 1.0)
+		rng.seed = hash(h)
+		if bone:
+			# a flat or round bone -- the skull, a shoulder blade, the pelvis --
+			# holed where it went in and out, the hole out the bigger, and
+			# cracked out from both
+			for e in [[a, 0.6], [b2, 1.0]]:
+				var at: Vector3 = e[0]
+				_ball(st, at, (0.005 + 0.012 * sev2) * float(e[1]), CRACK)
+				var nrm: Vector3 = ((at - p) / (q * q)).normalized()
+				for i in 4 + int(sev2 * 6.0):
+					var tg: Vector3 = nrm.cross(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1),
+						rng.randf_range(-1, 1))).normalized()
+					var ln: float = rng.randf_range(0.012, 0.03 + 0.05 * sev2)
+					var mid2: Vector3 = at + tg * ln * 0.5
+					# kept on the surface of it
+					mid2 = p + (mid2 - p).normalized() * ((at - p).length())
+					_tube(st, at, mid2 + tg * ln * 0.5, 0.0014, CRACK)
+		else:
+			# an organ: a hole in and a bigger one out, and the track between
+			# them; a heavy round's torn wider round the track. Kept inside
+			# it: the marks drawn a little in from where the round crossed
+			# its surface, and no bigger than it is
+			var smallest: float = minf(q.x, minf(q.y, q.z))
+			var rw: float = minf(0.0025 + 0.006 * sev2, smallest * 0.35)
+			var ai: Vector3 = a.lerp(p, 0.08)
+			var bi: Vector3 = b2.lerp(p, 0.08)
+			_tube(st, ai, bi, rw, WOUND)
+			_ball(st, ai, rw * 1.25, WOUND)
+			_ball(st, bi, rw * 1.6, WOUND)
+			if pw > 150.0:
+				for i in 3:
+					_ball(st, ai.lerp(bi, rng.randf_range(0.2, 0.8)), rw * rng.randf_range(1.2, 1.7), WOUND)
+
+static func _ball(st: SurfaceTool, at: Vector3, r: float, col: Color) -> void:
+	_add(st, _ball_a, Transform3D(Basis.from_scale(Vector3.ONE * r), at), col)
+
+static func _tube(st: SurfaceTool, p: Vector3, q: Vector3, r: float, col: Color) -> void:
+	var d: Vector3 = q - p
+	if d.length() < 1e-5:
+		_ball(st, p, r, col)
+		return
+	var up: Vector3 = d.normalized()
+	var sd: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
+	_add(st, _tube_a, Transform3D(Basis(sd * r, up * d.length(), sd.cross(up) * r), (p + q) * 0.5), col)
+	for e in [p, q]:
+		_ball(st, e, r, col)
+
+# ---------------------------------------------------------------- damage
+## What a round did inside `who` (`Pilot` or `Ragdoll`), going through `path`
+## (`Organs.trace_in`) with `power`: kept, by joint, in its `inner_damage`,
+## and drawn into its insides if they are in him to be seen. A leg bone broken
+## lames him.
+static func damage(who: Object, path: Array, power: float) -> void:
+	if path.is_empty() or power < 8.0:
+		return
+	var dm: Dictionary = who.get("inner_damage")
+	var changed := {}
+	for p in path:
+		if (p as Array).size() < 17:
+			continue
+		var key: String = p[16]
+		var inv: Transform3D = (p[7] as Transform3D).affine_inverse()
+		if not dm.has(key):
+			dm[key] = []
+		var lst: Array = dm[key]
+		if lst.size() >= 24:
+			continue
+		lst.append([int(p[14]), float(p[15]), inv * (p[3] as Vector3), inv * (p[4] as Vector3), power])
+		changed[key] = true
+		# a broken leg: he goes on it badly from now on
+		var nm: String = p[0]
+		if who is Pilot and bool(p[13]) and (nm.contains("femur") or nm.contains("tibia")) and (who as Pilot).limp == 0.0:
+			(who as Pilot).limp = -1.0 if nm.begins_with("left") else 1.0
+		# a broken arm: it hangs, and he reaches with it no more
+		if who is Pilot and bool(p[13]) and (nm.contains("humerus") or nm.contains("radius") or nm.contains("ulna")):
+			(who as Pilot).broken_arm = -1.0 if nm.begins_with("left") else 1.0
+	for key in changed:
+		who.call(&"refresh_insides", key)
+
+## The insides drawn for joint `key` ("torso0", "arm-1") under `root`, if put
+## in (`put`).
+static func find(root: Node, key: String) -> MeshInstance3D:
+	for n in root.find_children("Inside*", "MeshInstance3D", true, false):
+		if String(n.get_meta(&"inside_key", "")) == key:
+			return n
+	return null
+
+## Drawn again for what has been done to them since.
+static func redraw(mi: MeshInstance3D, dmg: Array) -> void:
+	if not is_instance_valid(mi):
+		return
+	var kind: String = mi.get_meta(&"inside_kind", "")
+	var side: int = int(mi.get_meta(&"inside_side", 0))
+	mi.mesh = mesh_for(kind, side) if dmg.is_empty() else _build(kind, side, dmg)
+
+## Put in, once.
+static func give(fig: Pilot) -> void:
+	if fig.has_insides or not is_instance_valid(fig.torso):
+		return
+	fig.has_insides = true
+	var ts: Vector3 = Organs.trunk_scale(fig.civilian_look)
+	var hs: Vector3 = Organs.hips_scale(fig.civilian_look)
+	for jn in Organs.joints(fig):
+		var j: Node3D = jn[1]
+		if is_instance_valid(j):
+			var key := "%s%d" % [jn[0], jn[2]]
+			put(j, String(jn[0]), int(jn[2]), hs if jn[0] == "hips" else ts, fig.inner_damage.get(key, []))
+
+## The insides of joint `j` (of kind `kind`, on side `side`) hung on it.
+static func put(j: Node3D, kind: String, side: int, ts: Vector3, dmg: Array = []) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = "Inside"
+	mi.set_meta(&"inside_key", "%s%d" % [kind, side])
+	mi.set_meta(&"inside_kind", kind)
+	mi.set_meta(&"inside_side", side)
+	mi.mesh = mesh_for(kind, side) if dmg.is_empty() else _build(kind, side, dmg)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# only near: through a hole the size of a fist, from across a street, it
+	# is a dark spot
+	mi.visibility_range_end = 30.0
+	if kind in ["torso", "hips"]:
+		mi.scale = ts
+	j.add_child(mi)
+	return mi

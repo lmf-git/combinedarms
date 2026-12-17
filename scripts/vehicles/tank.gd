@@ -3093,6 +3093,12 @@ func take_hit(amount: float, from: Node = null) -> void:
 	if from != null and is_instance_valid(from):
 		last_by = from
 	last_cause = KillFeed.weapon_of(from)
+	# a car's bonnet or boot lid, at the end the shot came from (`CarLids`)
+	var lids: Node = get_node_or_null("Chassis/Lids")
+	if lids is CarLids and from is Node3D and is_instance_valid(from):
+		var toward: Vector3 = ((from as Node3D).global_position - global_position)
+		if toward.length() > 0.1:
+			(lids as CarLids).kick(global_position + toward.normalized() * 2.5, amount)
 	# Whoever simulates this vehicle decides whether it just died. A ghost of a
 	# remote player's tank, or a garrison the host owns, reports the hit instead
 	# of applying it, and learns the outcome from replicated state.

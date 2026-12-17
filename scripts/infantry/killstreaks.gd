@@ -23,6 +23,8 @@ const STREAK_POOL := [
 		"note": "A crate on a parachute at your mark: every magazine, both grenades and your health back, for you and your side."},
 	{"id": "sentry", "name": "SENTRY TURRET", "at": 5,
 		"note": "A machine gun on a tripod, set down where you stand facing the way you look. It holds that street until it is knocked out or out of ammunition."},
+	{"id": "hmg", "name": "HMG EMPLACEMENT", "at": 6,
+		"note": "A .50 calibre machine gun behind a horseshoe of sandbags, set down where you stand facing the way you look. Get on it with U and work it yourself: it hits through walls, and its barrel gets hot."},
 	{"id": "vest", "name": "BALLISTIC VEST DROP", "at": 5,
 		"note": "A crate of plate carriers at your mark: half of every hit is taken by the vest until it is spent."},
 	{"id": "mortar", "name": "MORTAR BARRAGE", "at": 4,
@@ -69,7 +71,7 @@ const UAV_TIME := 30.0
 var streak := 0
 var bank := {"uav": 0, "mortar": 0, "strike": 0, "strafe": 0, "gunship": 0, "carpet": 0,
 	"missile": 0, "cruise": 0, "tacnuke": 0, "stratnuke": 0, "smoke": 0, "cuav": 0,
-	"supply": 0, "vest": 0, "sentry": 0, "emp": 0, "wp": 0, "swarm": 0, "heli": 0, "armour": 0, "chopper": 0, "dogs": 0, "jugg": 0}
+	"supply": 0, "vest": 0, "sentry": 0, "emp": 0, "wp": 0, "swarm": 0, "heli": 0, "armour": 0, "chopper": 0, "dogs": 0, "jugg": 0, "hmg": 0}
 
 ## Seconds each side's air is jammed for by the other's COUNTER-UAV: no map
 ## picture and nothing of theirs called into the air. By team.
@@ -154,7 +156,7 @@ var _pic_yaw := 0.0
 var _pic_team := 0
 
 ## What can only be done by a man standing in the street.
-const FOOT_STREAKS := ["jugg", "dogs", "sentry", "vest"]
+const FOOT_STREAKS := ["jugg", "dogs", "sentry", "vest", "hmg"]
 var _picking := false
 var pick_at := Vector3.ZERO
 
@@ -418,6 +420,10 @@ func inbound() -> Array:
 			out.append({"kind": "mark", "at": vt.global_position, "r": 6.0,
 				"label": "%s  %ds" % [vt.display_name().to_upper(),
 					int(ceil((vt.global_position.y - (n2 as VehicleDrop)._ground) / VehicleDrop.SINK))]})
+		elif n2 is GunPost and is_instance_valid(n2) and (n2 as GunPost).team == 0 \
+				and (n2 as GunPost).alive and not (n2 as GunPost).ghost:
+			out.append({"kind": "gun", "at": (n2 as Node3D).global_position,
+				"label": "HMG %d" % (n2 as GunPost).rounds})
 		elif n2 is SentryTurret and is_instance_valid(n2) and (n2 as SentryTurret).team == 0 \
 				and (n2 as SentryTurret).alive:
 			out.append({"kind": "gun", "at": (n2 as Node3D).global_position,
@@ -780,6 +786,28 @@ func call_in(id: String) -> bool:
 			Sim.report("sentry up — it watches %d degrees either side of where you faced" % int(rad_to_deg(SentryTurret.ARC)),
 				Sim.Ev.GOOD)
 			return true
+		"hmg":
+			if not is_instance_valid(fight.player) or not fight.player.on_floor:
+				Sim.report("set it down on solid ground", Sim.Ev.BAD)
+				return false
+			var fwd_g := Vector3(-sin(_who_yaw()), 0.0, -cos(_who_yaw()))
+			# the pivot ahead of him, so he is already stood behind the grips
+			var at_g: Vector3 = caller().global_position + fwd_g * GunPost.SEAT
+			at_g.y = fight._ground(at_g.x, at_g.z)
+			if Obstacles.blocks(at_g + Vector3(0, 0.5, 0), GunPost.BAG_R + 0.2) >= 0:
+				Sim.report("no room for the sandbags here", Sim.Ev.BAD)
+				return false
+			var gp := GunPost.new()
+			gp.team = 0
+			gp.arena = fight
+			gp.owner_node = fight.player
+			gp.facing = _who_yaw()
+			fight.world.add_child(gp)
+			gp.global_position = at_g
+			fight.player.man_post(gp)
+			Sim.report("HMG up — %d degrees either side; U to get off it and back on" % int(
+				rad_to_deg(GunPost.POST_ARC)), Sim.Ev.GOOD)
+			return true
 		"cuav":
 			jammed[1] = JAM_TIME
 			# whatever of theirs is already up comes down
@@ -1062,6 +1090,9 @@ func emp_burst(at: Vector3, team: int, by: Node = null) -> int:
 			if not is_instance_valid(n) or _side_of(n) == team:
 				continue
 			if n is SentryTurret and (n as SentryTurret).ghost:
+				continue
+			# a gun a man works has no electronics to kill
+			if n is GunPost:
 				continue
 			if n.has_method("take_hit"):
 				n.take_hit(100000.0, by)

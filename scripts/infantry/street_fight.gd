@@ -733,6 +733,10 @@ func drop_town_sets() -> void:
 ## Stand a town's set up as you come to it and take it down once it is well
 ## behind you. Never more than one in a tick: it is a couple of hundred meshes.
 func tick_town_sets(delta: float) -> void:
+	_open_tick -= delta
+	if _open_tick <= 0.0 and world.running:
+		_open_tick = 0.25
+		_open_near()
 	_town_tick -= delta
 	if _town_tick > 0.0 or not is_instance_valid(world.scenery):
 		return
@@ -761,6 +765,28 @@ func tick_town_sets(delta: float) -> void:
 			ts.queue_free()
 			_town_sets.erase(i)
 
+
+var _open_tick := 0.0
+
+## The buildings of the town about the man on foot (or the eye) opened up as
+## he comes near them, one a tick (`TownSet.open_near`).
+func _open_near() -> void:
+	var at := Vector3.INF
+	if is_instance_valid(world.walker) and (world.walker as Node3D).is_inside_tree():
+		at = (world.walker as Node3D).global_position
+	else:
+		var eye := world.get_viewport().get_camera_3d()
+		if eye == null or eye.global_position.y - Sim.height_at(eye.global_position.x, eye.global_position.z) > 150.0:
+			return
+		at = eye.global_position
+	for i in _town_sets:
+		var ts: Variant = _town_sets[i]
+		if is_instance_valid(ts) and (ts as TownSet).furnish_next():
+			return
+	for i in _town_sets:
+		var ts: Variant = _town_sets[i]
+		if is_instance_valid(ts) and (ts as TownSet).open_near(at):
+			return
 
 ## Put the deploy screen up. The man is already standing at the start line
 ## behind it; until DEPLOY is pressed he does nothing and nothing can see him.

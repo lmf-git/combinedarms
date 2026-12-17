@@ -172,6 +172,7 @@ static func mg_round(world: Node, pos: Vector3, vel: Vector3, owner: Node, dmg: 
 	t.dmg = dmg
 	t.team = team
 	t.light = true
+	t.chip = 0.8              # a coaxial or a roof gun chews at walls as an LMG does
 	world.add_child(t)
 	t.global_position = pos
 	watch(t, owner)
@@ -381,11 +382,56 @@ static func bullet(world: Node, pos: Vector3, vel: Vector3, owner: Node, dmg: fl
 ## back along the round), `on` whatever it hit that moves, to carry the hole.
 ## It was a glowing ball that swelled -- drawn the way a burst is, only small --
 ## so every round that landed read as a little explosive going off.
+## How many pixels tall something `size` metres across at `pos` stands on
+## the screen, through whatever eye is current -- a sight or a sensor pod
+## zoomed in sees small things far off, the man on the street does not. What
+## is only for looking at (chips, grit, sparks) is not made where it would
+## come to a pixel or two.
+static var _eye: Camera3D = null
+static var _eye_frame := -1
+static var _eye_k := 1.0
+static func px(pos: Vector3, size: float) -> float:
+	var f := Engine.get_process_frames()
+	if f != _eye_frame:
+		_eye_frame = f
+		if not zoom_views.is_empty():
+			zoom_views = zoom_views.filter(func(v: Variant) -> bool: return is_instance_valid(v))
+		var tree := Engine.get_main_loop() as SceneTree
+		_eye = tree.root.get_viewport().get_camera_3d() if tree != null else null
+		if _eye != null:
+			var h: float = float(tree.root.get_viewport().get_visible_rect().size.y)
+			_eye_k = h * 0.5 / tan(deg_to_rad(maxf(_eye.fov, 0.5)) * 0.5)
+	var best := 0.0
+	if _eye != null:
+		best = size / maxf(_eye.global_position.distance_to(pos), 0.01) * _eye_k
+	else:
+		best = 1e6
+	# and the scopes and sensor pods, which draw their own views
+	for vp in zoom_views:
+		if not is_instance_valid(vp) or (vp as SubViewport).render_target_update_mode == SubViewport.UPDATE_DISABLED:
+			continue
+		var c: Camera3D = (vp as SubViewport).get_camera_3d()
+		if c == null:
+			continue
+		var k: float = float((vp as SubViewport).size.y) * 0.5 / tan(deg_to_rad(maxf(c.fov, 0.05)) * 0.5)
+		best = maxf(best, size / maxf(c.global_position.distance_to(pos), 0.01) * k)
+	return best
+
+## The views drawn through their own camera -- a scope, a sensor pod's
+## screen -- that small things far off are seen in (`px`).
+static var zoom_views: Array = []
+
+## Whether something `size` across at `pos` is worth making to be seen.
+static func seen(pos: Vector3, size: float) -> bool:
+	return px(pos, size) >= 2.0
+
 static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.ZERO,
 		normal := Vector3.ZERO, on: Node3D = null) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	TownSet.scar_at(pos)
+	if not seen(pos, 0.6):
+		return
 	var n: Vector3 = normal
 	if n == Vector3.ZERO:
 		n = -dir if dir != Vector3.ZERO else Vector3.UP
@@ -846,6 +892,10 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 		if spare_team >= 0 and "team" in n and n.team == spare_team:
 			continue
 		if d < r:
+			# scorched and torn on the side toward it (`Wounds`)
+			var fig_b: Variant = n.get("body")
+			if fig_b is Pilot and is_instance_valid(fig_b):
+				Wounds.blast(fig_b as Pilot, pos, 1.0 - d / r)
 			n.take_hit(280.0 * pow(1.0 - d / r, 1.2), credit if is_instance_valid(credit) else null)
 	KillFeed.cause = was_cause
 
@@ -862,6 +912,7 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	TownSet.glass_blast(pos, radius * 3.0)
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
 	TownSet.facade_blast(pos, breach if shell else radius * 0.75)
+	CarLids.blast(pos, radius)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
 	# and the ground it went off on, and whatever stood on that
 	Craters.blast(pos, radius)
@@ -904,6 +955,7 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	TownSet.glass_blast(pos, 6.0 * scale)
 	TownSet.rig_blast(pos, 1.2 * scale)
 	TownSet.facade_blast(pos, 1.1 * scale)
+	CarLids.blast(pos, 1.5 * scale)
 	_blast_infantry(world, pos, 3.2 * scale)
 	if dmg > 0.0 and world.is_inside_tree():
 		var rv: float = 2.4 * scale
@@ -943,6 +995,8 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	sm.global_position = pos + Vector3(0.0, 0.55 * scale, 0.0)
 
 static func dust(world: Node, pos: Vector3, scale := 3.0) -> void:
+	if not seen(pos, scale):
+		return
 	var e := Boom.new()
 	e.radius = scale
 	e.tint = Color(0.75, 0.68, 0.55)
@@ -1273,54 +1327,220 @@ static func ember_particles(colour: Color, size := 0.5, amount := 24) -> GPUPart
 	p.local_coords = false
 	return p
 
-## Short bright flash at a gun muzzle, with a matching stab of light.
+## Short bright flash at a gun muzzle, with a matching stab of light: `size`
+## about the flash's reach in metres -- a rifle's 0.05, a helicopter's chain
+## gun 1, a tank's cannon 1.7, the gunship's howitzer 2.6.
 static func muzzle_flash(world: Node, pos: Vector3, dir: Vector3, size := 1.0) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	var f := Flash.new()
 	f.size = size
-	f.dir = dir
+	f.dir = dir if dir.length_squared() > 1e-6 else Vector3.FORWARD
+	# how much of it is worth building: a flash that is a pixel or two
+	# across is its core and its light
+	f.detail = px(pos, size * 2.0)
 	world.add_child(f)
 	f.global_position = pos
 
+## Flash lights alight at once: a gunship's 25 mm at eighteen hundred rounds
+## a minute, a minigun, a row of machine guns -- each its own light was a
+## dozen shadowless lamps flickering at once. Past this the flashes are
+## drawn and do not light.
+const FLASH_LIGHTS := 10
+static var flash_lights := 0
+
+## The flash's shared shapes and colours (`Flash`): one each for every flash
+## of every gun.
+static var _flash_res: Dictionary = {}
+
+static func _flash_mat(col: Color, bill: bool) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.albedo_texture = glow_texture()
+	m.albedo_color = col
+	m.render_priority = 6
+	if bill:
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		m.billboard_keep_scale = true
+	return m
+
+## A tongue of flame a metre long and a metre wide, from the origin out along
+## -z: two quads crossed along it, the glow stretched over each.
+static func _flame_mesh() -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	for roll in [0.0, PI * 0.5]:
+		var up := Vector3(cos(roll), sin(roll), 0.0) * 0.5
+		var b := verts.size()
+		# the glow's middle a third of the way out: it bursts from the
+		# muzzle, then tapers
+		verts.append_array(PackedVector3Array([up + Vector3(0, 0, 0.35), -up + Vector3(0, 0, 0.35),
+			-up + Vector3(0, 0, -1.0), up + Vector3(0, 0, -1.0)]))
+		uvs.append_array(PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]))
+		idx.append_array(PackedInt32Array([b, b + 1, b + 2, b, b + 2, b + 3]))
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_TEX_UV] = uvs
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+static func flash_res() -> Dictionary:
+	if not _flash_res.is_empty():
+		return _flash_res
+	var core := QuadMesh.new()
+	core.size = Vector2(1, 1)
+	var ring := QuadMesh.new()
+	ring.size = Vector2(1, 1)
+	var rt := GradientTexture2D.new()
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.62, 0.8, 1.0])
+	g.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0), Color(1, 1, 1, 1), Color(1, 1, 1, 0)])
+	rt.gradient = g
+	rt.fill = GradientTexture2D.FILL_RADIAL
+	rt.fill_from = Vector2(0.5, 0.5)
+	rt.fill_to = Vector2(1.0, 0.5)
+	rt.width = 64
+	rt.height = 64
+	var ring_m := _flash_mat(Color(1.0, 0.9, 0.75, 0.16), false)
+	ring_m.albedo_texture = rt
+	_flash_res = {
+		"core": core, "flame": _flame_mesh(), "ring": ring,
+		# white-hot in the middle, yellow, then the orange of the gas burning
+		# as it meets the air
+		"core_m": _flash_mat(Color(1.9, 1.6, 1.1, 0.9), true),
+		"flame_m": _flash_mat(Color(1.9, 1.05, 0.38, 0.9), false),
+		"outer_m": _flash_mat(Color(1.2, 0.42, 0.10, 0.7), false),
+		"ring_m": ring_m,
+	}
+	return _flash_res
+
+## A shell tracer's shared pieces (`Tracer`): the white core of its line and
+## the burning point at its head, yellow-white, and red for a machine gun's.
+static var _tracer_res: Dictionary = {}
+
+static func tracer_res() -> Dictionary:
+	if not _tracer_res.is_empty():
+		return _tracer_res
+	var head := QuadMesh.new()
+	head.size = Vector2(1, 1)
+	_tracer_res = {"head": head,
+		"core_m": _flash_mat(Color(2.6, 2.4, 2.0, 0.85), false),
+		"head_m": _flash_mat(Color(3.0, 2.5, 1.6, 1.0), true),
+		"head_red_m": _flash_mat(Color(3.0, 0.9, 0.5, 1.0), true)}
+	return _tracer_res
+
 # ---------------------------------------------------------------------------
+## A gun going off at its muzzle. Not a ball of light: a white-hot core, the
+## flame of the powder gas thrown forward as a star of petals, and from a big
+## gun the jets out of the sides of its muzzle brake, the ring of the blast
+## leaving the barrel, and the smoke left hanging. Shapes and colours are
+## shared (`flash_res`); a flash only scales its own nodes, shrinking out.
 class Flash extends Node3D:
 	var size := 1.0
 	var dir := Vector3.FORWARD
+	## how big it is on screen, in pixels (`Effects.px`): small, and only its
+	## core and its light are built
+	var detail := 100.0
 	var life := 0.06
-	var _mi: MeshInstance3D
-	var _light: OmniLight3D
+	var _life0 := 0.06
+	## [node, its full scale]
+	var _parts: Array = []
+	var _ring: MeshInstance3D = null
+	var _light: OmniLight3D = null
+	var _energy := 0.0
 
 	func _ready() -> void:
 		top_level = true
 		physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-		_mi = MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		qm.size = Vector2(size * 2.2, size * 2.2)
-		var m := StandardMaterial3D.new()
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		m.albedo_texture = Effects.glow_texture()
-		m.albedo_color = Color(1.0, 0.86, 0.52, 1.0)
-		m.render_priority = 6
-		qm.material = m
-		_mi.mesh = qm
-		_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_mi.scale = Vector3.ONE * randf_range(0.8, 1.25)
-		add_child(_mi)
-		_light = OmniLight3D.new()
-		_light.light_color = Color(1.0, 0.82, 0.5)
-		_light.light_energy = 6.0 * size
-		_light.omni_range = 14.0 * size
-		add_child(_light)
+		var big: bool = size >= 0.9
+		# a big gun's flash hangs a little longer: more powder, burning on
+		_life0 = 0.05 + 0.035 * clampf(size, 0.0, 3.0)
+		life = _life0
+		var res: Dictionary = Effects.flash_res()
+		var up: Vector3 = Vector3.UP if absf(dir.normalized().y) < 0.95 else Vector3.RIGHT
+		global_basis = Basis.looking_at(dir.normalized(), up)
+		var core := _mesh(res["core"], res["core_m"])
+		_parts.append([core, Vector3.ONE * size * randf_range(0.6, 0.8)])
+		if detail >= 3.0:
+			# the main tongue, then a star of petals round it a little off the
+			# line, each its own length: never the same flash twice
+			var flame := _mesh(res["flame"], res["flame_m"])
+			flame.rotation.z = randf() * TAU
+			_parts.append([flame, Vector3(size * 0.75, size * 0.75, size * randf_range(1.8, 2.6))])
+			var petals: int = 4 if detail < 30.0 else randi_range(5, 7)
+			var tilt: float = 0.30 if big else 0.42
+			for i in petals:
+				var pt := _mesh(res["flame"], res["outer_m"])
+				var a: float = TAU * (float(i) + randf_range(-0.25, 0.25)) / float(petals)
+				pt.basis = Basis(Vector3(cos(a), sin(a), 0.0).cross(Vector3.FORWARD).normalized(), tilt * randf_range(0.7, 1.2))
+				_parts.append([pt, Vector3(size * 0.32, size * 0.32, size * randf_range(0.9, 1.6))])
+		if big and detail >= 8.0:
+			# out of the sides of the muzzle brake, two jets across the barrel
+			var roll: float = randf_range(-0.2, 0.2)
+			for sd in [-1.0, 1.0]:
+				var jet := _mesh(res["flame"], res["outer_m"])
+				jet.basis = Basis(Vector3.UP.rotated(Vector3.FORWARD, roll), sd * PI * 0.5 * 0.92)
+				jet.position = Vector3(0, 0, -size * 0.15)
+				_parts.append([jet, Vector3(size * 0.45, size * 0.45, size * randf_range(0.9, 1.25))])
+			# the blast leaving the barrel: a ring, flat across the line,
+			# thrown out and fading
+			_ring = _mesh(res["ring"], res["ring_m"])
+			_ring.position = Vector3(0, 0, -size * 0.4)
+			_ring.scale = Vector3.ONE * size
+			# and the smoke, after: dirty grey, slow, hanging where it was
+			if detail >= 12.0:
+				var sm := Boom.new()
+				sm.radius = size * 0.9
+				sm.tint = Color(0.52, 0.50, 0.47)
+				sm.dusty = true
+				sm.lit = false
+				sm.smoke = false
+				sm.life_max = 1.1 + size * 0.5
+				get_parent().add_child.call_deferred(sm)
+				var at: Vector3 = global_position + dir.normalized() * size * 1.2
+				sm.ready.connect(func() -> void: sm.global_position = at, CONNECT_ONE_SHOT)
+		for pp in _parts:
+			(pp[0] as Node3D).scale = pp[1]
+		if Effects.flash_lights < Effects.FLASH_LIGHTS:
+			Effects.flash_lights += 1
+			_light = OmniLight3D.new()
+			_light.light_color = Color(1.0, 0.74, 0.42)
+			_energy = 5.0 + 3.0 * minf(size, 3.0)
+			_light.light_energy = _energy
+			_light.omni_range = maxf(14.0 * size, 2.5)
+			_light.shadow_enabled = false
+			_light.position = Vector3(0, 0, -size * 0.6)
+			add_child(_light)
+			tree_exiting.connect(func() -> void: Effects.flash_lights -= 1, CONNECT_ONE_SHOT)
+
+	func _mesh(m: Mesh, mat: Material) -> MeshInstance3D:
+		var mi := MeshInstance3D.new()
+		mi.mesh = m
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		return mi
 
 	func _process(delta: float) -> void:
 		life -= delta
-		var t: float = clampf(life / 0.06, 0.0, 1.0)
-		_mi.scale = Vector3.ONE * size * (0.6 + t * 0.8)
-		_light.light_energy = 6.0 * size * t
+		var t: float = clampf(life / _life0, 0.0, 1.0)
+		# out fast, then dying back: the flame in, the core last
+		for pp in _parts:
+			var n: Node3D = pp[0]
+			var full: Vector3 = pp[1]
+			n.scale = Vector3(full.x * (0.5 + 0.5 * t), full.y * (0.5 + 0.5 * t), full.z * (0.35 + 0.65 * sqrt(t)))
+		if _ring != null:
+			_ring.scale = Vector3.ONE * size * (0.6 + 2.4 * (1.0 - t))
+			_ring.transparency = 1.0 - t
+		if _light != null:
+			_light.light_energy = _energy * t
 		if life <= 0.0:
 			queue_free()
 
@@ -1483,7 +1703,7 @@ class Debris extends Node3D:
 	## Along the ground: its longest side kept pointing the way it was
 	## (flattened onto the level), its thinnest side up, sitting on `ground`.
 	func _lie_down(ground: float) -> void:
-		var b: Basis = global_transform.basis.orthonormalized()
+		var b: Basis = transform.basis.orthonormalized()
 		var sz: Array = [lie.x, lie.y, lie.z]
 		var long_i := 0
 		for i in 3:
@@ -1504,13 +1724,37 @@ class Debris extends Node3D:
 		# a right-handed frame whichever two of the axes those are
 		cols[other] = (cols[(other + 1) % 3] as Vector3).cross(cols[(other + 2) % 3])
 		var lb := Basis(cols[0], cols[1], cols[2])
-		global_transform = Transform3D(lb, Vector3(global_position.x,
-			ground + float(sz[up_i]) * 0.5, global_position.z))
+		transform = Transform3D(lb, Vector3(position.x,
+			ground + float(sz[up_i]) * 0.5, position.z))
+
+	## How many pieces fly a physics tick, the whole world over. A building
+	## coming down throws more than that: the rest are set down where they
+	## would have landed, inside the dust, and nobody sees them not fall.
+	const FLY_CAP := 220
+	static var _fly_tick := -1
+	static var _fly_n := 0
 
 	func _physics_process(delta: float) -> void:
 		var _pd := Sim.prof_at()
-		_settle(delta)
+		var t := Engine.get_physics_frames()
+		if t != _fly_tick:
+			_fly_tick = t
+			_fly_n = 0
+		_fly_n += 1
+		if _fly_n > FLY_CAP and not at_rest() and not floats and life > 0.0:
+			var g: float = maxf(Sim.height_at(position.x, position.z),
+				Obstacles.floor_under(position.x, position.z, position.y + reach_up))
+			position = Vector3(position.x + vel.x * 0.3, g + rest_offset, position.z + vel.z * 0.3)
+			_rest_now(g + rest_offset)
+		else:
+			_settle(delta)
 		Sim.prof_end(&"fx.debris", _pd)
+
+	## Whether anyone can see it fly: checked now and then. A piece too small
+	## or too far off to be a pixel through any eye -- the street, a scope, a
+	## sensor pod -- is not flown: it is set down where it would have come to
+	## rest under it, so the rubble is there when somebody comes to look.
+	var _seen_n := 0
 
 	func _settle(delta: float) -> void:
 		life -= delta
@@ -1519,8 +1763,18 @@ class Debris extends Node3D:
 			return
 		if at_rest():
 			return
+		_seen_n -= 1
+		if _seen_n <= 0:
+			_seen_n = 20
+			var sz: float = maxf(lie.x, maxf(lie.y, lie.z)) if lie != Vector3.ZERO else rest_offset * 2.0 + 0.2
+			if not Effects.seen(position, sz) and not floats:
+				var g: float = maxf(Sim.height_at(position.x, position.z),
+					Obstacles.floor_under(position.x, position.z, position.y + reach_up))
+				position = Vector3(position.x + vel.x * 0.4, g + rest_offset, position.z + vel.z * 0.4)
+				_rest_now(g + rest_offset)
+				return
 		vel += Vector3.DOWN * 9.81 * delta
-		global_position += vel * delta
+		position += vel * delta
 		rotation += spin * delta
 		# whatever is under it: a roof, a heap of rubble, a wall top -- not
 		# only the ground, which a piece landing on a heap sank through.
@@ -1530,7 +1784,7 @@ class Debris extends Node3D:
 		# ticks late is soon enough. Asked then, not every tick: a building
 		# coming down throws hundreds, and every one asking every tick was
 		# most of the frame.
-		var gp: Vector3 = global_position
+		var gp: Vector3 = position
 		_floor_n -= 1
 		if _floor_n <= 0 or gp.y > _floor_q + 0.5 or absf(gp.x - _floor_at.x) > 0.5 \
 				or absf(gp.z - _floor_at.y) > 0.5:
@@ -1540,10 +1794,10 @@ class Debris extends Node3D:
 			_floor_n = 12
 		var floor_y: float = _floor_y
 		if floats:
-			floor_y = maxf(floor_y, Sim.sea_surface(global_position.x,
-				global_position.z))
+			floor_y = maxf(floor_y, Sim.sea_surface(position.x,
+				position.z))
 		floor_y += rest_offset
-		if global_position.y <= floor_y and _floor_n < 12 and _floor_y > -INF:
+		if position.y <= floor_y and _floor_n < 12 and _floor_y > -INF:
 			# Landing: on what is under it now, not what was under it a few
 			# ticks ago. Off the edge of a wreck's roof between two asks it
 			# came down on the roof's height a stride past the roof -- a
@@ -1558,24 +1812,27 @@ class Debris extends Node3D:
 				floor_y = fresh + rest_offset
 				if floats:
 					floor_y = maxf(floor_y, Sim.sea_surface(gp.x, gp.z) + rest_offset)
-		if global_position.y <= floor_y:
-			global_position.y = floor_y
+		if position.y <= floor_y:
+			position.y = floor_y
 			if vel.y < -1.2:
 				vel.y = -vel.y * bounce
 				vel.x *= 0.55
 				vel.z *= 0.55
 				spin *= 0.5
 			else:
-				vel = Vector3.ZERO
-				spin = Vector3.ZERO
-				_still = 1.0
-				if lie != Vector3.ZERO:
-					_lie_down(floor_y - rest_offset)
-				# Nothing moves it again once it is down, so stop asking. It
-				# was a call a tick for every piece on the ground for as long
-				# as it lay there -- forty seconds for what a shell leaves.
-				set_physics_process(false)
-				get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+				_rest_now(floor_y)
+
+	func _rest_now(floor_y: float) -> void:
+		vel = Vector3.ZERO
+		spin = Vector3.ZERO
+		_still = 1.0
+		if lie != Vector3.ZERO:
+			_lie_down(floor_y - rest_offset)
+		# Nothing moves it again once it is down, so stop asking. It
+		# was a call a tick for every piece on the ground for as long
+		# as it lay there -- forty seconds for what a shell leaves.
+		set_physics_process(false)
+		get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
 
 # ---------------------------------------------------------------------------
 ## A spent case (`Effects.casing`): thrown, a bounce or two, then lies until

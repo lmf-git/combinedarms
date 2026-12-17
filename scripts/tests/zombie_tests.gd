@@ -10,7 +10,1651 @@ func parse_arg(a: String) -> bool:
 	if a == "--zombietest":
 		_zt = true
 		return true
+	if a.begins_with("--goreshot="):
+		_gs = a.substr(11)
+		return true
+	if a.begins_with("--bodyshot="):
+		_bs = a.substr(11)
+		return true
+	if a.begins_with("--organshot="):
+		_os = a.substr(12)
+		return true
+	if a.begins_with("--driveshot="):
+		_ds = a.substr(12)
+		return true
+	if a.begins_with("--skinshot="):
+		_ss = a.substr(11)
+		return true
+	if a.begins_with("--skinperf="):
+		_sp = int(a.substr(11))
+		return true
+	if a == "--noskin":
+		Pilot.skinning = false
+		return true
+	if a.begins_with("--faceshot="):
+		_fs = a.substr(11)
+		return true
+	if a.begins_with("--woundshot="):
+		_ws = a.substr(12)
+		return true
+	if a.begins_with("--siteshot="):
+		_sts = a.substr(11)
+		world.street_fight.skip_deploy = true
+		return true
+	if a.begins_with("--rangebodies="):
+		_rb = a.substr(14)
+		return true
+	if a == "--cqbdie":
+		_cd = true
+		return true
+	if a.begins_with("--clothshot="):
+		_cls = a.substr(12)
+		return true
+	if a.begins_with("--flashshot="):
+		_fls = a.substr(12)
+		return true
+	if a.begins_with("--shotshot="):
+		_shs = a.substr(11)
+		return true
+	if a.begins_with("--charshot="):
+		_cs = a.substr(11)
+		return true
+	if a.begins_with("--zombienet="):
+		_zn = a.substr(12)
+		return true
 	return false
+
+#region --goreshot
+## The dead up close, and shot apart: --preset=zombies:foot --goreshot=DIR
+## (windowed). Five of them stood in a row in front of the camera,
+## photographed; then an arm shot off one, a head off another, rounds into
+## the rest, and photographed again.
+var _gs := ""
+
+func tick_gore_shot() -> void:
+	if _gs == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _gs
+	_gs = ""
+	_gore_run(dir)
+
+func _photo(dir: String, nm: String, eye: Vector3, look: Vector3) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.near = 0.05
+	cam.fov = 60.0
+	cam.global_transform = Transform3D(Basis.looking_at(look - eye, Vector3.UP), eye)
+	cam.make_current()
+	for i in 20:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
+	cam.queue_free()
+
+## A camera at `eye` until every one of `figs` is drawn as his sculpted
+## body (or 300 frames).
+func _sculpted(figs: Array, eye: Vector3, at: Vector3) -> void:
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.global_transform = Transform3D(Basis.looking_at(at - eye, Vector3.UP), eye)
+	cam.make_current()
+	for i in 300:
+		await world.get_tree().process_frame
+		var all_on := true
+		for f in figs:
+			if is_instance_valid(f) and not (f as Pilot)._skinned:
+				all_on = false
+		if all_on:
+			print("[body] sculpted after %d frames" % i)
+			break
+	for f in figs:
+		var p: Pilot = f
+		if is_instance_valid(p) and not p._skinned:
+			print("[body] not sculpted: task %d, skel %s, look %d keys, near %s, sculpting now %d" % [p._sc_task,
+				str(p._skel), p.civilian_look.size(), str(p._skin_near()), Pilot._sculpting])
+	cam.queue_free()
+
+func _gore_run(dir: String) -> void:
+	var land: ZombieLand = world.zombie_land
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 30:
+		await world.get_tree().physics_frame
+	land.set_process(false)
+	for z in land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	land.zombies.clear()
+	var w: Vector3 = world.walker.global_position
+	var fwd := Vector3(0, 0, -1)
+	var side := Vector3(1, 0, 0)
+	var row: Array = []
+	for i in 5:
+		var at: Vector3 = w + fwd * 4.0 + side * (float(i) - 2.0) * 1.1
+		at.y = Sim.height_at(at.x, at.z)
+		var z: Zombie = land._spawn(land.cell_of(at), at, Zombie.roll(1000 + i * 7919))
+		z.yaw = 0.0
+		z.set_process(false)
+		z.health = 400.0
+		row.append(z)
+	for i in 30:
+		await world.get_tree().physics_frame
+	var eye: Vector3 = w + Vector3(0, 1.6, 0) + fwd * 0.5
+	await _photo(dir, "gore_row", eye, w + fwd * 4.0 + Vector3(0, 1.1, 0))
+	var bad: Array = []
+	# the worst of them up close, sculpted: the ribs through his side, the
+	# gut, the jaw -- holes in him, and what is in him there
+	var rl: Dictionary = Zombie.roll(424242)
+	rl["ribs"] = true
+	rl["guts"] = true
+	rl["torn_jaw"] = true
+	var zat: Vector3 = w + fwd * 2.2 + side * 3.5
+	zat.y = Sim.height_at(zat.x, zat.z)
+	var zr: Zombie = land._spawn(land.cell_of(zat), zat, rl)
+	zr.yaw = 0.0
+	zr.set_process(false)
+	zr.set_physics_process(false)
+	zr.health = 400.0
+	zr.body.pose_idle()
+	var zc: Vector3 = zr.body.torso.to_global(Vector3(0, 0.25, 0))
+	await _sculpted([zr.body], zc + Vector3(0, 0.1, -1.4), zc)
+	for i in 10:
+		await world.get_tree().process_frame
+	print("[gore] the worst one: %d holes, insides %s, damage at %s" % [zr.body.holes.size(), str(zr.body.has_insides),
+		str(zr.body.inner_damage.keys())])
+	if not zr.body.has_insides:
+		bad.append("the ribs and the gut through holes in him, but his insides not in him")
+	# from in front of him, whichever way he faces (his front is his -Z)
+	var fz: Vector3 = -zr.body.torso.global_basis.z.normalized()
+	var rz: Vector3 = zr.body.torso.global_basis.x.normalized()
+	await _photo(dir, "gore_ribs", zc + fz * 0.8 + rz * 0.6 + Vector3(0, 0.05, 0), zc)
+	await _photo(dir, "gore_ribs_other", zc + fz * 0.8 - rz * 0.6 + Vector3(0, 0.05, 0), zc)
+	var hz: Vector3 = zr.body.head.to_global(Vector3(0, 0.07, 0))
+	await _photo(dir, "gore_jaw", hz + fz * 0.75 + rz * 0.15, hz)
+	zr.queue_free()
+	# an arm off the first; the head off the second; the rest shot through
+	var z0: Zombie = row[0]
+	var arm: Vector3 = z0.body.fore_r.global_position + Vector3(0, -0.12, 0)
+	var out_x: Vector3 = z0.body.global_basis.x.normalized()
+	for k in 3:
+		z0.bullet_hit(arm + out_x * 2.0, arm - out_x * 0.02)
+		z0.take_hit(30.0, world.walker)
+	if not z0.body.lost.has("fore_r"):
+		bad.append("an arm shot three times stayed on (" + z0.body.last_part + ")")
+	var z1: Zombie = row[1]
+	z1.health = 50.0
+	var hd: Vector3 = z1.body.head.global_position + Vector3(0, 0.12, 0)
+	z1.bullet_hit(hd + Vector3(0, 0, 2.0), hd - Vector3(0, 0, 2.0))
+	var had_head: bool = not z1.body.lost.has("head")
+	z1.take_hit(90.0, world.walker)
+	print("[gore] head shot: %s" % ("off" if had_head and not is_instance_valid(z1) or (is_instance_valid(z1) and z1.body.lost.has("head")) else "on"))
+	for i in range(2, 5):
+		var zz: Zombie = row[i]
+		var c: Vector3 = zz.body.torso.global_position + Vector3(0, 0.25, 0)
+		for k in 3:
+			zz.bullet_hit(c + Vector3(randf_range(-0.1, 0.1), randf_range(-0.1, 0.1), 2.0), c - Vector3(0, 0, 2.0))
+			zz.take_hit(25.0, world.walker)
+	for i in 12:
+		await world.get_tree().process_frame
+	await _photo(dir, "gore_hit", eye, w + fwd * 4.0 + Vector3(0, 1.1, 0))
+	for i in 90:
+		await world.get_tree().physics_frame
+	await _photo(dir, "gore_after", eye, w + fwd * 4.0 + Vector3(0, 0.6, 0))
+	print("[gore] an arm off: %s" % ("yes" if z0.body.lost.has("fore_r") else "no"))
+	print("[gore] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --bodyshot
+## The figures close to: a soldier, a man and a woman of the dead, front on,
+## three-quarters and the face. --preset=zombies:foot --bodyshot=DIR (windowed)
+var _bs := ""
+
+func tick_body_shot() -> void:
+	if _bs == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _bs
+	_bs = ""
+	_body_run(dir)
+
+func _body_run(dir: String) -> void:
+	var land: ZombieLand = world.zombie_land
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 20:
+		await world.get_tree().physics_frame
+	land.set_process(false)
+	for z in land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	land.zombies.clear()
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -30)
+	w.y = Sim.height_at(w.x, w.z)
+	var figs: Array = []
+	var sol := Pilot.new()
+	world.add_child(sol)
+	sol.build()
+	sol.global_position = w + Vector3(-1.2, 0, 0)
+	sol.pose_idle()
+	figs.append(sol)
+	# lean, heavy, strong, and a woman
+	var builds: Array = [[0.0, 0.2, false, 1.02], [1.0, 0.3, false, 0.97], [0.15, 1.0, false, 1.04], [0.35, 0.3, true, 0.95]]
+	for i in builds.size():
+		var look: Dictionary = Zombie.roll(31 + i * 17)
+		look["fat"] = builds[i][0]
+		look["mus"] = builds[i][1]
+		look["female"] = builds[i][2]
+		look["height"] = builds[i][3]
+		look["bulk"] = 1.0
+		look["lost"] = []
+		look["ribs"] = false
+		look["guts"] = false
+		look["torn_jaw"] = false
+		look["wounds"] = 1
+		var f := Pilot.new()
+		world.add_child(f)
+		f.build_civilian(look)
+		f.global_position = w + Vector3(float(i) * 1.0, 0, 0)
+		f.pose_idle()
+		figs.append(f)
+	var mid: Vector3 = w + Vector3(0.9, 1.0, 0)
+	await _sculpted(figs, mid + Vector3(0, 0.2, -4.6), mid)
+	await _photo(dir, "body_front", mid + Vector3(0, 0.2, -4.6), mid)
+	await _photo(dir, "body_three_q", mid + Vector3(2.4, 0.4, -2.6), mid)
+	await _photo(dir, "body_back", mid + Vector3(-0.5, 0.4, 3.4), mid)
+	for i in figs.size():
+		var hd: Vector3 = (figs[i] as Pilot).head.global_position + Vector3(0, 0.11, 0)
+		await _photo(dir, "face_%d" % i, hd + Vector3(0.18, 0.03, -0.5), hd)
+	# and the living, in all their kinds: every trait somewhere in the row
+	for fg in figs:
+		(fg as Node).queue_free()
+	var people: Array = [
+		{"top": "suit", "tie": true, "hunch": 0.9, "beard": "full", "hair_style": "balding", "glasses": true,
+			"watch": true, "rings": 2, "shoes": "dress", "fat": 0.8},
+		{"female": true, "top": "dress", "hair_style": "long", "necklace": true, "earrings": true,
+			"leg_r": "metal", "shoes": "dress", "fat": 0.1},
+		{"top": "hoodie", "bottom": "jeans", "hat": "cap", "beard": "goatee", "arm_l": "mech",
+			"leg_l": "peg", "mus": 0.9},
+		{"top": "tank", "bottom": "shorts", "hair_style": "mohawk", "beard": "handlebar", "arm_r": "hook",
+			"holster": true, "mus": 1.0, "fat": 0.0},
+		{"female": true, "top": "jacket", "bottom": "skirt", "hair_style": "ponytail", "hat": "beanie",
+			"shoes": "boots", "fat": 0.6},
+		{"top": "tee", "hair_style": "afro", "beard": "stubble", "arm_l": "no_hand", "shoes": "trainers",
+			"skin": Look.SKINS[5]},
+	]
+	var row: Array = []
+	for i in people.size():
+		var lk: Dictionary = Look.random(900 + i * 7)
+		lk.merge(people[i], true)
+		var p := Pilot.new()
+		world.add_child(p)
+		p.build_civilian(lk)
+		p.global_position = w + Vector3(float(i) * 1.0 - 1.6, 0, 0)
+		p.pose_idle()
+		row.append(p)
+	await _sculpted(row, mid + Vector3(0, 0.2, -5.4), mid)
+	await _photo(dir, "people_front", mid + Vector3(0, 0.2, -5.4), mid)
+	await _photo(dir, "people_three_q", mid + Vector3(3.0, 0.5, -3.6), mid)
+	for i in row.size():
+		var hd2: Vector3 = (row[i] as Pilot).head.global_position + Vector3(0, 0.11, 0)
+		await _photo(dir, "pface_%d" % i, hd2 + Vector3(0.2, 0.03, -0.55), hd2)
+	print("[body] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --organshot
+## Rounds through a man, by what is inside him (`Organs`): through the head
+## into the brain, the chest into the heart and lungs, the belly into the
+## gut, the thigh into the bone -- each named, each as hard as it should be
+## against the others -- and the bullet camera's picture of one
+## (`WoundView`): --preset=zombies:foot --organshot=DIR (windowed).
+var _os := ""
+
+func tick_organ_shot() -> void:
+	if _os == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _os
+	_os = ""
+	_organ_run(dir)
+
+func _organ_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 20:
+		await world.get_tree().physics_frame
+	world.zombie_land.set_process(false)
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -30)
+	w.y = Sim.height_at(w.x, w.z)
+	var fig := Pilot.new()
+	world.add_child(fig)
+	fig.build_civilian(Look.random(77))
+	fig.global_position = w
+	fig.pose_idle()
+	await world.get_tree().process_frame
+	var bad: Array = []
+	# he faces -Z: shots come from in front of him, along +Z
+	var shots: Array = [
+		["head", fig.head.to_global(Vector3(0, 0.15, 0)), ["brain"]],
+		["chest", fig.torso.to_global(Vector3(-0.03, 0.32, 0)), ["heart"]],
+		["right chest", fig.torso.to_global(Vector3(0.08, 0.36, 0)), ["right lung"]],
+		["belly", fig.hips.to_global(Vector3(0.0, 0.09, 0)), ["small intestine"]],
+		["thigh", fig.leg_r.to_global(Vector3(0, -0.22, 0)), ["right femur"]],
+		["neck", fig.torso.to_global(Vector3(0, 0.52, 0)), ["trachea", "spinal cord (neck)"]],
+		["eye", fig.head.to_global(Vector3(0.031, 0.107, 0)), ["right eye", "brain"]],
+		["shin", fig.shin_l.to_global(Vector3(0, -0.2, 0)), ["left tibia"]],
+	]
+	var ks: Dictionary = {}
+	for sh in shots:
+		var at: Vector3 = sh[1]
+		var r: Vector2 = fig.bullet_hit(at + Vector3(0, 0, -3.0), at + Vector3(0, 0, 1.0))
+		var names: Array = []
+		for p in fig.last_path:
+			names.append(String(p[0]))
+		ks[sh[0]] = r.x
+		print("[organ] %-12s k %.2f  part %-8s through %s" % [sh[0], r.x, fig.last_part, ", ".join(names)])
+		for want in sh[2]:
+			var found := false
+			for nm in names:
+				if String(nm).begins_with(want):
+					found = true
+			if not found:
+				bad.append("%s did not go through the %s" % [sh[0], want])
+	if not (ks["head"] > ks["chest"] and ks["chest"] > ks["right chest"] and ks["right chest"] > ks["thigh"]):
+		bad.append("not brain > heart > lung > thigh")
+	# the same chest round from the side: both lungs, or one and the heart
+	var c2: Vector3 = fig.torso.to_global(Vector3(0, 0.33, -0.02))
+	fig.bullet_hit(c2 + Vector3(-3, 0, 0), c2 + Vector3(1, 0, 0))
+	var through: int = fig.last_path.size()
+	var side_names: Array = []
+	for p in Organs.merged(fig.last_path):
+		side_names.append(String(p[0]))
+	print("[organ] side chest: %d things in its way: %s" % [through, ", ".join(side_names)])
+	# from behind, low on the back beside the spine: the kidney; and in the
+	# middle of the back, the spine
+	var kb: Vector3 = fig.torso.to_global(Vector3(0.062, 0.088, 0))
+	fig.bullet_hit(kb + Vector3(0, 0, 3.0), kb + Vector3(0, 0, -1.0))
+	var kn: Array = []
+	for p in Organs.merged(fig.last_path):
+		kn.append(String(p[0]))
+	print("[organ] back       through %s" % ", ".join(kn))
+	if not ", ".join(kn).contains("kidney"):
+		bad.append("a round into the small of his back beside the spine missed the kidney")
+	var sb: Vector3 = fig.torso.to_global(Vector3(0, 0.30, 0))
+	fig.bullet_hit(sb + Vector3(0, 0, 3.0), sb + Vector3(0, 0, -1.0))
+	var sn: Array = []
+	for p in Organs.merged(fig.last_path):
+		sn.append(String(p[0]))
+	print("[organ] spine      through %s" % ", ".join(sn))
+	if not (", ".join(sn).contains(" vertebra") and ", ".join(sn).contains("spinal cord")):
+		bad.append("a round into the middle of his back missed the spine")
+	# the ribs: a chest round from the side mostly meets one
+	var ribs := 0
+	for i in 10:
+		var rp: Vector3 = fig.torso.to_global(Vector3(0, 0.18 + 0.02 * float(i), -0.02))
+		fig.bullet_hit(rp + Vector3(-3, 0, 0), rp + Vector3(1, 0, 0))
+		for p in fig.last_path:
+			if String(p[0]).contains(" rib "):
+				ribs += 1
+				break
+	print("[organ] ribs met by %d of 10 rounds through the side of the chest" % ribs)
+	if ribs < 3:
+		bad.append("the ribs are hardly there")
+	if through < 3:
+		bad.append("a round through his chest from the side meets fewer than three things")
+	# the picture: the heart shot, from beside the line it took
+	fig.bullet_hit(shots[1][1] + Vector3(0, 0, -3.0), shots[1][1] + Vector3(0, 0, 1.0))
+	var v := WoundView.show_hit(world, fig, ks["chest"])
+	if v == null:
+		bad.append("no X-ray of the wound")
+	else:
+		v.reveal()
+	var mid: Vector3 = fig.torso.to_global(Vector3(0, 0.3, 0))
+	await _photo(dir, "xray_heart", mid + Vector3(0.9, 0.25, -0.9), mid)
+	if is_instance_valid(v):
+		v.queue_free()
+	fig.bullet_hit(shots[0][1] + Vector3(0, 0, -3.0), shots[0][1] + Vector3(0, 0, 1.0))
+	v = WoundView.show_hit(world, fig, ks["head"])
+	v.reveal()
+	var hd: Vector3 = fig.head.to_global(Vector3(0, 0.12, 0))
+	await _photo(dir, "xray_head", hd + Vector3(0.55, 0.1, -0.5), hd)
+	if is_instance_valid(v):
+		v.queue_free()
+	# what he is built of, drawn: his skin off -- with every round above
+	# through him, heavy, and what each broke and tore
+	for sh in shots:
+		var at2: Vector3 = sh[1]
+		fig.bullet_hit(at2 + Vector3(0, 0, -3.0), at2 + Vector3(0, 0, 1.0))
+		Insides.damage(fig, fig.last_path, 260.0)
+	var sx2: Vector3 = fig.torso.to_global(Vector3(0, 0.27, -0.02))
+	fig.bullet_hit(sx2 + Vector3(-3, 0, 0), sx2 + Vector3(1, 0, 0))
+	Insides.damage(fig, fig.last_path, 300.0)
+	var dn := 0
+	for k2 in fig.inner_damage:
+		dn += (fig.inner_damage[k2] as Array).size()
+	print("[organ] damage inside him: %d things, at %s" % [dn, str(fig.inner_damage.keys())])
+	if dn < 8:
+		bad.append("the rounds through him left little inside him")
+	Insides.give(fig)
+	fig.visible = true
+	for mi in fig.find_children("*", "MeshInstance3D", true, false):
+		if String(mi.name) != "Inside":
+			(mi as MeshInstance3D).visible = false
+	for d2 in fig.find_children("*", "Decal", true, false):
+		(d2 as Decal).visible = false
+	var ch: Vector3 = fig.torso.to_global(Vector3(0, 0.25, 0))
+	await _photo(dir, "insides_front", ch + Vector3(0.0, 0.1, -1.5), ch)
+	await _photo(dir, "insides_side", ch + Vector3(1.3, 0.2, -0.5), ch)
+	await _photo(dir, "insides_back", ch + Vector3(0.3, 0.1, 1.5), ch)
+	var th: Vector3 = fig.leg_r.to_global(Vector3(0, -0.22, 0))
+	await _photo(dir, "insides_femur", th + Vector3(0.25, 0.05, -0.45), th)
+	var hd2: Vector3 = fig.head.to_global(Vector3(0, 0.13, 0))
+	await _photo(dir, "insides_skull", hd2 + Vector3(0.15, 0.05, -0.4), hd2)
+	# the bullet camera riding a round on through him, slowed right down: the
+	# chase camera itself, a few frames along the way
+	for mi in fig.find_children("*", "MeshInstance3D", true, false):
+		(mi as MeshInstance3D).visible = String(mi.name) != "Inside"
+	fig.bullet_hit(shots[1][1] + Vector3(0, 0, -3.0), shots[1][1] + Vector3(0, 0, 1.0))
+	var rv := WoundView.show_hit(world, fig, ks["chest"])
+	world.cam.make_current()
+	rv.ride_on(world.cam)
+	var t0: int = Time.get_ticks_msec()
+	var shots_n := 0
+	var rode := false
+	while Time.get_ticks_msec() - t0 < 9000:
+		await world.get_tree().process_frame
+		var el: int = Time.get_ticks_msec() - t0
+		if world.cam.weapon_cam != null:
+			rode = true
+		if shots_n < 4 and el > 500 + shots_n * 900:
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/ride_%d.png" % [dir, shots_n])
+			shots_n += 1
+		if not is_instance_valid(rv):
+			break
+	var took: float = float(Time.get_ticks_msec() - t0) * 0.001
+	print("[organ] ride through him: rode %s, over in %.1f s" % [str(rode), took])
+	if not rode:
+		bad.append("the camera did not ride the round through him")
+	if took < 1.5:
+		bad.append("the ride through him was over too fast to see")
+	print("[organ] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --driveshot
+## The player at the wheel, seen from outside: his own figure (`Look.mine`)
+## in the seat, his hands round the wheel and over to the lever when he
+## changes gear -- --preset=zombies:foot --driveshot=DIR (windowed).
+var _ds := ""
+
+func tick_drive_shot() -> void:
+	if _ds == "" or not is_instance_valid(world.tank) or not world.running:
+		return
+	var dir: String = _ds
+	_ds = ""
+	_drive_run(dir)
+
+func _drive_run(dir: String) -> void:
+	for i in 90:
+		await world.get_tree().physics_frame
+	var t: Tank = world.tank
+	world.zombie_land.set_process(false)
+	t.gunner = false
+	var bad: Array = []
+	t.in_steer = 0.7
+	for i in 30:
+		await world.get_tree().physics_frame
+	var me: Pilot = t.car_guns._me
+	if me == null or not is_instance_valid(me) or not me.visible:
+		bad.append("not himself at the wheel")
+	else:
+		var tg: Array = (t.cockpit as CarCockpit).hand_targets()
+		for h in 2:
+			var hd: Dictionary = me._hand_l if h == 0 else me._hand_r
+			var palm: Vector3 = (hd["palm"] as Node3D).global_position
+			var g: Vector3 = t.global_transform * (tg[h] as Vector3)
+			print("[drive] %s hand %.3f m from its grip" % ["left" if h == 0 else "right", palm.distance_to(g)])
+			if palm.distance_to(g) > 0.08:
+				bad.append("a hand off the wheel")
+	var eye: Vector3 = t.global_transform * Vector3(-1.6, 1.3, -0.6)
+	var at: Vector3 = t.global_transform * Vector3(-0.3, 0.9, -0.3)
+	await _photo(dir, "drive_side", eye, at)
+	await _photo(dir, "drive_front", t.global_transform * Vector3(-0.5, 1.3, -2.4), at)
+	t.in_steer = 0.0
+	t.gear = 2 if t.gear != 2 else 3
+	for i in 6:
+		await world.get_tree().physics_frame
+	await _photo(dir, "drive_shift", t.global_transform * Vector3(0.2, 1.5, -1.6), t.global_transform * Vector3(-0.1, 0.8, 0.0))
+	# from his own eyes, in the seat
+	t.gunner = true
+	t.cam.make_current()
+	for i in 30:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/drive_first.png" % dir)
+	if me != null and is_instance_valid(me):
+		var eye_d: float = me.head.global_position.distance_to(t.cam.global_position)
+		print("[drive] first person: his head %.2f m from the camera, figure shown %s" % [eye_d, str(me.visible)])
+	print("[drive] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --skinshot
+## Men in bent poses -- walking, crouched, sitting, an arm up -- to see the
+## joints: --preset=zombies:foot --skinshot=DIR (windowed); with --noskin,
+## the same as separate parts.
+var _ss := ""
+
+func tick_skin_shot() -> void:
+	if _ss == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _ss
+	_ss = ""
+	_skin_run(dir)
+
+func _skin_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 20:
+		await world.get_tree().physics_frame
+	world.zombie_land.set_process(false)
+	for z in world.zombie_land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -30)
+	w.y = Sim.height_at(w.x, w.z)
+	var figs: Array = []
+	for i in 4:
+		var lk: Dictionary = Look.random(500 + i * 11)
+		lk.merge({"top": ["tee", "tank", "hoodie", "shirt"][i], "bottom": ["jeans", "shorts", "trousers", "jeans"][i],
+			"hat": "none", "dead": false}, true)
+		var f := Pilot.new()
+		world.add_child(f)
+		f.build_civilian(lk)
+		f.global_position = w + Vector3(float(i) * 1.1 - 1.6, 0, 0)
+		figs.append(f)
+	var bad: Array = []
+	for i in 4:
+		(figs[0] as Pilot).pose_walk(0.3)
+		(figs[1] as Pilot).pose_crouch(0.0, false)
+		(figs[2] as Pilot).pose_seated()
+		var p3: Pilot = figs[3]
+		p3.pose_idle()
+		p3._rot(p3.arm_r, 0.4, 0.0, -2.4)
+		p3._rot(p3.fore_r, 1.4, 0.0, 0.0)
+		p3._rot(p3.arm_l, 1.2, 0.0, 0.3)
+		p3._rot(p3.fore_l, 1.6, 0.0, 0.0)
+		await world.get_tree().process_frame
+	var mid: Vector3 = w + Vector3(0, 0.9, 0)
+	# up close, and the time it takes to work out their parts (one a frame)
+	var near_cam := Camera3D.new()
+	world.add_child(near_cam)
+	near_cam.global_position = mid + Vector3(2.2, 0.5, -3.4)
+	near_cam.look_at(mid)
+	near_cam.make_current()
+	var frames := 0
+	while frames < 240:
+		frames += 1
+		await world.get_tree().process_frame
+		var n_on := 0
+		for f in figs:
+			if (f as Pilot)._skinned:
+				n_on += 1
+		if n_on == figs.size():
+			break
+	print("[skin] all skinned after %d frames" % frames)
+	near_cam.queue_free()
+	await _photo(dir, "skin_three_q", mid + Vector3(2.2, 0.5, -3.4), mid)
+	var skinned := 0
+	for f in figs:
+		if (f as Pilot)._skinned:
+			skinned += 1
+	print("[skin] %d of %d drawn skinned up close (skinning %s)" % [skinned, figs.size(), str(Pilot.skinning)])
+	if Pilot.skinning and skinned < figs.size():
+		bad.append("not all of them skinned up close")
+	await _photo(dir, "skin_side", mid + Vector3(4.2, 0.2, 0.0), mid)
+	var sh: Vector3 = (figs[3] as Pilot).torso.global_position + Vector3(0, 0.45, 0)
+	await _photo(dir, "skin_shoulder", sh + Vector3(0.5, 0.1, -0.9), sh)
+	# what it costs: building one, and keeping one posed
+	var f0: Pilot = figs[1]
+	f0._set_skinned(false)
+	BodySkin._parts.clear()
+	var tc: int = Time.get_ticks_usec()
+	var pl: Array = BodySkin.plan(f0)
+	var slow := 0
+	for pp in BodySkin.missing(pl):
+		var ta: int = Time.get_ticks_usec()
+		BodySkin.prepare(pp)
+		slow = maxi(slow, Time.get_ticks_usec() - ta)
+	var cold: Array = BodySkin.build(f0, pl)
+	print("[skin] the slowest part to work out: %.1f ms" % (float(slow) / 1000.0))
+	print("[skin] building one, nothing kept: %.1f ms" % (float(Time.get_ticks_usec() - tc) / 1000.0))
+	if not cold.is_empty():
+		(cold[0] as Node).free()
+	var t0: int = Time.get_ticks_usec()
+	var made: Array = BodySkin.build(f0)
+	var t1: int = Time.get_ticks_usec()
+	for i in 100:
+		BodySkin.pose(f0, f0._skel, f0._skin_joints)
+	var t2: int = Time.get_ticks_usec()
+	var nv: int = (made[1] as MeshInstance3D).mesh.surface_get_array_len(0) if not made.is_empty() else 0
+	print("[skin] %d vertices in the first surface" % nv)
+	print("[skin] building one from kept parts: %.1f ms; posing one: %.0f us a frame" % [float(t1 - t0) / 1000.0, float(t2 - t1) / 100.0])
+	if not made.is_empty():
+		(made[0] as Node).free()
+	# and far off, back to the parts
+	var far_cam := Camera3D.new()
+	world.add_child(far_cam)
+	far_cam.global_position = mid + Vector3(0, 5, -60)
+	far_cam.look_at(mid)
+	far_cam.make_current()
+	for i in 40:
+		await world.get_tree().process_frame
+	var still := 0
+	for f in figs:
+		if (f as Pilot)._skinned:
+			still += 1
+	print("[skin] from 60 m: %d still skinned" % still)
+	if still > 0:
+		bad.append("still skinned from 60 m")
+	print("[skin] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --skinperf
+## What a crowd up close costs drawn skinned (`BodySkin`) against drawn as
+## parts: N people walking in front of the camera, all within reach of the
+## skin, timed over some seconds -- --preset=zombies:foot --skinperf=N
+## (windowed), then again with --noskin.
+var _sp := 0
+
+func tick_skin_perf() -> void:
+	if _sp <= 0 or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var n: int = _sp
+	_sp = 0
+	_skin_perf_run(n)
+
+func _skin_perf_run(n: int) -> void:
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 20:
+		await world.get_tree().physics_frame
+	world.zombie_land.set_process(false)
+	for z in world.zombie_land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -40)
+	w.y = Sim.height_at(w.x, w.z)
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.global_position = w + Vector3(0, 1.7, 14)
+	cam.look_at(w + Vector3(0, 1.0, 0))
+	cam.make_current()
+	var figs: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	for i in n:
+		var f := Pilot.new()
+		world.add_child(f)
+		f.build_civilian(Look.random(1000 + i))
+		var a: float = rng.randf_range(-0.7, 0.7)
+		var r: float = rng.randf_range(4.0, 22.0)
+		f.global_position = Vector3(w.x + sin(a) * r, w.y, w.z + 14.0 - cos(a) * r)
+		f.global_position.y = Sim.height_at(f.global_position.x, f.global_position.z)
+		f.rotation.y = rng.randf() * TAU
+		figs.append(f)
+	# walking, every frame, while the skins are worked out
+	var t := 0.0
+	var settle := 0
+	while settle < 600:
+		settle += 1
+		t += 0.016
+		for f in figs:
+			(f as Pilot).pose_walk(t + float(f.get_instance_id() % 97) * 0.1)
+		await world.get_tree().process_frame
+		var on := 0
+		for f in figs:
+			if (f as Pilot)._skinned:
+				on += 1
+		if not Pilot.skinning or on == figs.size():
+			break
+	var skinned := 0
+	var tasks := 0
+	for f in figs:
+		if (f as Pilot)._skinned:
+			skinned += 1
+		if (f as Pilot)._sc_task >= 0:
+			tasks += 1
+	print("[skinperf] sculpting now %d (static), %d of these with a task" % [Pilot._sculpting, tasks])
+	var done0: int = Pilot.sculpts_done
+	# then timed
+	var frames := 0
+	var t0: int = Time.get_ticks_usec()
+	var proc := 0.0
+	var draws := 0.0
+	while frames < 400:
+		frames += 1
+		t += 0.016
+		for f in figs:
+			(f as Pilot).pose_walk(t + float(f.get_instance_id() % 97) * 0.1)
+		await world.get_tree().process_frame
+		proc += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+		draws += Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+	var ms: float = float(Time.get_ticks_usec() - t0) / 1000.0 / float(frames)
+	print("[skinperf] %d people, %d skinned (skinning %s), after %d frames: %.2f ms a frame, process %.2f ms, %.0f draw calls" % [
+		n, skinned, str(Pilot.skinning), settle, ms, proc / float(frames), draws / float(frames)])
+	print("[skinperf] %d sculpts while timed" % (Pilot.sculpts_done - done0))
+	print("[skinperf] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --faceshot
+## Faces up close on the character screen's stage, front, three-quarter and
+## side, for several people: --faceshot=DIR (windowed).
+var _fs := ""
+
+func tick_face_shot() -> void:
+	if _fs == "" or world.menu == null or not world.menu.is_inside_tree():
+		return
+	var dir: String = _fs
+	_fs = ""
+	_face_run(dir)
+
+func _face_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	for i in 30:
+		await world.get_tree().process_frame
+	var cs: CharacterScreen = world.menu.open_character()
+	cs._drag = true
+	cs._face_view = true
+	var seeds: Array = [4242, 11, 23, 77, 31]
+	for n in seeds.size():
+		# the last of them one of the dead
+		cs.look = Look.random(int(seeds[n]), n == 4)
+		cs.look["hat"] = "none"
+		cs.look["glasses"] = false
+		cs._dirty = true
+		var was: Node = cs._fig
+		for i in 240:
+			await world.get_tree().process_frame
+			if is_instance_valid(cs._fig) and cs._fig != was and cs._fig._skinned:
+				break
+		if is_instance_valid(cs._fig):
+			print("[face] %d: skinned %s, sculpted head parts %d, style %s beard %s" % [n, str(cs._fig._skinned),
+				cs._fig._head_sculpt.size(), cs.look["hair_style"], cs.look["beard"]])
+			var shown: Array = []
+			for c in cs._fig.head.get_children():
+				if c is VisualInstance3D and (c as VisualInstance3D).is_visible_in_tree():
+					shown.append(String(c.name) + ("*" if c.has_meta("headpart") else ""))
+			var ez: Array = []
+			for c in cs._fig.head.get_children():
+				if c.has_meta("eye_z"):
+					ez.append("%.4f" % (c as Node3D).position.z)
+			print("[face]    eyes at z %s" % ", ".join(ez))
+		for v in 3:
+			cs._spin = [0.0, 0.6, PI * 0.5][v]
+			cs._frame()
+			for i in 6:
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			var img: Image = cs._vp.get_texture().get_image()
+			img.save_png("%s/face_%d_%d.png" % [dir, n, v])
+		# the clothes: the chest and the sleeves, the trousers and the shoes
+		if is_instance_valid(cs._fig):
+			var hy: float = cs._fig.head.global_position.y
+			for v2 in 2:
+				cs._spin = 0.0
+				cs._focus_xz = Vector2.ZERO
+				cs._focus_y = hy - 0.42 if v2 == 0 else 0.25
+				cs._dist = 1.0 if v2 == 0 else 1.1
+				cs._orbit = 0.45
+				cs._tilt = 0.08
+				cs._place()
+				for i in 6:
+					await world.get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				cs._vp.get_texture().get_image().save_png("%s/%s_%d.png" % [dir, ["torso", "feet"][v2], n])
+		# the hands and the wrists, up close
+		if is_instance_valid(cs._fig) and not cs._fig._hand_r.is_empty():
+			var hp: Vector3 = (cs._fig._hand_r["palm"] as Node3D).global_position
+			cs._spin = 0.0
+			cs._focus_y = hp.y
+			cs._focus_xz = Vector2(hp.x, hp.z)
+			cs._dist = 0.45
+			cs._orbit = 0.5
+			cs._tilt = 0.1
+			cs._place()
+			for i in 6:
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			cs._vp.get_texture().get_image().save_png("%s/hand_%d.png" % [dir, n])
+			cs._face_view = true
+		if n == 0:
+			cs._spin = 0.0
+			cs._frame()
+			var hide: Array = ["SculptHair", "SculptFace"]
+			for hn in hide:
+				var nd: Node = cs._fig.head.get_node_or_null(hn)
+				if nd != null:
+					(nd as Node3D).visible = false
+				for i in 4:
+					await world.get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				cs._vp.get_texture().get_image().save_png("%s/face_0_no_%s.png" % [dir, hn])
+	print("[face] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --woundshot
+## What rounds and blasts leave on a body (`Wounds`): rifle rounds through
+## one man, a .50 through another, a shotgun up close, a blast; photographed
+## front and back once the holes are carved, and the .50's man then fallen,
+## his body going with him into the ragdoll -- --preset=zombies:foot
+## --woundshot=DIR (windowed).
+var _ws := ""
+
+func tick_wound_shot() -> void:
+	if _ws == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _ws
+	_ws = ""
+	_wound_run(dir)
+
+func _wound_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	for i in 20:
+		await world.get_tree().physics_frame
+	world.zombie_land.set_process(false)
+	for z in world.zombie_land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -30)
+	w.y = Sim.height_at(w.x, w.z)
+	var figs: Array = []
+	for i in 4:
+		var lk: Dictionary = Look.random(700 + i * 3)
+		lk.merge({"top": "tee", "hat": "none", "dead": false, "hunch": 0.0}, true)
+		var f := Pilot.new()
+		world.add_child(f)
+		f.build_civilian(lk)
+		f.global_position = w + Vector3(float(i) * 1.1 - 1.65, 0, 0)
+		f.pose_idle()
+		figs.append(f)
+	var mid: Vector3 = w + Vector3(0, 1.1, 0)
+	await _sculpted(figs, mid + Vector3(0, 0.2, -4.4), mid)
+	var bad: Array = []
+	# from in front of them, along +Z (they face -Z)
+	var a: Pilot = figs[0]
+	for k in 5:
+		var c: Vector3 = a.torso.to_global(Vector3(randf_range(-0.1, 0.1), randf_range(0.1, 0.4), 0))
+		a.bullet_hit(c + Vector3(0, 0, -5), c + Vector3(0, 0, 1))
+		Wounds.shot(a, a.last_entry, Vector3(0, 0, 1), 26.0, false, true, 40.0)
+	# and one through his head, from the side
+	var hp: Vector3 = a.head.to_global(Vector3(0, 0.14, 0))
+	a.bullet_hit(hp + Vector3(-5, 0, 0), hp + Vector3(1, 0, 0))
+	Wounds.shot(a, a.last_entry, Vector3(1, 0, 0), 140.0 * 2.5, false, true, 300.0)
+	var b: Pilot = figs[1]
+	var cb: Vector3 = b.torso.to_global(Vector3(0.05, 0.3, 0))
+	b.bullet_hit(cb + Vector3(0, 0, -5), cb + Vector3(0, 0, 1))
+	Wounds.shot(b, b.last_entry, Vector3(0, 0, 1), 140.0 * 2.5, false, true, 300.0)
+	var c2: Pilot = figs[2]
+	for k in 9:
+		var cc: Vector3 = c2.torso.to_global(Vector3(randf_range(-0.06, 0.06), 0.25 + randf_range(-0.06, 0.06), 0))
+		c2.bullet_hit(cc + Vector3(0, 0, -5), cc + Vector3(0, 0, 1))
+		Wounds.shot(c2, c2.last_entry, Vector3(0, 0, 1), 13.0, true, false, 2.0)
+	var d: Pilot = figs[3]
+	Wounds.blast(d, d.global_position + Vector3(0.3, 1.0, -1.0), 0.85)
+	var marks := 0
+	var holes := 0
+	for f in figs:
+		marks += (f as Pilot).marks.size()
+		holes += (f as Pilot).holes.size()
+	print("[wound] %d marks, %d holes" % [marks, holes])
+	if marks < 10 or holes < 3:
+		bad.append("too few marks or holes")
+	# the holes carved: wait for every one of them to be sculpted again, a
+	# camera on them (nobody is sculpted again out of sight)
+	var wcam := Camera3D.new()
+	world.add_child(wcam)
+	wcam.global_transform = Transform3D(Basis.looking_at(Vector3(0, 0, 1)), mid + Vector3(0, 0.1, -3.2))
+	wcam.make_current()
+	for i in 300:
+		await world.get_tree().process_frame
+		var pending := false
+		for f in figs:
+			if (f as Pilot)._resculpt or (f as Pilot)._sc_task >= 0:
+				pending = true
+		if not pending:
+			print("[wound] carved after %d frames" % i)
+			break
+	for f in figs:
+		var p: Pilot = f
+		print("[wound]   resculpt %s task %d skinned %s near %s sculpting %d" % [str(p._resculpt), p._sc_task,
+			str(p._skinned), str(p._skin_near()), Pilot._sculpting])
+	wcam.queue_free()
+	# a decal on the ground beside them, big: are decals drawn at all
+	var td := Decal.new()
+	td.texture_albedo = Wounds.texture("exit", 0)
+	td.size = Vector3(1.5, 1.0, 1.5)
+	world.add_child(td)
+	td.global_position = w + Vector3(-2.8, 0.0, 0.0)
+	var m0: Decal = (figs[0] as Pilot).marks[0]
+	print("[wound] a mark: at %s, %s from his chest, size %s, visible %s" % [str(m0.global_position),
+		str(m0.global_position - (figs[0] as Pilot).torso.global_position), str(m0.size), str(m0.is_visible_in_tree())])
+	await _photo(dir, "wounds_front", mid + Vector3(0, 0.1, -3.2), mid)
+	await _photo(dir, "wounds_back", mid + Vector3(0, 0.1, 3.2), mid)
+	var bc: Vector3 = b.torso.to_global(Vector3(0, 0.3, 0))
+	await _photo(dir, "wound_50_back", bc + Vector3(0.3, 0.1, 0.9), bc)
+	await _photo(dir, "wound_shotgun", c2.torso.to_global(Vector3(0, 0.25, 0)) + Vector3(0.2, 0.1, -0.8),
+		c2.torso.to_global(Vector3(0, 0.25, 0)))
+	var ah: Vector3 = a.head.to_global(Vector3(0, 0.13, 0))
+	await _photo(dir, "wound_head", ah + Vector3(0.6, 0.05, -0.3), ah)
+	await _photo(dir, "wound_blast", d.torso.to_global(Vector3(0, 0.25, 0)) + Vector3(0.6, 0.2, -0.9),
+		d.torso.to_global(Vector3(0, 0.25, 0)))
+	# and down: the .50's man into a ragdoll, his body with him
+	var rd := Ragdoll.new()
+	rd.dress_as(b)
+	var took: bool = rd._sk != null
+	rd.spawn_from(b.global_transform, Vector3(0, 0, 1.5))
+	world.add_child(rd)
+	b.queue_free()
+	print("[wound] the ragdoll took his sculpted body: %s" % str(took))
+	if not took:
+		bad.append("the ragdoll did not take his body")
+	for i in 90:
+		await world.get_tree().physics_frame
+	var rp: Vector3 = (rd.bodies["torso"] as Node3D).global_position if rd.bodies.has("torso") else w
+	await _photo(dir, "wound_ragdoll", rp + Vector3(1.0, 1.0, -1.2), rp)
+	print("[wound] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --siteshot
+## The building site in a street-fight town: the crane, the scaffolding and
+## what stands round them, photographed -- --preset=cqb:foot --siteshot=DIR.
+var _sts := ""
+var _sts_t := 0
+
+func tick_site_shot() -> void:
+	if _sts == "" or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_sts_t += 1
+	if _sts_t < 200:
+		return
+	var dir: String = _sts
+	_sts = ""
+	_site_run(dir)
+
+func _site_run(dir: String) -> void:
+	var ts: TownSet = null
+	for n in world.get_tree().get_nodes_in_group("town_sets"):
+		ts = n
+	if ts == null:
+		for n in world.find_children("*", "TownSet", true, false):
+			ts = n
+	var spots: Array = []
+	if ts != null:
+		if not ts.crane.is_empty() and is_instance_valid(ts.crane["mesh"]):
+			spots.append((ts.crane["mesh"] as Node3D).global_position)
+		for sc in ts.scaffolds:
+			spots.append(sc[0])
+	print("[site] %d spots" % spots.size())
+	if ts != null:
+		for sc in ts.scaffolds:
+			var id: int = int(sc[5])
+			var hv: Vector2 = Obstacles.half_of(id)
+			print("[site] scaffold on block %d: half %s, top %.1f, opened %s, looked %s" % [id, str(hv),
+				Obstacles.top_of(id), str(ts._opened.has(id)), str(ts._looked.has(id))])
+		print("[site] stats %s" % str(ts.stats))
+	for i in mini(spots.size(), 4):
+		var p: Vector3 = spots[i]
+		await _photo(dir, "site_%d" % i, p + Vector3(9, 5, 9), p + Vector3(0, 2, 0))
+	# a ruin: shot up, and a blast against it
+	if ts != null and not ts.ruin_shells.is_empty():
+		var rs: BuildingShell = ts.ruin_shells[0]
+		print("[site] ruin at %s" % str(rs.block_at))
+		# the longest wall running across x, at its middle
+		var best_p: Array = []
+		for pp in rs.storeys[0]["parts"]:
+			var sz: Vector3 = pp[0]
+			if sz.x > sz.z and (best_p.is_empty() or sz.x > (best_p[0] as Vector3).x):
+				best_p = pp
+		var p0: Vector3 = rs.frame * (best_p[1] as Vector3)
+		await _photo(dir, "ruin_before", p0 + Vector3(0, 0.6, -7), p0)
+		for k in 30:
+			var aim: Vector3 = p0 + Vector3(randf_range(-1.2, 1.2) - 1.8, randf_range(-0.8, 0.8), 0)
+			var tb := Effects.bullet(world, aim + Vector3(0, 0, -8), Vector3(0, 0, 900), world.walker, 26.0, 0, 1.0, 1.0, 0.0011, 0.0)
+			tb.chip = 1.0
+			await world.get_tree().physics_frame
+		for k in 4:
+			var aim2: Vector3 = p0 + Vector3(1.8 + randf_range(-0.4, 0.4), randf_range(-0.5, 0.5), 0)
+			var th := Effects.bullet(world, aim2 + Vector3(0, 0, -8), Vector3(0, 0, 900), world.walker, 110.0, 0, 1.0, 1.0, 0.0011, 1.0)
+			th.chip = 3.0
+			await world.get_tree().physics_frame
+		var bat: Vector3 = p0 + Vector3(0, -0.4, -0.6)
+		var bl: int = TownSet.facade_blast(bat, 2.6)
+		Effects.explosion(world, bat, 2.6)
+		for i in 60:
+			await world.get_tree().physics_frame
+		var parts: Array = rs.storeys[0]["parts"]
+		var broken := 0
+		var out := 0
+		for pp in parts:
+			var f: Dictionary = BuildingShell._frac_of(pp)
+			if not f.is_empty():
+				broken += 1
+				for c in f["ch"]:
+					if not bool(c[0]):
+						out += 1
+		print("[site] ruin: %d walls, %d broken up, %d pieces out, %d bays to the blast" % [parts.size(), broken, out, bl])
+		await _photo(dir, "ruin_after", p0 + Vector3(0, 0.6, -7), p0)
+		await _photo(dir, "ruin_blast", p0 + Vector3(4, 2, -6), p0)
+	print("[site] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --shotshot
+## Shotgun loads into men, by the pattern: 00 buck and birdshot, from a
+## metre and from eight -- one torn crater close up, a spread of wounds
+## further off; birdshot a peppering past a room:
+## --preset=zombies:foot --shotshot=DIR (windowed).
+var _shs := ""
+
+func tick_shot_shot() -> void:
+	if _shs == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _shs
+	_shs = ""
+	_shot_shot_run(dir)
+
+func _shot_shot_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	world.zombie_land.set_process(false)
+	for z in world.zombie_land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	world.zombie_land.zombies.clear()
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -6)
+	var cases: Array = [["buck", 0.0084, 13.0, 9, 1.0], ["buck", 0.0084, 13.0, 9, 8.0],
+		["bird", 0.0024, 1.75, 30, 1.0], ["bird", 0.0024, 1.75, 30, 8.0]]
+	var figs: Array = []
+	for i in cases.size():
+		var fig := Pilot.new()
+		world.add_child(fig)
+		var lk: Dictionary = Look.random(500 + i)
+		lk["top"] = "tee"
+		fig.build_civilian(lk)
+		var at: Vector3 = w + Vector3((float(i) - 1.5) * 1.6, 0, 0)
+		at.y = Sim.height_at(at.x, at.z)
+		fig.global_position = at
+		fig.rotation.y = PI
+		fig.pose_idle()
+		figs.append(fig)
+	var mid: Vector3 = w + Vector3(0, 1.2, 0)
+	await _sculpted(figs, mid + Vector3(0, 0.3, 4.0), mid)
+	var bad: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	# the loads, as the bench fits them: balls, their size, their reach
+	for ld in Firearm.LOADS:
+		var fg: Dictionary = Firearm.fitted("shotgun", {"sight": "irons", "choke": "none", "load": ld})
+		print("[shot] %s: %d balls of %.1f mm, %.1f damage each, reach %.0f m, pen %.2f" % [ld, int(fg["pellets"]),
+			float(fg.get("ball_d", 0.0)) * 1000.0, float(fg["dmg"]), float(fg["reach"]), Firearm.pen_of(fg)])
+	var fb: Dictionary = Firearm.fitted("shotgun", {"load": "bird"})
+	var f0: Dictionary = Firearm.fitted("shotgun", {"load": "buck"})
+	var fs: Dictionary = Firearm.fitted("shotgun", {"slug": true})
+	if int(fb["pellets"]) <= int(f0["pellets"]) or float(fb["ball_d"]) >= float(f0["ball_d"]):
+		bad.append("birdshot is not more, smaller balls")
+	if int(fs["pellets"]) != 1 or String(fs["load"]) != "slug":
+		bad.append("an old loadout ticked for slugs does not load slugs")
+	for i in cases.size():
+		var c: Array = cases[i]
+		var fig: Pilot = figs[i]
+		var aim: Vector3 = fig.torso.to_global(Vector3(0, 0.27, 0))
+		var face: Vector3 = (aim - fig.global_position)
+		face.y = 0.0
+		var muzzle: Vector3 = aim + (-fig.global_basis.z).normalized() * float(c[4])
+		var fwd: Vector3 = (aim - muzzle).normalized()
+		var bs := Basis.looking_at(fwd, Vector3.UP)
+		var hits := 0
+		for k in int(c[3]):
+			var a: float = rng.randf() * TAU
+			var r: float = sqrt(rng.randf()) * 0.044 * (1.15 if c[0] == "bird" else 1.0)
+			var d: Vector3 = (bs * Vector3(cos(a) * r, sin(a) * r, -1.0)).normalized()
+			# as `Tracer` does when one meets a man: where on him, then the wound
+			var far_end: Vector3 = muzzle + d * (float(c[4]) + 2.0)
+			var hv: Vector2 = fig.bullet_hit(muzzle, far_end)
+			if hv.x > 0.0:
+				hits += 1
+				var where: Vector3 = muzzle.lerp(far_end, hv.y)
+				Wounds.shot(fig, where, d, float(c[2]), true, false, float(c[4]), float(c[1]))
+				Insides.damage(fig, fig.last_path, float(c[2]))
+		for f in 30:
+			await world.get_tree().physics_frame
+		var biggest := 0.0
+		for h in fig.holes:
+			biggest = maxf(biggest, float(h[3]))
+		print("[shot] %s from %.0f m: %d of %d balls into him, %d holes, the biggest %.1f cm across, %d marks" % [c[0],
+			c[4], hits, c[3], fig.holes.size(), biggest * 200.0, fig.marks.size()])
+		for h in fig.holes:
+			print("[shot]   hole %s at %s r %.3f depth %.3f" % [h[0], str(h[1]), h[3], h[4]])
+		if c[0] == "buck" and float(c[4]) < 2.0 and biggest < 0.025:
+			bad.append("buckshot from a metre made no crater")
+		if c[0] == "buck" and float(c[4]) > 5.0 and fig.holes.size() < 3:
+			bad.append("buckshot from eight metres made no spread of holes")
+		if c[0] == "bird" and float(c[4]) > 5.0 and fig.holes.size() > 0:
+			bad.append("birdshot from eight metres carved holes")
+		if c[0] == "bird" and float(c[4]) > 5.0 and fig.marks.size() * 3 > hits:
+			bad.append("birdshot from eight metres left a mark a ball")
+	for i in 120:
+		await world.get_tree().process_frame
+	for i in figs.size():
+		var fg: Pilot = figs[i]
+		var ch: Vector3 = fg.torso.to_global(Vector3(0, 0.27, 0))
+		await _photo(dir, "shot_%s_%dm" % [cases[i][0], int(cases[i][4])], ch + (-fg.global_basis.z).normalized() * 0.9
+			+ Vector3(0, 0.05, 0), ch)
+	print("[shot] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --clothshot
+## Clothes as layers over the body: a skirt, a dress, trousers with a belt,
+## front and side: --preset=zombies:foot --clothshot=DIR (windowed).
+var _cls := ""
+
+func tick_cloth_shot() -> void:
+	if _cls == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _cls
+	_cls = ""
+	_cloth_run(dir)
+
+func _cloth_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	world.zombie_land.set_process(false)
+	for z in world.zombie_land.zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	world.zombie_land.zombies.clear()
+	var w: Vector3 = world.walker.global_position + Vector3(0, 0, -6)
+	var dress: Array = [["skirt", true], ["dress", true], ["trousers", false]]
+	var figs: Array = []
+	for i in dress.size():
+		var fig := Pilot.new()
+		world.add_child(fig)
+		var lk: Dictionary = Look.random(700 + i * 13)
+		lk["female"] = dress[i][1]
+		if dress[i][0] == "dress":
+			lk["top"] = "dress"
+			lk["bottom"] = "skirt"
+		else:
+			lk["top"] = "tee"
+			lk["bottom"] = dress[i][0]
+		lk["belt"] = dress[i][0] == "trousers"
+		lk["tie"] = false
+		# one build for all three: what differs is the sex
+		lk["bulk"] = 1.0
+		lk["fat"] = 0.3
+		lk["mus"] = 0.35
+		lk["height"] = 1.0
+		lk["hunch"] = 0.0
+		fig.build_civilian(lk)
+		var at: Vector3 = w + Vector3((float(i) - 1.0) * 1.2, 0, 0)
+		at.y = Sim.height_at(at.x, at.z)
+		fig.global_position = at
+		fig.rotation.y = PI
+		fig.pose_idle()
+		figs.append(fig)
+	var mid: Vector3 = w + Vector3(0, 0.8, 0)
+	await _sculpted(figs, mid + Vector3(0, 0.2, 4.0), mid)
+	var front: Vector3 = -(figs[0] as Pilot).global_basis.z.normalized()
+	await _photo(dir, "cloth_front", mid + front * 3.2 + Vector3(0, 0.1, 0), mid)
+	var side: Vector3 = front.cross(Vector3.UP).normalized()
+	await _photo(dir, "cloth_side", mid + side * 4.5 + front * 0.6, mid)
+	var low: Vector3 = (figs[0] as Pilot).global_position + Vector3(0, 0.55, 0)
+	await _photo(dir, "cloth_skirt_close", low + front * 1.2 + Vector3(0, 0.1, 0), low)
+	# swung: as if she had stopped short from a run
+	var sk: Pilot = figs[0]
+	var ok_mi: bool = is_instance_valid(sk._body_mi)
+	print("[cloth] her sculpted body for the swing: %s" % str(ok_mi))
+	if ok_mi:
+		sk.set_process(false)
+		sk._body_mi.set_instance_shader_parameter("lag", sk._body_mi.global_basis.inverse() * (front * 0.10))
+		await _photo(dir, "cloth_swing", mid + side * 4.5 + front * 0.6, mid)
+		sk.set_process(true)
+	print("[cloth] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --flashshot
+## Muzzle flashes, rifle to howitzer, side on and from behind the gun, and a
+## cannon tracer in flight: --preset=zombies:foot --flashshot=DIR (windowed).
+var _fls := ""
+
+func tick_flash_shot() -> void:
+	if _fls == "" or not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	var dir: String = _fls
+	_fls = ""
+	_flash_run(dir)
+
+func _flash_run(dir: String) -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+	world.zombie_land.set_process(false)
+	var base: Vector3 = world.walker.global_position + Vector3(0, 0, -30)
+	base.y = Sim.height_at(base.x, base.z) + 2.5
+	var sizes := [0.045, 0.6, 1.1, 1.7, 2.6]
+	var fwd := Vector3(1, 0, 0)
+	# spaced across z, firing along x, and each frozen in the middle of its
+	# life: seen from over them, and from behind the guns
+	for view in [["side", Vector3(3.0, 16.0, 0.5)], ["behind", Vector3(-9.0, 1.5, 0.0)]]:
+		for i in sizes.size():
+			var at: Vector3 = base + Vector3(0, 0, (float(i) - 2.0) * 3.0)
+			Effects.muzzle_flash(world, at, fwd, float(sizes[i]))
+		for i in 2:
+			await world.get_tree().process_frame
+		for n in world.get_children():
+			if n is Effects.Flash or n is Effects.Boom:
+				n.set_process(false)
+		await _photo(dir, "flash_" + String(view[0]), base + (view[1] as Vector3), base + Vector3(3.0, 0, 0))
+		for n in world.get_children():
+			if n is Effects.Flash or n is Effects.Boom:
+				n.set_process(true)
+		for i in 90:
+			await world.get_tree().process_frame
+	# a cannon shell and a machine gun round, across the view, held still
+	var sky: Vector3 = base + Vector3(0, 30, 0)
+	var t1 := Effects.tracer(world, sky + Vector3(-60, 0, -3), Vector3(1000, 0, 0), world.walker, 1.0, 1)
+	var t2 := Effects.mg_round(world, sky + Vector3(-60, 0, 3), Vector3(850, 0, 0), world.walker, 1.0, 1)
+	for i in 4:
+		await world.get_tree().physics_frame
+	for tt in [t1, t2]:
+		if is_instance_valid(tt):
+			(tt as Node).set_physics_process(false)
+	var mid: Vector3 = (t1.global_position + t2.global_position) * 0.5 if is_instance_valid(t1) and is_instance_valid(t2) else sky
+	print("[flash] tracers alive %s %s" % [str(is_instance_valid(t1)), str(is_instance_valid(t2))])
+	await _photo(dir, "tracers", mid + Vector3(0, 1.0, 22.0), mid)
+	print("[flash] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --rangebodies
+## The firing range's lane of bodies: there, shot, down, and up again --
+## --preset=range:f16 --rangebodies=DIR (windowed).
+var _rb := ""
+var _rb_t := 0
+
+func tick_range_bodies() -> void:
+	if _rb == "" or not is_instance_valid(world.firing_range) or not is_instance_valid(world.walker):
+		return
+	_rb_t += 1
+	if _rb_t < 120:
+		return
+	var dir: String = _rb
+	_rb = ""
+	_range_bodies_run(dir)
+
+func _range_bodies_run(dir: String) -> void:
+	var fr: FiringRange = world.firing_range
+	var bad: Array = []
+	# the class picker up over the range when it opens: out of the pictures
+	if is_instance_valid(world.deploy_ui):
+		world.deploy_ui.visible = false
+	print("[rbody] %d bodies standing" % fr.bodies.size())
+	if fr.bodies.size() != 9:
+		bad.append("not nine bodies")
+	var first: Node3D = fr.bodies[0]
+	var mid: Vector3 = first.global_position + Vector3(0, 1.1, 0)
+	var eye: Vector3 = world.walker.global_position + Vector3(0, 1.6, 0)
+	await _sculpted(fr.bodies.slice(0, 3).map(func(b: Node) -> Node: return (b as Soldier).body), eye + (mid - eye) * 0.6, mid)
+	await _photo(dir, "range_bodies", eye + (mid - eye) * 0.55, mid)
+	# a round into the chest of each of the nearest three
+	var down0: int = 0
+	for i in 3:
+		var b: Soldier = fr.bodies[i]
+		var c: Vector3 = b.body.torso.to_global(Vector3(0, 0.3, 0))
+		var t := Effects.bullet(world, eye, (c - eye).normalized() * 900.0, world.walker, 64.0, 0, 1.0, 1.0, 0.0011, 0.6)
+		t.chip = 1.0
+	for i in 40:
+		await world.get_tree().physics_frame
+	var standing := 0
+	for b in fr.bodies:
+		if is_instance_valid(b) and (b as Soldier).alive:
+			standing += 1
+	print("[rbody] after three rounds: %d of them standing, %d down" % [standing, 9 - standing])
+	down0 = 9 - standing
+	if down0 < 1:
+		bad.append("nobody went down")
+	await _photo(dir, "range_hit", eye + (mid - eye) * 0.75, mid + Vector3(0, -0.8, 0))
+	# a .50 into the thigh of one still standing and the chest of another:
+	# the leg off the one, holes through the other, in the bodies they fall as
+	var tall: Array = []
+	for b in fr.bodies:
+		if is_instance_valid(b) and (b as Soldier).alive and (b as Soldier).body._skinned:
+			tall.append(b)
+	var aims: Array = []
+	if tall.size() >= 2:
+		aims = [(tall[0] as Soldier).body.leg_r.to_global(Vector3(0, -0.2, 0)),
+			(tall[1] as Soldier).body.torso.to_global(Vector3(0, 0.3, 0))]
+	var before: Array = Ragdoll.live.duplicate()
+	for at in aims:
+		var t2 := Effects.bullet(world, eye, ((at as Vector3) - eye).normalized() * 853.0, world.walker, 240.0, 0, 1.0, 3.5,
+			0.0011, 1.7)
+		t2.chip = 1.0
+	for i in 60:
+		await world.get_tree().physics_frame
+	var fresh: Array = []
+	for r in Ragdoll.live:
+		if not before.has(r) and is_instance_valid(r):
+			fresh.append(r)
+	var legs_off := 0
+	var holed := 0
+	for r in fresh:
+		var rd: Ragdoll = r
+		if not rd.lost.is_empty():
+			legs_off += 1
+		if not rd.holes.is_empty():
+			holed += 1
+		print("[rbody] .50 ragdoll: lost %s, %d holes, sculpting again %s" % [str(rd.lost), rd.holes.size(),
+			str(rd._rs_task >= 0)])
+	if aims.size() == 2 and legs_off < 1:
+		bad.append("a .50 into the thigh did not take the leg off")
+	if aims.size() == 2 and holed < 1:
+		bad.append("the bodies they fell as have no holes from the .50")
+	# and the dead, lying, shot again with a rifle: wounded, opened up, and
+	# sculpted again
+	for i in 90:
+		await world.get_tree().physics_frame
+	var lying: Ragdoll = null
+	for r in Ragdoll.live:
+		if is_instance_valid(r) and not (r as Ragdoll)._rs.is_empty() and (r as Ragdoll).bodies.has("torso"):
+			lying = r
+			break
+	if lying == null:
+		bad.append("no sculpted body lying to shoot")
+	else:
+		var h0: int = lying.holes.size()
+		var m0: int = lying.marks.size()
+		var tc: Vector3 = (lying.bodies["torso"] as Node3D).global_position
+		var from2: Vector3 = tc + Vector3(0.0, 2.5, 0.6)
+		for i in 3:
+			var t3 := Effects.bullet(world, from2, (tc + Vector3(0.03 * i, 0, 0) - from2).normalized() * 900.0,
+				world.walker, 64.0, 0, 1.0, 1.0, 0.0011, 0.6)
+			t3.chip = 1.0
+			for f in 4:
+				await world.get_tree().physics_frame
+		for i in 120:
+			await world.get_tree().process_frame
+		print("[rbody] lying body shot: holes %d -> %d, marks %d -> %d, opened %s" % [h0, lying.holes.size(), m0,
+			lying.marks.size(), str(lying._opened)])
+		if lying.holes.size() <= h0:
+			bad.append("rounds into a body lying did not hole it")
+		var path: Array = Organs.trace_in(lying.frames(), from2, tc + (tc - from2) * 0.3)
+		var nm: Array = []
+		for p in Organs.merged(path):
+			nm.append(String(p[0]))
+		print("[rbody] through the body lying: %s" % ", ".join(nm))
+		if path.is_empty():
+			bad.append("nothing inside the body lying for a round to go through")
+		await _photo(dir, "range_lying", tc + Vector3(0.9, 1.1, 0.9), tc)
+	# and up again
+	print("[rbody] waiting to stand: %d, physics %d Hz, range processing %s" % [fr._stand_again.size(),
+		Engine.physics_ticks_per_second, str(fr.is_processing())])
+	var t0: int = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < int(FiringRange.BODY_BACK * 1000.0) + 1500:
+		await world.get_tree().process_frame
+	print("[rbody] later: %d bodies standing" % fr.bodies.size())
+	if fr.bodies.size() < 9:
+		bad.append("they did not stand up again")
+	print("[rbody] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --cqbdie
+## In a street fight, the player shot dead, near enough the camera that he
+## is sculpted; and a soldier of theirs shot through with a rifle and with a
+## heavy round: --preset=cqb:foot --cqbdie (windowed). Errors are the test.
+var _cd := false
+var _cd_t := 0
+
+func tick_cqb_die() -> void:
+	if not _cd or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_cd_t += 1
+	if _cd_t < 240:
+		return
+	_cd = false
+	_cqb_die_run()
+
+func _cqb_die_run() -> void:
+	var w: Walker = world.walker
+	# one of theirs, put in front of him, shot through the chest
+	var foe: Soldier = null
+	for n in world.get_tree().get_nodes_in_group("infantry"):
+		if n is Soldier and (n as Soldier).team != 0 and (n as Soldier).alive:
+			foe = n
+			break
+	if foe != null:
+		foe.global_position = w.global_position + Vector3(0, 0, -4)
+		foe.set_physics_process(false)
+		for i in 400:
+			await world.get_tree().process_frame
+			if not is_instance_valid(foe) or not foe.alive:
+				# shot by somebody else meanwhile: another of them
+				foe = null
+				for n in world.get_tree().get_nodes_in_group("infantry"):
+					if n is Soldier and (n as Soldier).team != 0 and (n as Soldier).alive:
+						foe = n
+						break
+				if foe == null:
+					break
+				foe.global_position = w.global_position + Vector3(0, 0, -4)
+				foe.set_physics_process(false)
+			elif foe.body._skinned:
+				break
+		if foe == null:
+			print("[cqbdie] RESULT: none of them left")
+			world.get_tree().quit()
+			return
+		print("[cqbdie] he is sculpted: %s" % str(foe.body._skinned))
+		var bp: Pilot = foe.body
+		print("[cqbdie]   look %d, skinning %s, near %s, visible %s, processing %s, skel %s, task %d, sculpting %d, cam %s" % [
+			bp.civilian_look.size(), str(Pilot.skinning), str(bp._skin_near()), str(bp.is_visible_in_tree()),
+			str(bp.can_process()), str(bp._skel), bp._sc_task, Pilot._sculpting,
+			str(bp.get_viewport().get_camera_3d())])
+		var c: Vector3 = foe.body.torso.to_global(Vector3(0, 0.3, 0))
+		var t := Effects.bullet(world, c + Vector3(0, 0, 3), Vector3(0, 0, -900), w, 26.0, 0, 1.0, 1.0, 0.0011, 0.6)
+		print("[cqbdie] rifle round at him: %s" % str(t != null))
+		for i in 30:
+			await world.get_tree().process_frame
+		if is_instance_valid(foe):
+			print("[cqbdie] his holes %d marks %d alive %s" % [foe.body.holes.size(), foe.body.marks.size(), str(foe.alive)])
+		else:
+			print("[cqbdie] he is down")
+		for i in 90:
+			await world.get_tree().process_frame
+		var shown := 0
+		var carved := 0
+		for r in Ragdoll.live:
+			if is_instance_valid(r) and (r as Ragdoll)._sk != null:
+				shown += 1
+				if (r as Ragdoll)._rs_out.is_empty() and (r as Ragdoll)._rs_task < 0:
+					carved += 1
+		print("[cqbdie] ragdolls with a sculpted body: %d, carved again: %d" % [shown, carved])
+	if not is_instance_valid(foe):
+		foe = null
+	# and him: shot dead by one of theirs, through the chest, the way it
+	# happens in a fight
+	var killer: Node3D = null
+	for n in world.get_tree().get_nodes_in_group("infantry"):
+		if n is Soldier and (n as Soldier).team != 0 and (n as Soldier).alive:
+			killer = n
+			break
+	var wc: Vector3 = w.global_position + Vector3(0, 1.3, 0)
+	print("[cqbdie] killing him (killer %s, sculpted %s)" % [str(killer != null), str(w.body._skinned)])
+	for k in 4:
+		Effects.bullet(world, wc + Vector3(0, 0, -3), Vector3(0, 0, 900), killer, 60.0, 1, 1.0, 1.0, 0.0011, 0.6)
+		for i in 4:
+			await world.get_tree().physics_frame
+	print("[cqbdie] he is dead: %s" % str(w.dead))
+	for i in 240:
+		await world.get_tree().process_frame
+	print("[cqbdie] RESULT: done")
+	world.get_tree().quit()
+#endregion
+
+#region --charshot
+## The character screen from the main menu, photographed, then rolled a few
+## times and photographed again: --charshot=DIR (windowed).
+var _cs := ""
+
+func tick_char_shot() -> void:
+	if _cs == "" or world.menu == null or not world.menu.is_inside_tree():
+		return
+	var dir: String = _cs
+	_cs = ""
+	_char_run(dir)
+
+func _char_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	for i in 30:
+		await world.get_tree().process_frame
+	var cs: CharacterScreen = world.menu.open_character()
+	world.menu.visible = true
+	for k in 3:
+		for i in 40:
+			await world.get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/char_%d.png" % [dir, k])
+		if k == 0:
+			cs._face_view = true
+			cs._frame()
+		else:
+			cs._face_view = false
+			cs._roll(k == 2)
+	print("[char] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --zombienet
+## Survival over the network: two copies, one --host, one --join=127.0.0.1,
+## each with --zombienet=host or =join. The host runs the dead; the client
+## is shown them, and kills one.
+##   godot --headless --path . -- --preset=zombies:foot --zombienet=host
+##   godot --headless --path . -- --preset=zombies:foot --zombienet=join
+var _zn := ""
+var _zn_t := 0.0
+
+var _zn_step := 0
+
+func tick_zombie_net() -> void:
+	if _zn == "" or world.net == null or not world.running:
+		return
+	if _zn_step == 0:
+		_zn_step = 1
+		if _zn == "host":
+			world.net.host("f16")
+			world.net.running_mission = String(Sim.mission)
+			print("[znet] host: hosting %s" % Sim.mission)
+		else:
+			world.net.join("127.0.0.1", "f16")
+			print("[znet] join: joining")
+		return
+	if not is_instance_valid(world.zombie_land) or world.zombie_land.lives == 0:
+		return
+	# both out of their cars and on foot, so each is a man to the other
+	if is_instance_valid(world.tank) and _zn_step == 1:
+		_zn_step = 2
+		world.crew.leave_tank()
+	# from when the other one is here
+	if world.net.roster.size() < 2:
+		return
+	_zn_t += 1.0 / float(Engine.physics_ticks_per_second)
+	if _zn_t < 40.0:
+		return
+	# the host waits on the client getting out of his car, up to as long again
+	if _zn == "host" and _zn_t < 80.0 and world.get_tree().get_nodes_in_group("net_men").is_empty():
+		return
+	var role := _zn
+	_zn = ""
+	_zn_net(role)
+
+func _zn_net(role: String) -> void:
+	var land: ZombieLand = world.zombie_land
+	var bad: Array = []
+	var net_on: bool = Sim.net != null and Sim.net.active
+	print("[znet] %s: net %s, %d of the dead here, %d other players" % [role, "on" if net_on else "OFF",
+		land.zombies.size(), world.get_tree().get_nodes_in_group("net_men").size()])
+	if not net_on:
+		bad.append("no session")
+	if role == "host":
+		var others: int = world.get_tree().get_nodes_in_group("net_men").size()
+		print("[znet] host: %d on foot, %d looks, %d in vehicles" % [Sim.net.foot_ghosts.size(), Sim.net.looks.size(),
+			Sim.net.veh_ghosts.size()])
+		# on foot or still in his car: either way he is in the session
+		if others == 0 and Sim.net.veh_ghosts.is_empty():
+			bad.append("the client is not here")
+		var kills0: int = 0
+		for z in land.zombies:
+			if (z as Soldier).ghost:
+				bad.append("the host has ghosts of its own dead")
+				break
+		# wait for the client's shot to land
+		for k in Engine.physics_ticks_per_second * 20:
+			await world.get_tree().physics_frame
+		print("[znet] host: %d of the dead put down by others" % (land.spawned - land.zombies.size() - land.despawned - kills0))
+	else:
+		var ghosts: Array = []
+		for z in land.zombies:
+			if is_instance_valid(z) and (z as Soldier).ghost and (z as Node3D).visible:
+				ghosts.append(z)
+		print("[znet] join: %d pictures of the host's dead, shown" % ghosts.size())
+		if ghosts.is_empty():
+			bad.append("the client sees none of the host's dead")
+		else:
+			var g: Zombie = ghosts[0]
+			var gk: int = int(g.get_meta("net_unit", -1))
+			g.take_hit(500.0, world.walker)
+			for k in Engine.physics_ticks_per_second * 6:
+				await world.get_tree().physics_frame
+			var gone: bool = not is_instance_valid(g) or not g.alive
+			print("[znet] join: one shot dead here (key %d): %s on the host" % [gk, "dead" if gone else "STILL UP"])
+			if not gone:
+				bad.append("a kill on the client did not land on the host")
+		for k in Engine.physics_ticks_per_second * 8:
+			await world.get_tree().physics_frame
+	print("[znet] %s RESULT: %s" % [role, "ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)])
+	# the client stays a while: the host may be a few seconds behind him in
+	# checking that he is there
+	if role == "join":
+		await world.get_tree().create_timer(45.0).timeout
+	world.get_tree().quit()
+#endregion
 
 
 #region --zombietest
@@ -487,12 +2131,26 @@ func _run() -> void:
 						in_one = true
 			if in_one:
 				inside += 1
+			else:
+				var near_s := ""
+				var nd := INF
+				for ts2 in TownSet.live:
+					for room2 in ZombieLoot.rooms_of(ts2):
+						var d2: float = Vector2(at.x - (room2[0] as Vector3).x, at.z - (room2[0] as Vector3).z).length()
+						if d2 < nd:
+							nd = d2
+							var lp2: Vector3 = Basis(Vector3.UP, float(room2[2])).inverse() * (at - (room2[0] as Vector3))
+							near_s = "room %s half %s yaw %.2f, at %s in it; shell %s" % [str(room2[0]), str(room2[1]), float(room2[2]), str(lp2),
+								("half %s" % str((room2[3] as BuildingShell).half)) if room2[3] != null else "none"]
+				print("[zombie]      outside: %s %s at %s, %.1f m over the ground; nearest %s" % [e[0], e[2], str(at), at.y - Sim.height_at(at.x, at.z), near_s])
 		print("[zombie]      stocked: %s; %d weapons" % [str(kinds), weapons])
 		_check(kinds.has("house") and kinds.has("police"), "houses and the police station have things in them")
 		_check(weapons > 0, "weapons among it")
 		_check(inside >= lying.size() - int(kinds.get("military", 0)),
 			"all of it inside buildings, but what is round the army trucks (%d of %d)" % [inside, lying.size()])
-		_check(on_ground_floor == lying.size(), "on the ground floor (%d of %d)" % [on_ground_floor, lying.size()])
+		# on every floor, not the ground floor only
+		_check(on_ground_floor > 0 and on_ground_floor < lying.size(),
+			"on the ground floor and upstairs (%d of %d on the ground floor)" % [on_ground_floor, lying.size()])
 		var lasting := true
 		for n in world.get_tree().get_nodes_in_group("pickups"):
 			if n is Firearm.Drop and (n as Firearm.Drop).life < 1e6:

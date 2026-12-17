@@ -241,6 +241,18 @@ func draw() -> void:
 		var back: float = clampf(dazed / maxf(w.flash_span * 0.55, 0.4), 0.0, 1.0)
 		h.draw_rect(Rect2(Vector2.ZERO, vp), Color(1.0, 1.0, 1.0, back * back * (3.0 - 2.0 * back)))
 
+	# on a heavy machine gun: what is on the belt, and how hot the barrel is
+	if is_instance_valid(w.post):
+		var gp: GunPost = w.post
+		var hot: Color = h.RED if gp.overheated else (h.AMBER if gp.heat > 0.6 else Color(0.85, 0.92, 1.0))
+		var bw2 := 200.0
+		h._txt(Vector2(c.x - 200.0, vp.y - 120.0), "%s   %d" % [String(gp.gun_spec()["name"]), gp.rounds],
+			18, h.WHITE if gp.rounds > 40 else h.RED, HORIZONTAL_ALIGNMENT_CENTER, 400.0)
+		h.draw_rect(Rect2(c.x - bw2 * 0.5, vp.y - 108.0, bw2 * gp.heat, 5.0), hot)
+		h._box(Rect2(c.x - bw2 * 0.5, vp.y - 108.0, bw2, 5.0), hot, 1.0)
+		if gp.overheated:
+			h._txt(Vector2(c.x - 200.0, vp.y - 84.0), "OVERHEATED", 14, h.RED,
+				HORIZONTAL_ALIGNMENT_CENTER, 400.0)
 	var p: String = w.prompt()
 	if p != "":
 		var bw := 420.0

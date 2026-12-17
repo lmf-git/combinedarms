@@ -69,23 +69,22 @@ static func roll(seed_n: int) -> Dictionary:
 		lost.append("hand_l" if r.randf() < 0.5 else "hand_r")
 	elif roll_lost < 0.25:
 		lost.append_array(["hand_l", "fore_r"] if r.randf() < 0.5 else ["fore_l", "hand_r"])
-	return {
-		"shirt": SHIRTS[r.randi() % SHIRTS.size()],
-		"trousers": TROUSERS[r.randi() % TROUSERS.size()],
-		"jacket": JACKETS[r.randi() % JACKETS.size()] if r.randf() < 0.35 else Color(0, 0, 0, 0),
-		"hair": HAIR[r.randi() % HAIR.size()] if r.randf() < 0.75 else Color(0, 0, 0, 0),
-		"skin": SKIN[r.randi() % SKIN.size()],
-		"shoes": Color(0.10, 0.09, 0.08) if r.randf() < 0.7 else Color(0.35, 0.30, 0.26),
-		"short": r.randf() < 0.4,
-		"bulk": r.randf_range(0.88, 1.22),
-		"height": r.randf_range(0.93, 1.05),
+	# who he was (`Look`), and what has been done to him since
+	var l: Dictionary = Look.random(seed_n, true)
+	l.merge({
+		"shirt": l["top_col"],
+		"trousers": l["bottom_col"],
 		"lost": lost,
-		"wounds": r.randi_range(1, 6),
-		"seed": seed_n,
+		"wounds": r.randi_range(3, 9),
+		"ribs": r.randf() < 0.22,
+		"guts": r.randf() < 0.18,
+		"torn_jaw": r.randf() < 0.15,
+		"rot": r.randf_range(0.2, 1.0),
 		"arms": [0, 0, 1, 1, 2, 3][r.randi() % 6],
 		"limp": [-1.0, 0.0, 0.0, 1.0][r.randi() % 4],
 		"loll": r.randf_range(-1.0, 1.0),
-	}
+	}, true)
+	return l
 
 func _init() -> void:
 	melee_only = true
@@ -206,6 +205,63 @@ func hear(at: Vector3) -> void:
 		return
 	_seen_at = at + Vector3(randf_range(-3.0, 3.0), 0.0, randf_range(-3.0, 3.0))
 	_seen_t = 0.0
+
+# ------------------------------------------------------------------ gore
+## Where the last round went into him, and which way.
+var _gore_at := Vector3.INF
+var _gore_dir := Vector3.ZERO
+## What each limb has taken: past `SEVER` it comes off.
+var _limb: Dictionary = {}
+const SEVER := 45.0
+
+func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
+	var r: Vector2 = super.bullet_hit(from, to)
+	if r.x > 0.0:
+		_gore_at = from.lerp(to, r.y)
+		_gore_dir = (to - from).normalized()
+	return r
+
+## Shot, he comes apart: the round's way out of him sprays, an arm hit hard
+## enough comes off at the elbow, and the round that kills him through the
+## head takes the head. What lands is on the ground under him for a while.
+func take_hit(amount: float, from: Node = null) -> void:
+	if alive and _gore_at != Vector3.INF and is_instance_valid(body):
+		_gore(amount)
+	_gore_at = Vector3.INF
+	super.take_hit(amount, from)
+
+func _gore(amount: float) -> void:
+	var world: Node = get_parent()
+	var at: Vector3 = _gore_at
+	var dir: Vector3 = _gore_dir
+	if world == null or not Effects.seen(at, 0.5):
+		return
+	var part: String = body.last_part
+	Effects.gore_burst(world, at + dir * 0.18, dir, 3 + int(amount / 12.0), 2.5 + amount / 25.0)
+	if randf() < 0.4:
+		Effects.blood_pool(world, Vector3(at.x, Sim.height_at(at.x, at.z), at.z) + dir * randf_range(0.3, 1.2),
+			randf_range(0.25, 0.6))
+	var skin: Color = _rag.get("skin", Color(0.5, 0.5, 0.42))
+	if part == "":
+		return
+	_limb[part] = float(_limb.get(part, 0.0)) + amount
+	var lethal: bool = health - amount <= 0.0
+	if part == "head" and lethal and (amount >= 55.0 or randf() < 0.5):
+		var h: Vector3 = body.sever("head")
+		if h != Vector3.INF:
+			for i in 7:
+				var col: Color = [skin, Pilot.BLOOD, Pilot.BONE, Color(0.55, 0.40, 0.42)][i % 4]
+				Effects.chunk(world, h, dir * randf_range(3.0, 7.0)
+					+ Vector3(randf_range(-2, 2), randf_range(1.0, 4.0), randf_range(-2, 2)),
+					Vector3.ONE * randf_range(0.04, 0.09), col, 40.0)
+			Effects.gore_burst(world, h, dir + Vector3.UP * 0.3, 16, 6.0)
+	elif part.begins_with("fore") or part.begins_with("arm"):
+		if float(_limb[part]) >= SEVER:
+			var a: Vector3 = body.sever(part)
+			if a != Vector3.INF:
+				Effects.chunk(world, a, dir * 4.0 + Vector3(0, 2.0, 0), Vector3(0.09, 0.30, 0.09), skin, 60.0)
+				Effects.gore_burst(world, a, dir, 10, 4.5)
+				bite *= 0.8
 
 ## Rounds going past do not make him duck.
 func suppress(_amount: float, _from: Vector3) -> void:

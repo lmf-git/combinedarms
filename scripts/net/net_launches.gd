@@ -211,7 +211,7 @@ func share_round(r: Node) -> void:
 		var k := r as Firearm.Rocket
 		d = {"k": "rkt", "o": k.global_position, "v": k.vel, "fall": k.fall,
 			"blast": k.blast, "arm": k.arm, "small": k.small, "life": k.life,
-			"team": link.lt(k.team)}
+			"kind": k.kind, "boost": k.boost_to, "team": link.lt(k.team)}
 	elif r is MortarRound:
 		var mr := r as MortarRound
 		d = {"k": "mortar", "from": mr.from, "to": mr.to, "flight": mr.flight,
@@ -361,6 +361,8 @@ func net_launch(d: Dictionary) -> void:
 			rk.arm = float(d.get("arm", 0.0))
 			rk.small = bool(d.get("small", false))
 			rk.life = float(d.get("life", 3.5))
+			rk.kind = String(d.get("kind", ""))
+			rk.boost_to = float(d.get("boost", 0.0))
 			scn.add_child(rk)
 			rk.global_position = at
 			Sfx.play_at(scn, "launch", at, -2.0 if rk.small else 2.0, 2.3 if rk.small else 1.5, 900.0)

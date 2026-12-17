@@ -132,11 +132,197 @@ func _open_from(from: Vector3, barge: bool) -> void:
 		Sfx.play_at(world, "thump", at, -18.0, randf_range(1.5, 1.8), 25.0)
 	set_physics_process(true)
 
-## Off its hinges, thrown along `push`.
+# ---------------------------------------------------------------- shot through
+## A leaf is a panel door: a grid of boards that rounds splinter and knock
+## out one at a time (`_split`, the first round that bites). What a board
+## takes; how many go across and up a leaf.
+const BOARD_HP := 55.0
+const COLS := 3
+const ROWS := 6
+## Past this share of its boards gone, a leaf is no longer a door: what is
+## left of it hangs off in pieces and the doorway is open.
+const GONE_AT := 0.5
+
+## A round has hit box `id` at `at`, going `dir`, for `dmg`: if it is a
+## shut door, it is splintered. Returns whether it was one.
+static func shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
+	if id < 0 or not by_box.has(id):
+		return false
+	var door: Door = by_box[id]
+	if not is_instance_valid(door):
+		by_box.erase(id)
+		return false
+	if DamageSync.live():
+		var w: Array = door._where()
+		if not w.is_empty():
+			var inv: Transform3D = door.global_transform.affine_inverse()
+			DamageSync.push(["d", w[0], w[1], inv * at, inv.basis * dir, dmg])
+	door._hit(at, dir, dmg)
+	return true
+
+## Which town it is in, and where it stands from the middle: its name on
+## every machine (`DamageSync`).
+func _where() -> Array:
+	var t: TownSet = null
+	for s in TownSet.live:
+		if is_instance_valid(s) and (s as TownSet).is_ancestor_of(self):
+			t = s
+	if t == null:
+		return []
+	var p: Vector3 = global_position
+	return [t.key(), Vector2(p.x - t.centre.x, p.y), Vector2(p.z - t.centre.y, 0.0)]
+
+## A round into a door on another machine.
+static func shot_remote(town: String, ox: Vector2, oz: Vector2, lat: Vector3, ldir: Vector3, dmg: float) -> void:
+	for d in all:
+		if not is_instance_valid(d):
+			continue
+		var w: Array = (d as Door)._where()
+		if w.is_empty() or String(w[0]) != town:
+			continue
+		if (w[1] as Vector2).distance_to(ox) < 0.05 and (w[2] as Vector2).distance_to(oz) < 0.05:
+			var door: Door = d
+			door._hit(door.global_transform * lat, door.global_transform.basis * ldir, dmg)
+			return
+
+func _hit(at: Vector3, dir: Vector3, dmg: float) -> void:
+	if state == GONE:
+		return
+	var world: Node = get_tree().current_scene
+	TownSet.chips(world, at - dir * 0.04, -dir, _mat, 2, 0.03, 0.12)
+	Sfx.play_at(world, "impact_soft", at, -8.0, randf_range(1.2, 1.5), 60.0)
+	# the leaf it went into: the nearer pivot's
+	var best: Array = []
+	var bd := INF
+	for l in _leaves:
+		var pivot: Node3D = l[0]
+		if not is_instance_valid(pivot):
+			continue
+		var lp: Vector3 = pivot.global_transform.affine_inverse() * at
+		var d: float = absf(lp.x - (l[2] as Vector3).x)
+		if d < bd:
+			bd = d
+			best = l
+	if best.is_empty():
+		return
+	if best.size() < 5:
+		_split(best)
+	var lp2: Vector3 = (best[0] as Node3D).global_transform.affine_inverse() * at
+	var boards: Array = best[4]
+	# the board it went into, and a little to those round it
+	var near_i := -1
+	var near_d := INF
+	for bi in boards.size():
+		var b: Array = boards[bi]
+		if not bool(b[1]):
+			continue
+		var d2: float = Vector2(lp2.x, lp2.y).distance_squared_to(Vector2((b[3] as Vector3).x, (b[3] as Vector3).y))
+		if d2 < near_d:
+			near_d = d2
+			near_i = bi
+	if near_i < 0:
+		return
+	for bi in boards.size():
+		var b2: Array = boards[bi]
+		if not bool(b2[1]):
+			continue
+		var reach: float = (b2[3] as Vector3).distance_to((boards[near_i][3] as Vector3))
+		var share: float = 1.0 if bi == near_i else (0.25 if reach < 0.6 else 0.0)
+		if share <= 0.0:
+			continue
+		b2[2] = float(b2[2]) - dmg * share
+		# splintered: darker, and knocked a little askew
+		var mi: MeshInstance3D = b2[0]
+		var hurt: float = 1.0 - clampf(float(b2[2]) / BOARD_HP, 0.0, 1.0)
+		mi.rotation = Vector3(randf_range(-0.04, 0.04), 0.0, randf_range(-0.05, 0.05)) * hurt
+		if float(b2[2]) <= 0.0:
+			_knock(b2, dir * 2.5)
+	_check_gone(dir)
+
+## A leaf broken up into its boards, each its own mesh: the whole leaf it was
+## drawn as goes.
+func _split(l: Array) -> void:
+	var pivot: Node3D = l[0]
+	for c in pivot.get_children():
+		if c.name == "Leaf":
+			c.queue_free()
+	var size: Vector3 = l[3]
+	var cx: float = (l[2] as Vector3).x
+	var bw: float = size.x / float(COLS)
+	var bh: float = height / float(ROWS)
+	var boards: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(roundi(global_position.x * 10.0), roundi(global_position.z * 10.0), int(l[1])))
+	for r in ROWS:
+		for c in COLS:
+			var mid := Vector3(cx - size.x * 0.5 + bw * (float(c) + 0.5), bh * (float(r) + 0.5), 0.0)
+			var st := MeshKit.begin()
+			# a board, a little ragged at its edges, not a cut tile
+			var j := Vector3(rng.randf_range(-0.012, 0.012), rng.randf_range(-0.02, 0.02), 0.0)
+			MeshKit.box(st, Vector3(bw - 0.004, bh - 0.004, THICK + (0.02 if r in [1, 4] else 0.0)), j)
+			var mi := MeshKit.mi(MeshKit.finish(st, _mat), "Board")
+			mi.position = mid
+			pivot.add_child(mi)
+			boards.append([mi, true, BOARD_HP, mid, Vector3(bw, bh, THICK)])
+	l.append(boards)
+
+## One board out, thrown along `push`.
+func _knock(b: Array, push: Vector3) -> void:
+	b[1] = false
+	var mi: MeshInstance3D = b[0]
+	if not is_instance_valid(mi):
+		return
+	var world: Node = get_tree().current_scene
+	if world == null or not Effects.seen(mi.global_position, 0.4) \
+			or world.get_tree().get_node_count_in_group("wreckage") >= TownSet.PIECE_BUDGET:
+		mi.queue_free()
+		return
+	var keep: Transform3D = mi.global_transform
+	var d := Effects.Debris.new()
+	mi.get_parent().remove_child(mi)
+	mi.position = Vector3.ZERO
+	mi.rotation = Vector3.ZERO
+	d.add_child(mi)
+	d.add_to_group("wreckage")
+	world.add_child(d)
+	d.global_transform = keep
+	d.vel = push + Vector3(randf_range(-0.8, 0.8), randf_range(0.5, 1.8), randf_range(-0.8, 0.8))
+	d.spin = Vector3(randf_range(-8, 8), randf_range(-8, 8), randf_range(-8, 8))
+	d.lie = b[4]
+	d.rest_offset = THICK * 0.5
+	d.life = 60.0
+
+## Enough boards gone that it no longer shuts anything: the doorway's open,
+## and what is left of it comes down board by board.
+func _check_gone(dir: Vector3) -> void:
+	var n := 0
+	var out := 0
+	for l in _leaves:
+		if l.size() < 5:
+			n += COLS * ROWS
+			continue
+		for b in (l[4] as Array):
+			n += 1
+			if not bool(b[1]):
+				out += 1
+	if float(out) / float(maxi(n, 1)) >= GONE_AT:
+		smash(dir * 1.5)
+
+## Off its hinges, thrown along `push`. Hard enough -- a blast, a car -- and it
+## goes in pieces, not as a board; a boot takes it off whole.
 func smash(push: Vector3) -> void:
 	if state == GONE:
 		return
 	state = GONE
+	if push.length() > 3.0:
+		for l in _leaves:
+			if l.size() < 5 and is_instance_valid(l[0]):
+				_split(l)
+	for l in _leaves:
+		if l.size() >= 5:
+			for b in (l[4] as Array):
+				if bool(b[1]):
+					_knock(b, push * randf_range(0.5, 1.1))
 	if is_inside_tree():
 		TownSet.scar_at(global_position)
 	_clear_box()
@@ -146,7 +332,7 @@ func smash(push: Vector3) -> void:
 	Effects.dust(world, global_position + Vector3(0, 1.0, 0), 0.9)
 	for l in _leaves:
 		var pivot: Node3D = l[0]
-		if not is_instance_valid(pivot):
+		if not is_instance_valid(pivot) or l.size() >= 5:
 			continue
 		# about the middle of the leaf, not its hinge: turned about the foot
 		# of its hinge edge, and set down there, it landed stood up on end

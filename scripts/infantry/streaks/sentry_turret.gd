@@ -28,6 +28,8 @@ const GUN := "lmg"
 
 var health := HEALTH
 var alive := true
+## How many rounds it starts with, and how many are left.
+var belt := BELT
 var rounds := BELT
 var _yaw := 0.0
 var _pitch := 0.0
@@ -108,7 +110,7 @@ func _destroyed(_by: Node) -> void:
 	_target = null
 	var world := get_tree().current_scene
 	Effects.explosion(world, global_position + Vector3(0, 0.8, 0), 3.0, true)
-	Sim.report("%s sentry knocked out" % ("your" if team == 0 else "their"),
+	Sim.report("%s %s knocked out" % ["your" if team == 0 else "their", what()],
 		Sim.Ev.BAD if team == 0 else Sim.Ev.GOOD)
 	# it slumps on its tripod, and is gone a little after
 	if is_instance_valid(_head):
@@ -135,10 +137,10 @@ func _ghost_tick(delta: float) -> void:
 	if _net_owed <= 0 or _cd > 0.0 or not is_instance_valid(_muzzle):
 		return
 	_net_owed -= 1
-	_cd = CYCLE
+	_cd = cycle()
 	var world := get_tree().current_scene
 	var dir: Vector3 = -_gun.global_transform.basis.z
-	var g: Dictionary = Firearm.spec(GUN)
+	var g: Dictionary = gun_spec()
 	Effects.muzzle_flash(world, _muzzle.global_position + dir * 0.1, dir, 0.2)
 	Firearm.report(world, g, _muzzle.global_position)
 	Effects.bullet(world, _muzzle.global_position, dir * float(g["muzzle"]), null, 0.0, team,
@@ -197,6 +199,17 @@ func _physics_process(delta: float) -> void:
 		Sim.report("%s sentry is out of ammunition" % ("your" if team == 0 else "their"),
 			Sim.Ev.INFO)
 		alive = false
+
+## What it is called in a message.
+func what() -> String:
+	return "sentry"
+
+## What it fires, and how fast: for a picture of it to draw the same.
+func gun_spec() -> Dictionary:
+	return Firearm.spec(GUN)
+
+func cycle() -> float:
+	return CYCLE
 
 func _apply() -> void:
 	if is_instance_valid(_head):
