@@ -113,7 +113,7 @@ func _place(dt: float) -> void:
 	# inclination so the tracks are not all the same line.
 	var a: float = phase + _t * SPEED / orbit_r()
 	var p: Vector3 = _track(a)
-	global_position = Sim.planet_centre + p * orbit_r()
+	global_position = Sim.planet_centre + p * orbit_r() * (Sim.view_scale if Sim.space_frame else 1.0)
 	# nose along the track, wings across it
 	var ahead: Vector3 = _track(a + 0.001) - p
 	if ahead.length_squared() > 0.001:

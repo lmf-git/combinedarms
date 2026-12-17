@@ -348,7 +348,13 @@ func _sculpt_step() -> void:
 	var res: Array = _sc_out
 	_sc_out = []
 	sculpts_done += 1
-	# sculpted again: what was there goes once the new one is in
+	# Sculpted again: what was there goes once the new one is in. The parts it
+	# stood in for come back first: which parts there are to stand in for is
+	# asked again below, of the ones that can be seen, and asked while they
+	# were hidden it found none of them -- so once he was far off again they
+	# were never drawn, and he went about with no legs.
+	var was_skinned: bool = _skinned
+	_set_skinned(false)
 	if is_instance_valid(_skel):
 		_skel.queue_free()
 	for n in _head_sculpt:
@@ -447,11 +453,8 @@ func _sculpt_step() -> void:
 		if c.has_meta("garment") and not _skin_parts.has(c):
 			_skin_parts.append(c)
 	# shown as whatever he is shown as now
-	if _skinned:
-		_skinned = false
-		_set_skinned(true)
-	else:
-		_skel.visible = false
+	_skel.visible = false
+	_set_skinned(was_skinned)
 
 ## His skinned body, being worked out a part at a time (`BodySkin.plan`).
 var _skin_plan: Array = []
@@ -495,15 +498,25 @@ func _hands_near_cam() -> bool:
 	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
 	if cam == null:
 		return false
-	return cam.global_position.distance_to(global_position) < HAND_NEAR / maxf(cam.fov / 70.0, 0.1)
+	return _looks_off(cam) < HAND_NEAR
 
 func _skin_near() -> bool:
 	var vp := get_viewport()
 	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
 	if cam == null:
 		return false
-	var d: float = cam.global_position.distance_to(global_position)
-	return d < SKIN_NEAR / maxf(cam.fov / 70.0, 0.1)
+	return _looks_off(cam) < SKIN_NEAR
+
+## How far off he looks, in metres at a plain view of seventy degrees: as near
+## as the closest of the views he might be in has him. Through a rifle's scope
+## or a sensor's screen that is the picture in it, not the view round it --
+## asked of the view alone, a man on the scope was drawn as he is across a
+## field, and the same man through binoculars as he is across a room.
+func _looks_off(cam: Camera3D) -> float:
+	var d: float = cam.global_position.distance_to(global_position) * maxf(cam.fov / 70.0, 0.1)
+	if get_viewport() != get_tree().root:
+		return d             # on a stage of his own
+	return minf(d, Effects.zoomed_off(global_position))
 
 ## A step toward his skinned body: one part worked out a frame, between
 ## everybody (`SKIN_BUILDS`), and the body put together once all of them
@@ -1970,6 +1983,40 @@ var _prone_s := 0.0
 const PRONE_DOWN := 0.55
 const PRONE_UP := 0.70
 
+## Lying down. The pose is worked back from the eye: that is where the sights
+## are, so the head goes there, cheek down on the stock, the neck under it, the
+## chest up off the ground as far as the neck needs, and the pelvis and legs
+## out behind. It was the other way about -- a fixed pelvis, a fixed bend at
+## the waist, and wherever the head came out of that -- and it came out a hand's
+## breadth over the eye and ahead of it, looking down on his own scope.
+const LIE_EYE := Vector3(0.0, 0.40, -0.10)
+## How much the eye comes up as he looks up, propped higher on his elbows.
+const LIE_RISE := 0.30
+const LIE_WAIST := 0.155
+const CRAWL_STROKE := 0.38
+const CRAWL_PUSH := 0.56
+var _crawl_ph := 0.0
+var _crawl_w := 0.0
+var _crawl_dir := Vector3(0.0, 0.0, -1.0)
+var _crawl_side := 0.0
+## The ground under his head, his hips and each foot, against his own origin.
+var _lie_g := [0.0, 0.0, 0.0, 0.0]
+
+const BodyWeight := preload("res://scripts/world/body/body_weight.gd")
+const BodyRig := preload("res://scripts/world/body/body_rig.gd")
+## His weight going about over his feet (`BodyWeight`), in every stance.
+var weight := BodyWeight.new()
+## His chest and head have real mass, and what they run into moves them
+## (`BodyRig`): asked for by whoever owns him, when he is close enough to see.
+var in_physical := false
+var rig: BodyRig = null
+## Where the rig has pushed his eye to, in his own frame.
+var _rig_eye := Vector3.ZERO
+var _was_down := [false, false]
+## What the stride has done to the pelvis: turned, and moved.
+var _stride_tip := Vector3.ZERO
+var _stride_at := Vector3.ZERO
+
 func prone_amount() -> float:
 	return _prone_s * _prone_s * (3.0 - 2.0 * _prone_s)
 ## 0 on the ground, +1 going up, -1 coming down.
@@ -1991,6 +2038,10 @@ var in_blind := Vector2.ZERO
 var in_aim_yaw := 0.0
 ## How far through a reload, 0 to 1, or negative when not reloading.
 var in_reload := -1.0
+## Which part of it he is at, for a weapon whose drum swings out to load
+## (`drum_action.gd`): "open", "load" (once a round) or "close", `in_reload`
+## being how far through that part. "" if all that is known is the whole.
+var in_drum := ""
 ## How fast the view is turning (yaw, pitch), for the weapon to lag behind.
 var in_turn := Vector2.ZERO
 ## The sights' wander (`Walker.sway`): yaw, pitch. The view wanders by it, and
@@ -2160,12 +2211,17 @@ func equip(g: Dictionary, quiet := false) -> void:
 	_trig_n = gun_node.get_node_or_null("Trigger") as Node3D
 	_ham_n = gun_node.get_node_or_null("Hammer") as Node3D
 	_bolt_n = gun_node.get_node_or_null("Bolt") as Node3D
+	_recoil_n = gun_node.get_node_or_null("Recoil") as Node3D
+	_bolt_home = _bolt_n.position if _bolt_n != null else Vector3.ZERO
 	_rounds_mm = _mag.get_node_or_null("Rounds") as MultiMeshInstance3D
 	_shot_ms = -1
+	_fired = 0
+	_mag_fresh = false
 	_crane_n = gun_node.get_node_or_null("Crane") as Node3D
 	_cyl_n = gun_node.get_node_or_null("Crane/Cylinder") as Node3D
 	_cyl_turns = 0
 	_rev_out = false
+	_drum = GunModel.DrumAction.new(gun_node) if g.get("swing_drum", false) else null
 	_held_item(g)
 	_bipod = 0.0
 	_draw = 1.0
@@ -2316,12 +2372,13 @@ func kick(amount: float) -> void:
 	_kick = minf(_kick + amount, 1.6)
 	_shot_ms = Time.get_ticks_msec()
 	_cyl_turns += 1
+	_fired += 1
 	match _action():
 		"auto":
 			_eject()
 		"bolt":
-			# when the bolt comes back, a moment after the shot
-			_eject_in = 0.38
+			# when the bolt comes back (`_bolt_worked`)
+			_eject_in = BOLT_AT + BOLT_SPAN * 0.46
 		"pump":
 			# when the pump reaches the back of its stroke (`_tick_eject`);
 			# a man with no pump worked (an AI, a ghost) throws it anyway
@@ -2386,10 +2443,7 @@ func _eject() -> void:
 		col = Firearm.shell_col(gun)
 		hull = GunModel.shotshell(col)
 	else:
-		var c: Dictionary = Firearm.CAL.get(id, Firearm.CAL["carbine"])
-		var d: float = float(c["d"])
-		# the case: a little wider than the bullet and, on a rifle, twice as long
-		size = Vector3(d * 1.3, d * 1.3, float(c["len"]) * (1.0 if gun.get("hand", false) else 1.9))
+		size = Firearm.case_size(id)
 	# out to the right, up a little and a little back, never quite the same
 	var v: Vector3 = gb * Vector3(randf_range(1.6, 2.6), randf_range(1.2, 2.0),
 		randf_range(0.4, 1.0))
@@ -2449,7 +2503,7 @@ func _eye_target() -> Vector3:
 	# in to his arms ended a few centimetres from it.
 	e.z += EYE_TIP_BACK * smoothstep(0.6, 1.35, in_pitch) * (1.0 - prone_amount())
 	# the eye goes down with the body, not ahead of it
-	e = e.lerp(Vector3(0.0, 0.46, -0.10), prone_amount())
+	e = e.lerp(_lie_eye(), prone_amount())
 	e.x += in_lean * 0.26
 	e.y -= absf(in_lean) * 0.04
 	# bent under a low ceiling the eye goes down and forward with the head
@@ -2574,9 +2628,19 @@ func _procedural_legs(delta: float, speed: float) -> void:
 		need = maxf(need, (hip.y - p.y) - v_need)
 		var c: float = fposmod(_step_ph + 0.5 * float(i), 1.0)
 		need = maxf(need, 0.0) + 0.035 * jog * sin(PI * c / duty)
+	# Crouched there is leg to spare and nothing above asks for any of it: he
+	# went along at one height as though on rails. He still sinks between
+	# steps and comes up over each foot.
+	if in_crouch:
+		need += 0.030 * (0.5 - 0.5 * cos(2.0 * TAU * (_step_ph - duty * 0.5)))
 	_drop = lerpf(_drop, need, _k(delta, 30.0))
+	for i in 2:
+		if down[i] and not _was_down[i]:
+			weight.land(-1.0 if i == 0 else 1.0, clampf(jog * 0.5 + run * 0.5, 0.0, 1.0))
+		_was_down[i] = down[i]
 	hips.position.y = HIP_Y - _drop
 	_loco_body(_loco)
+	_weigh(delta)
 	var to_hips := hips.transform.affine_inverse()
 	_two_bone(leg_l, shin_l, to_hips * (tgt[0] as Vector3), LEG_1, LEG_2, Vector3(-0.14, 0.0, -1.0))
 	_two_bone(leg_r, shin_r, to_hips * (tgt[1] as Vector3), LEG_1, LEG_2, Vector3(0.14, 0.0, -1.0))
@@ -2597,8 +2661,9 @@ func _loco_body(w: float) -> void:
 	var fwd: float = _gait_k["fwd"]
 	var u: float = _step_ph
 	var over_l: float = cos(TAU * (u - duty * 0.5))     # 1 over the left foot, -1 the right
-	var sway: float = -lerpf(0.032, 0.012, jog) * over_l * w
-	var roll: float = -lerpf(0.055, 0.035, jog) * over_l * w
+	# over the foot that is holding him up, and down on the side that is not
+	var sway: float = -lerpf(0.034, 0.018, jog) * over_l * w
+	var roll: float = -lerpf(0.065, 0.055, jog) * over_l * w
 	var yaw: float = -lerpf(0.10, 0.17, jog) * fwd * cos(TAU * u) * w
 	var lean: float = (0.03 + 0.06 * jog + 0.06 * run) * lerpf(0.4, 1.0, fwd) * w
 	var steady: bool = has_gun() and _ready_s > 0.5
@@ -2610,10 +2675,17 @@ func _loco_body(w: float) -> void:
 	if axis.length() > 0.01:
 		tilt = Basis(axis.normalized(), lean)
 	hips.transform.basis = tilt * Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, roll) * hips.transform.basis
-	# the shoulders against the hips: square to the front with a rifle up
-	torso.transform.basis = Basis(Vector3.UP, -yaw * (1.0 if steady else 1.7)) \
-		* Basis(Vector3.BACK, -roll * 0.9) * torso.transform.basis
-	head.transform.basis = Basis(Vector3.BACK, roll * 0.3) * head.transform.basis
+	_stride_tip = Vector3(0.0, yaw, roll)
+	_stride_at = Vector3(sway, 0.0, 0.0)
+	# The shoulders against the hips: square to the front with a rifle up.
+	# Nearly. Turned back by exactly what the hips had turned they never moved
+	# at all; a share of it gets through (more of it late, by `BodyWeight`),
+	# and next to none on the sights.
+	var keep: float = lerpf(0.80, 0.97, clampf(in_ads, 0.0, 1.0))
+	torso.transform.basis = Basis(Vector3.UP, -yaw * (keep if steady else 1.7)) \
+		* Basis(Vector3.BACK, -roll * keep) * torso.transform.basis
+	# (the neck takes out most of what the shoulders are left with)
+	head.transform.basis = Basis(Vector3.BACK, -roll * (1.0 - keep) * 0.7) * head.transform.basis
 	if not has_gun():
 		var amp: float = lerpf(0.32, 0.75, jog) * fwd * w
 		var sw_l: float = -cos(TAU * u) * amp
@@ -2700,6 +2772,174 @@ func _idle_feet(delta: float) -> void:
 			_two_bone(leg_r, shin_r, to_hips * target, LEG_1, LEG_2, Vector3(0.14, 0.0, -1.0))
 	for n in [leg_l, leg_r, shin_l, shin_r]:
 		_blend[n] = (n as Node3D).quaternion
+
+## Where the eye is, lying down.
+func _lie_eye() -> Vector3:
+	return LIE_EYE + Vector3(0.0, LIE_RISE * sin(clampf(in_pitch, 0.0, 1.3)) + float(_lie_g[0]), 0.0)
+
+## His weight on the pelvis, the chest and the head (`BodyWeight`), over the
+## pose and before the legs are put to the ground under it.
+func _weigh(delta: float) -> void:
+	weight.step(delta, Vector3(in_move.x, 0.0, -in_move.y), global_rotation.y, _stride_tip, _stride_at)
+	if in_action != "" or in_air != 0:
+		return
+	# the sights are held still by the arms and the neck, not by the legs:
+	# the hips go on moving, and less of it comes up him
+	var up_k: float = lerpf(1.0, 0.35, clampf(in_ads, 0.0, 1.0))
+	hips.position += Vector3(weight.pelvis.x, 0.0, weight.pelvis.z)
+	hips.transform.basis = Basis.from_euler(weight.tip) * hips.transform.basis
+	torso.transform.basis = Basis.from_euler(weight.chest * up_k) * torso.transform.basis
+	head.transform.basis = Basis.from_euler(weight.head * up_k) * head.transform.basis
+
+## Flat on his front, `w` of the way there: see `LIE_EYE`. Moving, he goes on
+## his elbows and the insides of his knees: a leg is drawn up beside him, its
+## foot stays where it is on the ground, and he is pushed past it -- the hips
+## coming up off that leg and over onto the other, and the chest after them.
+func _lie(delta: float, look: float, speed: float, w: float) -> void:
+	var going: bool = speed > 0.15 and w > 0.9
+	_crawl_w = lerpf(_crawl_w, 1.0 if going else 0.0, _k(delta, 6.0))
+	if going:
+		var d := Vector3(in_move.x, 0.0, -in_move.y).normalized()
+		_crawl_dir = _crawl_dir.lerp(d, _k(delta, 8.0))
+		if _crawl_dir.length() < 0.1:
+			_crawl_dir = d
+		_crawl_ph = fposmod(_crawl_ph + delta * speed * CRAWL_PUSH / CRAWL_STROKE, 1.0)
+		_gait_ph = _crawl_ph * TAU
+		var pushing: float = -1.0 if _crawl_ph < 0.5 else 1.0
+		if pushing != _crawl_side:
+			_crawl_side = pushing
+			weight.shove(pushing, clampf(speed, 0.3, 1.2))
+	else:
+		_crawl_side = 0.0
+	var over: float = sin(TAU * _crawl_ph) * _crawl_w          # +1 pushing with the left
+	var heave: float = absf(sin(TAU * _crawl_ph)) * _crawl_w
+	_stride_tip = Vector3(0.0, -0.11 * over, -0.13 * over)
+	_stride_at = Vector3(0.038 * over, 0.020 * heave, 0.0)
+	weight.step(delta, Vector3(in_move.x, 0.0, -in_move.y), global_rotation.y, _stride_tip, _stride_at)
+	var ads: float = clampf(in_ads, 0.0, 1.0)
+	var up_k: float = lerpf(1.0, 0.35, ads)
+
+	# the ground he is lying on, which is not flat
+	var inv: Transform3D = global_transform.affine_inverse()
+	if in_foot_ik and is_inside_tree():
+		var spots: Array = [Vector3(0.0, 0.0, LIE_EYE.z), Vector3(0.0, 0.0, 0.65),
+			Vector3(-0.2, 0.0, 1.4), Vector3(0.2, 0.0, 1.4)]
+		for i in 4:
+			_lie_g[i] = lerpf(float(_lie_g[i]), _floor_under(global_transform * (spots[i] as Vector3)), _k(delta, 10.0))
+	else:
+		for i in 4:
+			_lie_g[i] = lerpf(float(_lie_g[i]), 0.0, _k(delta, 10.0))
+
+	# the head, where the eye is, tipped over onto the stock
+	var long_gun: bool = has_gun() and not gun.get("hand", false)
+	var cheek: float = -0.16 * (ads if long_gun else 0.0)
+	var hb: Basis = Basis(Vector3.RIGHT, clampf(look, -0.6, 1.0)) * Basis(Vector3.BACK, cheek) \
+		* Basis.from_euler(weight.head * up_k)
+	var neck: Vector3 = _eye_s - hb * EYE_AT + weight.lag * up_k
+	# The waist: behind the neck by the length of the back, as low as he lies.
+	# Off to the left of the line of sight, which is what brings the shoulder
+	# in behind the butt.
+	var drop: Vector3 = _stride_at + weight.pelvis * Vector3(1.0, 1.0, 1.4)
+	var waist := Vector3(neck.x - (0.13 if long_gun else 0.0) + drop.x,
+		LIE_WAIST + float(_lie_g[1]) + maxf(drop.y, -0.03), 0.0)
+	var side_y: Vector2 = Vector2(waist.x - neck.x, waist.y - neck.y).limit_length(BACK * 0.9)
+	waist = neck + Vector3(side_y.x, side_y.y, sqrt(BACK * BACK - side_y.length_squared()) + drop.z)
+	var tb: Basis = _prone_basis(neck - waist) \
+		* Basis(Vector3.UP, (_stride_tip.z * SPINE_ROLL + weight.chest.z) * up_k)
+	# the pelvis, flat behind it, turned and rolled by the leg that is pushing
+	var back_dir: Vector3 = Vector3(neck.x - waist.x, 0.03, neck.z - waist.z).normalized()
+	back_dir = Basis(Vector3.UP, _stride_tip.y + weight.tip.y) * back_dir
+	var pb: Basis = _prone_basis(back_dir) * Basis(Vector3.UP, _stride_tip.z + weight.tip.z)
+	var hip_at: Vector3 = waist - pb * WAIST_AT
+
+	var pq := pb.get_rotation_quaternion()
+	var tq := (pb.inverse() * tb).get_rotation_quaternion()
+	var hq := (tb.inverse() * hb).get_rotation_quaternion()
+	hips.position = hips.position.lerp(hip_at, w)
+	hips.quaternion = hips.quaternion.slerp(pq, w)
+	torso.quaternion = torso.quaternion.slerp(tq, w)
+	head.quaternion = head.quaternion.slerp(hq, w)
+
+	# the legs, from a pelvis that has already moved
+	var to_hips: Transform3D = hips.transform.affine_inverse()
+	var long_way: float = absf(_crawl_dir.z)
+	for i in 2:
+		var side: float = -1.0 if i == 0 else 1.0
+		var c: float = fposmod(_crawl_ph + 0.5 * float(i), 1.0)
+		var rel: float
+		var out := 0.0
+		if c < CRAWL_PUSH:
+			rel = 0.5 - c / CRAWL_PUSH
+		else:
+			var u: float = (c - CRAWL_PUSH) / (1.0 - CRAWL_PUSH)
+			rel = lerpf(-0.5, 0.5, smoothstep(0.0, 1.0, u))
+			out = sin(PI * u)
+		# drawn up it lies out to the side, knee wide; pushed out, behind him
+		# (from where the hips lie, not from where this push has put them: a
+		# foot on the ground does not move because the hips did)
+		var rest := Vector3((-0.17 if long_gun else 0.0) + side * 0.20, 0.07 + float(_lie_g[2 + i]),
+			LIE_EYE.z + 1.60)
+		var foot: Vector3 = rest + Vector3(side * (0.05 + 0.05 * out) * _crawl_w, 0.03 * out * _crawl_w,
+			-0.22 * _crawl_w * long_way) + _crawl_dir * rel * CRAWL_STROKE * _crawl_w * lerpf(0.55, 1.0, long_way)
+		var leg: Node3D = leg_l if i == 0 else leg_r
+		var shin: Node3D = shin_l if i == 0 else shin_r
+		var lq: Quaternion = leg.quaternion
+		var sq: Quaternion = shin.quaternion
+		_two_bone(leg, shin, to_hips * foot, LEG_1, LEG_2,
+			to_hips.basis * Vector3(side, -0.12, -0.15))
+		leg.quaternion = lq.slerp(leg.quaternion, w)
+		shin.quaternion = sq.slerp(shin.quaternion, w)
+		# the toe out behind, the instep down
+		var f: Node3D = foot_l if i == 0 else foot_r
+		f.quaternion = f.quaternion.slerp(Quaternion(Vector3.RIGHT, -1.2), w)
+	if going and w >= 1.0:
+		for n in [leg_l, leg_r, shin_l, shin_r]:
+			_blend[n] = (n as Node3D).quaternion
+	_lie_seen = inv * head.global_transform * EYE_AT
+
+## Where his drawn eye came out, lying down (for the tests).
+var _lie_seen := Vector3.ZERO
+## The waist in the pelvis's frame, the length of the back from there to the
+## neck, and how much of the pelvis's roll the chest takes lying on it.
+const WAIST_AT := Vector3(0.0, 0.12, 0.0)
+const BACK := 0.56
+const SPINE_ROLL := 0.30
+
+## A part lying on its front with its top toward `along`.
+static func _prone_basis(along: Vector3) -> Basis:
+	var y: Vector3 = along.normalized()
+	var x: Vector3 = y.cross(Vector3.UP).normalized()
+	return Basis(x, y, x.cross(y))
+
+## The rig: told where the pose has him, and what it has made of it laid over.
+func _physical() -> void:
+	var want: bool = in_physical and is_inside_tree() and visible \
+		and in_action in ["", "throw", "stab", "grab", "vault", "slide"]
+	if not is_instance_valid(rig):
+		rig = null
+	if not want:
+		if rig != null:
+			rig.queue_free()
+			rig = null
+		_rig_eye = Vector3.ZERO
+		return
+	if rig == null:
+		if BodyRig.live >= BodyRig.MAX:
+			return
+		rig = BodyRig.new()
+		add_child(rig)
+	var hx: Transform3D = hips.transform
+	var tx: Transform3D = hx * torso.transform
+	var dx: Transform3D = tx * head.transform
+	rig.brace = clampf(in_ads, 0.0, 1.0)
+	rig.pose(tx.origin, tx.basis, dx.origin, dx.basis)
+	var bas: Quaternion = global_transform.basis.orthonormalized().get_rotation_quaternion()
+	var c_off: Quaternion = bas.inverse() * BodyRig.no_more(rig.chest_off, 0.55) * bas
+	var h_off: Quaternion = bas.inverse() * BodyRig.no_more(rig.head_off, 0.80) * bas
+	var t2 := Basis(c_off) * tx.basis
+	torso.transform.basis = hx.basis.inverse() * t2
+	head.transform.basis = t2.inverse() * Basis(h_off) * dx.basis
+	_rig_eye = hx * torso.transform * head.transform * EYE_AT - dx * EYE_AT
 
 const STOOP_EYE_DOWN := 0.26
 const STOOP_EYE_FWD := 0.16
@@ -2948,13 +3188,10 @@ func animate(delta: float) -> void:
 	var look: float = in_pitch * lerpf(0.35, 1.0, _ready_s)
 
 	# Layer the look and the lean over the gait.
+	_stride_tip = Vector3.ZERO
+	_stride_at = Vector3.ZERO
 	if ps_l >= 1.0:
-		# lying down: no turning at the hips, and he looks by lifting the chest
-		hips.position = Vector3(0.0, 0.20, 0.55)
-		torso.transform.basis = Basis(Vector3.RIGHT, clampf(look, -0.2, 0.5) * 0.5) \
-			* torso.transform.basis
-		for f in [foot_l, foot_r]:
-			(f as Node3D).transform.basis = Basis(Vector3.RIGHT, -1.2)
+		_lie(delta, look, speed, 1.0)
 	elif ps_l > 0.0:
 		# On the way down, or the way up: part of each of the two below. The
 		# hips travel from where a standing man has them to where a lying one
@@ -2966,12 +3203,12 @@ func animate(delta: float) -> void:
 		hips.position = Vector3(in_lean * 0.13, HIP_Y + _pelvis, 0.0).lerp(
 			Vector3(0.0, 0.20, 0.55), ps_l)
 		torso.transform.basis = Basis(Vector3.UP, (-_hips_yaw + blade) * up) \
-			* Basis(Vector3.RIGHT, lerpf(look * _chest_follow(look), clampf(look, -0.2, 0.5) * 0.5, ps_l)) \
-			* torso.transform.basis
+			* Basis(Vector3.RIGHT, look * _chest_follow(look) * up) * torso.transform.basis
 		var head_up := Quaternion(Basis(Vector3.UP, -blade) * Basis(Vector3.RIGHT, look * 0.42))
 		head.quaternion = head_up.slerp(head.quaternion, ps_l)
 		for f in [foot_l, foot_r]:
-			(f as Node3D).transform.basis = Basis(Vector3.RIGHT, lerpf(-0.2, -1.2, ps_l))
+			(f as Node3D).transform.basis = Basis(Vector3.RIGHT, -0.2)
+		_lie(delta, look, speed, ps_l)
 	else:
 		hips.transform.basis = Basis(Vector3.UP, _hips_yaw) \
 			* Basis(Vector3.BACK, -in_lean * 0.22) * hips.transform.basis
@@ -2983,6 +3220,8 @@ func animate(delta: float) -> void:
 			_procedural_legs(delta, speed)
 		else:
 			_loco_body(_loco)
+			_weigh(delta)
+			_was_down = [false, false]
 		if not moving and in_air == 0 and in_action == "" and not in_crouch and ps_l <= 0.0:
 			_idle_feet(delta)
 		else:
@@ -2996,6 +3235,7 @@ func animate(delta: float) -> void:
 		hips.position = Vector3(0.0, SEAT_HIP, 0.0)
 	elif in_action == "rope":
 		hips.position = Vector3(ROPE_SIDE, HIP_Y, ROPE_BACK)
+	_physical()
 	# knocked by a round or a blast, and springing back (`flinch`)
 	if _flinch_step(delta) and ps_l < 1.0:
 		torso.transform.basis = Basis.from_euler(_fl * (1.0 - ps_l)) * torso.transform.basis
@@ -3012,6 +3252,11 @@ func animate(delta: float) -> void:
 			* (1.8 if speed > 6.2 else 1.0)
 		want_eye.y -= absf(sin(_gait_ph)) * bob
 		want_eye.x += sin(_gait_ph) * bob * 0.5
+	# His eyes are in a head on a neck on a chest: some of what his weight is
+	# doing gets to them, and next to nothing down the sights, where he is
+	# holding them still on purpose.
+	var loose_eye: float = 1.0 - clampf(in_ads, 0.0, 1.0)
+	want_eye += (weight.lag * Vector3(0.8, 0.5, 0.8) + _rig_eye * 0.35) * loose_eye
 	_eye_s = _eye_s.lerp(want_eye, _k(delta, 13.0))
 
 	if shamble > 0.0 and not armed:
@@ -3297,7 +3542,7 @@ func _plant_feet(delta: float) -> void:
 	_pelvis = lerpf(_pelvis, lift + minf(minf(_g_l, _g_r), 0.0), _k(delta, 14.0))
 	# kneeling up, or down, to rest the weapon: the legs take it, the feet
 	# stay where they are
-	hips.position.y = HIP_Y + _pelvis - _drop + (in_rest if in_crouch else 0.0)
+	hips.position.y = HIP_Y + _pelvis - _drop + (in_rest if in_crouch else 0.0) + weight.pelvis.y
 	var to_hips := hips.transform.affine_inverse()
 	var swing_l: float = a_l.y + lift
 	var swing_r: float = a_r.y + lift
@@ -3376,6 +3621,8 @@ func _reload_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
 	var down := Vector3(0.0, -1.0, 0.0)
 	var below: Vector3 = hold + down * MAG_OUT
 	var aside := Vector3(-0.045, -0.06, 0.0)
+	if _drum != null:
+		return _drum.hand(self, fore, pouch)
 	if gun.get("revolver", false):
 		# the thumb to the cylinder to push it out, the ejector rod pressed,
 		# down to the pouch for the speedloader, it into the chambers, and
@@ -3449,6 +3696,12 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	# into it: the weapon goes forward, along the line, until it is clear
 	if _rear_high > -INF:
 		ads.z = minf(ads.z, -EYE_RELIEF - _rear_high)
+	# Lying down behind a scope the weapon is drawn back until the eyepiece is
+	# where the eye needs it, the butt in the shoulder beside his neck. He
+	# cannot put his head forward to it as he can standing: he is lying on it.
+	if gun.get("scope", false):
+		ads.z = lerpf(ads.z, -ScopeView.EYE_RELIEF / scale.z - float(GunModel.eyepiece(gun)["z"]),
+			prone_amount())
 	var low := Vector3(0.10, -0.42, -0.22) if hand else Vector3(0.03, -0.37, -0.20)
 	# propped on the elbows: the weapon is up at the eye, not down at a
 	# hip he is lying on, or the muzzle is in the dirt
@@ -3510,10 +3763,20 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	if in_reload >= 0.0:
 		var dip: float = sin(clampf(in_reload, 0.0, 1.0) * PI)
 		dip = pow(dip, 0.6)
-		off += Vector3(-0.03, -0.055, 0.02) * dip
-		roll_r -= 0.55 * dip
-		pitch_r += 0.30 * dip
-		yaw_r += 0.18 * dip
+		if _drum != null:
+			# over once, and held there while round after round goes in
+			dip = _drum.tipped(self)
+		if _drum != null:
+			# up in front of him and level, to look down into the tubes
+			off += Vector3(-0.045, 0.030, -0.130) * dip
+			roll_r -= 0.42 * dip
+			pitch_r -= 0.10 * dip
+			yaw_r += 0.10 * dip
+		else:
+			off += Vector3(-0.03, -0.055, 0.02) * dip
+			roll_r -= 0.55 * dip
+			pitch_r += 0.30 * dip
+			yaw_r += 0.18 * dip
 	# coming up out of the holster or off the sling
 	_draw = move_toward(_draw, 0.0, delta * 3.2)
 	var dr: float = _draw * _draw
@@ -3599,7 +3862,11 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 			_chest_s = Transform3D(
 				_chest_s.basis.orthonormalized().slerp(chest_now.basis.orthonormalized(), kc),
 				_chest_s.origin.lerp(chest_now.origin, kc))
-		placed += _clear_of_chest(_chest_s, placed, wb, butt)
+		# Not lying down. Pointed along his spine there is no way out of the
+		# chest in the weapon's own line, so it went straight out from it
+		# instead, which is down: every scope sat three centimetres under an
+		# eye that was looking over the top of it. The butt is beside his neck.
+		placed += _clear_of_chest(_chest_s, placed, wb, butt) * (1.0 - prone_amount())
 	# The wander is the man's whole aim drifting -- head, cheek and weapon
 	# together. It moved the view and left the weapon behind, so on the sights
 	# the scope swam about the view by the wander's whole size (twenty pixels
@@ -3666,6 +3933,45 @@ var _shot_ms := -1
 ## Rounds left in the magazine, set by whoever carries him (-1: not known,
 ## drawn full).
 var in_rounds := -1
+## A barrel that recoils (the M107's), the brake on the end of it.
+var _recoil_n: Node3D = null
+## Where the bolt lies shut: a bolt action's turns about the bore.
+var _bolt_home := Vector3.ZERO
+const RECOIL_TRAVEL := 0.042
+## A bolt worked by hand: how long after the shot the hand goes to it, how
+## long the whole of it takes, how far it is lifted and how far it is drawn.
+const BOLT_AT := 0.12
+const BOLT_SPAN := 0.95
+const BOLT_LIFT := 1.15
+const BOLT_DRAW := 0.072
+
+## How far through working the bolt he is, 0 to 1 (-1 not): after a shot, and
+## at the end of a reload from empty, to put the first one up.
+func _bolt_t() -> float:
+	if _action() != "bolt" or not is_instance_valid(_bolt_n):
+		return -1.0
+	if in_reload >= 0.0:
+		return (in_reload - 0.72) / 0.28 if in_reload_empty and in_reload >= 0.72 else -1.0
+	if _shot_ms < 0:
+		return -1.0
+	var u: float = (float(Time.get_ticks_msec() - _shot_ms) / 1000.0 - BOLT_AT) / BOLT_SPAN
+	return u if u >= 0.0 and u <= 1.0 else -1.0
+
+## [how far the firing hand is off the grip and onto the knob, how far the
+## bolt is lifted, how far it is drawn back], each 0 to 1.
+func _bolt_worked() -> Vector3:
+	var u: float = _bolt_t()
+	if u < 0.0:
+		return Vector3.ZERO
+	return Vector3(smoothstep(0.0, 0.20, u) * (1.0 - smoothstep(0.80, 1.0, u)),
+		smoothstep(0.20, 0.31, u) * (1.0 - smoothstep(0.69, 0.80, u)),
+		smoothstep(0.31, 0.46, u) * (1.0 - smoothstep(0.52, 0.69, u)))
+
+## The knob of the bolt where it is now, in the weapon's frame.
+func _bolt_knob(wk: Vector3) -> Vector3:
+	var rel: Vector3 = GunModel.MODELS["sniper"].BOLT_KNOB - _bolt_home
+	return _bolt_home + rel.rotated(Vector3(0, 0, 1), BOLT_LIFT * wk.y) + Vector3(0, 0, BOLT_DRAW * wk.z)
+
 const SLIDE_TRAVEL := 0.030
 const BOLT_TRAVEL := 0.028
 
@@ -3676,7 +3982,8 @@ const BOLT_TRAVEL := 0.028
 func _work_action() -> void:
 	var t: float = float(Time.get_ticks_msec() - _shot_ms) / 1000.0 if _shot_ms >= 0 else 99.0
 	var hand: bool = gun.get("hand", false)
-	var span: float = 0.075 if hand else 0.055
+	var big: bool = is_instance_valid(_recoil_n)
+	var span: float = 0.075 if hand else (0.13 if big else 0.055)
 	var u: float = clampf(t / span, 0.0, 1.0)
 	var back: float = sin(PI * u) if u < 1.0 else 0.0
 	# empty: the follower lifts the stop and it stays back
@@ -3686,7 +3993,16 @@ func _work_action() -> void:
 	if is_instance_valid(_slide_n):
 		_slide_n.position = Vector3(0.0, 0.0, back * SLIDE_TRAVEL)
 	if is_instance_valid(_bolt_n):
-		_bolt_n.position = Vector3(0.0, 0.0, back * BOLT_TRAVEL)
+		if _action() == "bolt":
+			var wk: Vector3 = _bolt_worked()
+			_bolt_n.position = _bolt_home + Vector3(0.0, 0.0, BOLT_DRAW * wk.z)
+			_bolt_n.rotation = Vector3(0.0, 0.0, BOLT_LIFT * wk.y)
+		else:
+			_bolt_n.position = Vector3(0.0, 0.0, back * float(_bolt_n.get_meta("travel", BOLT_TRAVEL)))
+	if big:
+		# the barrel slammed back, and its springs bringing it home slower
+		_recoil_n.position = Vector3(0.0, 0.0, RECOIL_TRAVEL * smoothstep(0.0, 0.022, t)
+			* (1.0 - smoothstep(0.035, 0.20, t)))
 	if is_instance_valid(_trig_n):
 		_trig_n.rotation = Vector3(-0.30 * (1.0 - smoothstep(0.05, 0.14, t)) if t < 0.14 else 0.0, 0.0, 0.0)
 	if is_instance_valid(_ham_n):
@@ -3696,11 +4012,69 @@ func _work_action() -> void:
 			fallen = 1.0 - smoothstep(span * 0.15, span * 0.5, t) if is_instance_valid(_slide_n) or locked \
 				else 1.0 - smoothstep(0.1, 0.35, t)
 		_ham_n.rotation = Vector3(-0.85 * fallen, 0.0, 0.0)
-	if is_instance_valid(_rounds_mm) and _rounds_mm.multimesh != null:
-		var n: int = _rounds_mm.multimesh.instance_count
-		_rounds_mm.multimesh.visible_instance_count = n if in_rounds < 0 else clampi(in_rounds, 0, n)
-	if is_instance_valid(_cyl_n):
+	_feed_rounds(t, span)
+	if _drum != null:
+		_drum.work(self, _cyl_turns, t)
+	elif is_instance_valid(_cyl_n):
 		_work_revolver(t)
+
+## Shots since the magazine in it went in: what is left in it, for a man
+## whose count nobody here has been told (another player's).
+var _fired := 0
+## This reload: the old magazine is out, and what goes in next is full.
+var _mag_fresh := false
+
+## The rounds in the magazine: one fewer with every shot, and the rest pushed
+## up a place by the spring as the bolt goes forward over them. Where a window
+## shows the whole of it the stack gets shorter from the bottom, shot by shot;
+## through the lips alone only the last few are ever seen to go.
+func _feed_rounds(t: float, span: float) -> void:
+	if not is_instance_valid(_rounds_mm) or _rounds_mm.multimesh == null:
+		return
+	var full: int = maxi(int(gun.get("mag", 1)), 1)
+	if in_reload < 0.0:
+		if _mag_fresh:
+			_fired = 0
+		_mag_fresh = false
+	elif is_instance_valid(_mag) and not _mag.visible:
+		_mag_fresh = true
+	var left: int = in_rounds
+	if _mag_fresh:
+		left = full
+	elif left < 0:
+		# more than it holds: he changed it where it was not seen
+		if _fired > full:
+			_fired = 1
+		left = full - _fired
+	# how far the next one has come up: as the bolt comes home
+	var fed := 1.0
+	if _shot_ms >= 0 and not _mag_fresh and in_reload < 0.0:
+		fed = smoothstep(0.52, 0.69, (t - BOLT_AT) / BOLT_SPAN) if _action() == "bolt" \
+			else smoothstep(0.5, 1.0, t / span)
+	if fed <= 0.0:
+		# not stripped off the top yet
+		left += 1
+		fed = 1.0
+	left = clampi(left, 0, full)
+	var mm: MultiMesh = _rounds_mm.multimesh
+	var n: int = mm.instance_count
+	mm.visible_instance_count = ceili(float(n * left) / float(full)) if _rounds_mm.get_meta("whole", false) \
+		else mini(left, n)
+	_rounds_mm.position = (_rounds_mm.get_meta("step", Vector3.ZERO) as Vector3) * (1.0 - fed)
+	# the top one is on the other side each time
+	_rounds_mm.scale.x = -1.0 if _rounds_mm.get_meta("rows", false) and left % 2 == 1 else 1.0
+
+## A grenade launcher's drum, while he has one (`drum_action.gd`).
+var _drum: GunModel.DrumAction = null
+
+## A case let go of at `at`, in the world, going `v` besides his own way.
+func drop_case(at: Vector3, v: Vector3, bas: Basis, mesh: Mesh) -> void:
+	if not is_inside_tree() or not visible:
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or cam.global_position.distance_squared_to(global_position) > EJECT_NEAR * EJECT_NEAR:
+		return
+	Effects.casing(get_tree().current_scene, at, v + _vel_s, bas, Vector3.ONE, Color.WHITE, null, floor_fn, mesh)
 
 ## A revolver's cylinder and its crane (`GunModel`, `revolver.gd`).
 var _crane_n: Node3D = null
@@ -3823,6 +4197,9 @@ func _pump_back() -> float:
 ## receiver from the support hand: the arm went through the weapon to reach it.
 func _charge_at() -> Vector3:
 	match String(gun.get("id", "")):
+		"fifty":
+			return _bolt_n.get_meta("handle", Vector3(0.059, 0.014, -0.08)) if is_instance_valid(_bolt_n) \
+				else Vector3(0.059, 0.014, -0.08)
 		"ak":
 			return Vector3(0.034, 0.012, -0.05)
 		"scar":
@@ -3833,7 +4210,7 @@ func _charge_at() -> Vector3:
 ## [palm faces (weapon frame), grip axis, grip radius, elbow pole (torso)]
 func _charge_grip() -> Array:
 	match String(gun.get("id", "")):
-		"ak":
+		"ak", "fifty":
 			# over the top, fingers down onto the knob on the right
 			return [Vector3(0.35, -1.0, 0.0), Vector3(0.0, 0.0, 1.0), 0.010, Vector3(-0.7, 0.7, 0.3)]
 		"scar":
@@ -3853,10 +4230,20 @@ func _hold_weapon() -> void:
 	if is_instance_valid(_pump_n):
 		_pump_n.position = Vector3(0.0, 0.0, _pump_back())
 	_work_action()
-	_two_bone(arm_r, fore_r, to_torso * (wm * Firearm.GRIP_R), ARM_1, ARM_2,
-		Vector3(0.55, -1.0, 0.35))
+	# the firing hand on the grip, or off it to the bolt
+	var bw: Vector3 = _bolt_worked()
+	var on_r: Vector3 = wm * Firearm.GRIP_R
+	if bw.x > 0.0:
+		var knob: Vector3 = gn * _bolt_knob(bw)
+		# out to the right of the stock on the way, not through it
+		on_r = on_r.lerp(knob, bw.x) + gb * Vector3(0.05, -0.01, 0.0) * sin(PI * bw.x)
+	# lying down the elbows are what he is propped on: out, and on the ground
+	var lie: float = prone_amount()
+	var dn: Vector3 = to_torso.basis.orthonormalized() * -global_transform.basis.y.normalized()
+	_two_bone(arm_r, fore_r, to_torso * on_r, ARM_1, ARM_2,
+		Vector3(0.55, -1.0, 0.35).lerp(dn + Vector3(0.45, 0.0, 0.0), lie))
 	var grip: Vector3 = to_torso * (wm * _grip_l())
-	var pole := Vector3(-0.45, -1.0, 0.15)
+	var pole := Vector3(-0.45, -1.0, 0.15).lerp(dn + Vector3(-0.45, 0.0, 0.0), lie)
 	# what the support hand closes on through a reload: [point, axis, radius,
 	# palm], all in the world, or empty for an open hand
 	var hold: Array = []
@@ -3881,6 +4268,8 @@ func _hold_weapon() -> void:
 					var rad: float = clampf(minf(_mag_box.size.z, 0.07) * 0.5, 0.016, 0.034) \
 						if _mag_box.size != Vector3.ZERO else 0.025
 					hold = [gn * at, gb * Vector3(0.0, -1.0, 0.0), rad, gb * Vector3(1.0, 0.0, 0.0)]
+			"round":
+				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), 0.020, gb * Vector3(0.5, 1.0, 0.0).normalized()]
 			"shell", "loader":
 				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), 0.012 if String(r[2]) == "shell" else 0.018,
 					gb * Vector3(0.0, 1.0, 0.0)]
@@ -3905,7 +4294,7 @@ func _hold_weapon() -> void:
 	# handle, pulls it back and lets it fly, then back to the fore-end.
 	var charging := false
 	if in_reload >= 0.72 and in_reload_empty and not gun.get("shells", false) \
-			and not gun.get("hand", false):
+			and not gun.get("hand", false) and _action() != "bolt":
 		var q: float = (in_reload - 0.72) / 0.28
 		var pull: float = 0.07 * smoothstep(0.40, 0.65, q) * (1.0 - smoothstep(0.72, 0.78, q))
 		var cg: Array = _charge_grip()
@@ -3950,9 +4339,20 @@ func _hands_on_weapon_r(wm: Transform3D) -> void:
 	var near: bool = _hands_near() and visible
 	_show_fingers(_hand_r, near)
 	if near:
-		var wb: Basis = wm.basis.orthonormalized()
-		_grip_fingers(_hand_r, wm * Firearm.GRIP_R, wb * Vector3(0.0, -0.96, 0.27).normalized(),
-			0.016, wb * Vector3(-1.0, 0.0, 0.0), true)
+		_grip_right(wm)
+
+## The firing hand's fingers: round the grip, one on the trigger; or round
+## the knob of a bolt while he works it.
+func _grip_right(wm: Transform3D) -> void:
+	var wb: Basis = wm.basis.orthonormalized()
+	var bw: Vector3 = _bolt_worked()
+	if bw.x > 0.6 and is_instance_valid(gun_node):
+		var up: Vector3 = Vector3(0.0, 1.0, 0.0).rotated(Vector3(0, 0, 1), BOLT_LIFT * bw.y)
+		_grip_fingers(_hand_r, wm * gun_node.transform * _bolt_knob(bw), wb * Vector3(0.0, 0.0, -1.0),
+			0.010, wb * -up, false)
+		return
+	_grip_fingers(_hand_r, wm * Firearm.GRIP_R, wb * Vector3(0.0, -0.96, 0.27).normalized(),
+		0.016, wb * Vector3(-1.0, 0.0, 0.0), true)
 
 ## The fingers round the pistol grip and the fore-end, while the weapon is in
 ## the hands and somebody is close enough to see them.
@@ -3968,8 +4368,7 @@ func _hands_on_weapon(wm: Transform3D, grip_l_t: Vector3) -> void:
 	var hand_gun: bool = gun.get("hand", false)
 	# the pistol grip raked back a little, its line up and down the weapon
 	var grip_axis: Vector3 = wb * Vector3(0.0, -0.96, 0.27).normalized()
-	_grip_fingers(_hand_r, wm * Firearm.GRIP_R, grip_axis, 0.016, wb * Vector3(-1.0, 0.0, 0.0),
-		true)
+	_grip_right(wm)
 	if in_reload >= 0.0:
 		_relax_hand(_hand_l)
 		return

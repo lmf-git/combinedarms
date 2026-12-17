@@ -41,6 +41,8 @@ func parse_arg(a: String) -> bool:
 		_orbit_check = 4.0
 	elif a.begins_with("--starshiptest="):
 		_ship_dir = a.substr(15)
+	elif a.begins_with("--shipwalk="):
+		_walk_dir = a.substr(11)
 	elif a == "--bodycount":
 		_body_count = true
 	elif a == "--cloudtest":
@@ -188,6 +190,7 @@ func _tick_ship(delta: float) -> void:
 		var what: String = st[2]
 		match String(st[1]):
 			"shot":
+				ship.cockpit = false
 				DirAccess.make_dir_recursive_absolute(_ship_dir)
 				world.get_viewport().get_texture().get_image().save_png(_ship_dir + "/" + what + ".png")
 				print("[starship] %s: alt %.1f km, landed %s, away '%s' -- %s" % [what, ship.alt() / 1000.0,
@@ -205,9 +208,158 @@ func _tick_ship(delta: float) -> void:
 				print("[starship] RESULT %s" % ("ok" if ship.alive and Sim.away == "" else "FAIL"))
 				world.get_tree().quit()
 
+## The starship with a man in it, played: up out of the seat, down through the
+## ship and off the ramp, back up it and into the seat; rounds fired down the
+## length of it, out of the ramp and in from outside; the same again in the air
+## at speed and in orbit, where nothing of his may move against the ship.
+## --preset=starship --shipwalk=DIR (windowed)
+var _walk_dir := ""
+var _walk_bad: Array = []
+
+func _walk_say(ok: bool, what: String) -> void:
+	print("[shipwalk] %s %s" % ["ok  " if ok else "BAD ", what])
+	if not ok:
+		_walk_bad.append(what)
+
+func _walk_shot(dir: String, nm: String) -> void:
+	for k in 8:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
+
+func _walk_wait(n: int) -> void:
+	for k in n:
+		await world.get_tree().physics_frame
+
+## Walk him along the ship's middle to `z`, as if W were held.
+func _walk_to(z: float, limit := 120.0) -> void:
+	var t := 0.0
+	var w: Walker = world.walker
+	while is_instance_valid(w) and w.frame != null and t < limit and absf(w.position.z - z) > 0.4:
+		w.yaw = 0.0 if z < w.position.z else PI
+		Input.action_press(&"pitch_down")
+		Input.action_press(&"throttle_up")
+		await world.get_tree().physics_frame
+		t += 1.0 / float(Engine.physics_ticks_per_second)
+	Input.action_release(&"pitch_down")
+	Input.action_release(&"throttle_up")
+
+## A round from `a` to past `b`, both the ship's own: where it stopped, its own.
+func _walk_fire(a: Vector3, b: Vector3) -> Vector3:
+	var ship: Starship = world.rocket
+	var xf: Transform3D = ship.global_transform
+	var d: Vector3 = xf.basis * (b - a).normalized()
+	var t: Tracer = Effects.bullet(world, xf * a, d * 900.0, world.walker, 1.0, 0, 1.0, 1.5)
+	# read as it goes: a wall nearer than a tick of flight ends it before
+	# anything outside it gets a look
+	var at: Array = [a]
+	t.tree_exiting.connect(func() -> void:
+		at[0] = ship.global_transform.affine_inverse() * (t.ended_at if t.ended_at != Vector3.INF else t.global_position))
+	for k in 90:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(t) or t.is_queued_for_deletion():
+			break
+	await world.get_tree().process_frame
+	return at[0]
+
+func _walk_rounds(where: String) -> void:
+	var p: Vector3 = await _walk_fire(Vector3(0, 1.5, 50), Vector3(0, 1.5, -40))
+	_walk_say(p.z < -20.0 and absf(p.x) < 0.4, "%s: down the bay and the spine, stopped at %s" % [where, str(p)])
+	p = await _walk_fire(Vector3(0, 1.5, 47), Vector3(40, 1.5, 54))
+	_walk_say(absf(p.x - 9.0) < 0.4 and absf(p.z - 48.6) < 0.4, "%s: at the bay's side, stopped at %s" % [where, str(p)])
+
+func _run_ship_walk(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	await _walk_wait(90)
+	var ship: Starship = world.rocket
+	await _walk_shot(dir, "1_seat")
+	ship.cockpit = false
+	await _walk_shot(dir, "2_outside")
+	ship.cockpit = true
+	world.missions.leave_rocket()
+	await _walk_wait(20)
+	var w: Walker = world.walker
+	_walk_say(w != null and w.frame_owner == ship and ship.aboard, "up out of the seat, and aboard")
+	if w == null:
+		world.get_tree().quit()
+		return
+	await _walk_shot(dir, "3_bridge")
+	await _walk_to(-20.0)
+	_walk_say(absf(w.position.y) < 0.1, "down the stairs, at %s" % str(w.position))
+	await _walk_to(13.0)
+	w.yaw = PI
+	await _walk_shot(dir, "4_bay")
+	await _walk_rounds("on the pad")
+	# in from outside, up the ramp, and at the hull
+	var xf: Transform3D = ship.global_transform
+	var h: float = ship.skin_hit(xf * Vector3(0, 2, 120), xf * Vector3(0, 2, -60))
+	var hp: Vector3 = Vector3(0, 2, 120).lerp(Vector3(0, 2, -60), h)
+	_walk_say(hp.z < 40.0, "a round in from astern goes up the ramp and meets %s" % str(hp))
+	h = ship.skin_hit(xf * Vector3(80, 3, 20), xf * Vector3(0, 3, 20))
+	_walk_say(absf(lerpf(80.0, 0.0, h) - 49.0) < 0.6, "one from abeam meets the nacelle at x %.1f" % lerpf(80.0, 0.0, h))
+	await _walk_to(90.0, 25.0)
+	await _walk_wait(40)
+	_walk_say(w.frame == null and not ship.aboard, "off the foot of the ramp, at %s" % str(xf.affine_inverse() * w.global_position))
+	w.yaw = atan2(-xf.basis.z.x, -xf.basis.z.z) + PI
+	await _walk_shot(dir, "5_ramp")
+	# and back up it
+	var t := 0.0
+	w.yaw = atan2(xf.basis.z.x, xf.basis.z.z)
+	while w.frame == null and t < 20.0:
+		Input.action_press(&"pitch_down")
+		await world.get_tree().physics_frame
+		t += 1.0 / 60.0
+	Input.action_release(&"pitch_down")
+	_walk_say(w.frame_owner == ship, "back up the ramp and aboard, %.1f s" % t)
+	await _walk_to(-47.0)
+	_walk_say(w.frame != null and w.position.distance_to(ship.hold_node().get_meta("helm")) < 1.3,
+		"at the helm: %s" % str(w.position))
+	# in the air and moving
+	ship._arrive("EARTH ORBIT")
+	await _walk_wait(5)
+	ship._circular(Orbit.pos_of(ship._s).normalized(), Sim.PLANET_R + 3000.0, Orbit.GM, PackedFloat64Array([0, 0, 0, 0, 0, 0]))
+	for i in 3:
+		ship._s[3 + i] *= 0.04
+	ship.antigrav = true
+	await _walk_wait(30)
+	_walk_say(not Sim.space_frame and ship.vel.length() > 100.0, "in the air at %.0f m/s" % ship.vel.length())
+	await _walk_rounds("in the air")
+	# and in orbit
+	ship._arrive("EARTH ORBIT")
+	await _walk_wait(30)
+	_walk_say(Sim.space_frame and absf(Sim.altitude(w.cam.global_position) - ship.alt()) < 4000.0,
+		"in orbit: the eye is %.1f km up, the ship %.1f" % [Sim.altitude(w.cam.global_position) / 1000.0, ship.alt() / 1000.0])
+	await _walk_rounds("in orbit")
+	var far := 0.0
+	var eye0: Vector3 = ship.global_transform.affine_inverse() * w.cam.global_position
+	for k in 60:
+		await world.get_tree().physics_frame
+		far = maxf(far, (ship.global_transform.affine_inverse() * w.cam.global_position).distance_to(eye0))
+	_walk_say(far < 0.02, "the eye against the ship in a second of orbit: %.1f mm" % (far * 1000.0))
+	w.yaw = 0.0
+	await _walk_shot(dir, "6_orbit_on_foot")
+	print("[shipwalk] lens near %.4f far %.0f" % [w.cam.near, w.cam.far])
+	world.crew.take_seat(ship)
+	await _walk_wait(20)
+	_walk_say(ship.occupied and not world.on_foot and ship.cam.current, "into the seat in orbit")
+	await _walk_wait(60)
+	await _walk_shot(dir, "7_orbit_seat")
+	ship.cockpit = false
+	await _walk_shot(dir, "8_orbit_outside")
+	ship.cockpit = true
+	ship._arrive("MARS")
+	await _walk_wait(90)
+	await _walk_shot(dir, "9_mars")
+	print("[shipwalk] RESULT: %s" % ("ok" if _walk_bad.is_empty() else "FAILED — %d: %s" % [_walk_bad.size(), "; ".join(_walk_bad)]))
+	world.get_tree().quit()
+
 func tick_fps_log(delta: float) -> void:
 	if _ship_dir != "":
 		_tick_ship(delta)
+	if _walk_dir != "" and world.rocket is Starship and is_instance_valid(world.rocket.cam):
+		var dir := _walk_dir
+		_walk_dir = ""
+		_run_ship_walk(dir)
 	if _orbit_check > 0.0:
 		_orbit_check -= delta
 		if _orbit_check <= 0.0 and is_instance_valid(world.rocket):

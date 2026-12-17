@@ -18,6 +18,12 @@ var _queued := 0.0
 var _reload_mark := 0
 
 var _reload_empty := false
+## A drum that swings out to load: "open", "load" once a round, "close"; ""
+## for anything else. And whether the trigger has called off the loading.
+var drum_stage := ""
+var _drum_stop := false
+const DRUM_OPEN := 0.70
+const DRUM_CLOSE := 0.55
 ## How long the hand takes to work a pump, back and forward.
 const PUMP_SPAN := 0.48
 
@@ -294,7 +300,8 @@ func _fight(delta: float) -> void:
 		# own. Where it goes from there -- out over the ramp, or into the
 		# inside of the fuselage -- is the round's business: `Effects.hull_hit`.
 		var carrier_vel := Vector3.ZERO
-		if w.frame != null and is_instance_valid(w.frame_owner):
+		# (aboard a starship it goes with the ship instead: `Tracer._ride`)
+		if w.frame != null and is_instance_valid(w.frame_owner) and not (w.frame_owner is Starship):
 			carrier_vel = w.frame_owner.get_meta("net_vel") if w.frame_owner.has_meta("net_vel") \
 				else (w.frame_owner.get("linear_velocity") if "linear_velocity" in w.frame_owner else Vector3.ZERO)
 		Firearm.fire(world, w, w.side, g, from, aim, s, 1.0, quiet, carrier_vel)
@@ -513,6 +520,11 @@ func _seek(delta: float, g: Dictionary) -> void:
 
 func _begin_reload(g: Dictionary) -> void:
 	w._reload_span = maxf(float(g["reload"]), 0.05)
+	drum_stage = ""
+	_drum_stop = false
+	if g.get("swing_drum", false):
+		drum_stage = "open"
+		w._reload_span = DRUM_OPEN
 	w.reloading = w._reload_span
 	_reload_mark = 0
 	_reload_empty = w.ammo <= 0
@@ -525,6 +537,9 @@ func _work_reload(delta: float, g: Dictionary, trigger_edge: bool) -> void:
 	var at := w.global_position + Vector3(0, 1.35, 0)
 	w.reloading -= delta
 	var p: float = 1.0 - clampf(w.reloading / w._reload_span, 0.0, 1.0)
+	if drum_stage != "":
+		_work_drum(p, g, trigger_edge, at)
+		return
 	if g.get("shells", false):
 		# one at a time into the tube, and the trigger breaks off the loading
 		if _reload_mark == 0 and p > 0.55:
@@ -561,6 +576,45 @@ func _work_reload(delta: float, g: Dictionary, trigger_edge: bool) -> void:
 		w.spare -= take
 		w._rounds[w.kit_idx] = w.ammo
 		w._spare[w.kit_idx] = w.spare
+
+## The drum swung out and the cases dropped, a round into each tube that wants
+## one, and the drum pushed home. The trigger breaks off the loading with
+## whatever is in it; it fires once it is shut.
+func _work_drum(p: float, g: Dictionary, trigger_edge: bool, at: Vector3) -> void:
+	var world := w.get_tree().current_scene
+	if trigger_edge and w.ammo > 0:
+		_drum_stop = true
+	var full: int = int(g["mag"])
+	match drum_stage:
+		"open":
+			if _reload_mark == 0 and p > 0.18:
+				_reload_mark = 1
+				Sfx.play_at(world, "mag_out", at, -8.0, 0.85, 40.0)
+		"load":
+			if _reload_mark == 0 and p >= GunModel.DrumAction.SEATED:
+				_reload_mark = 1
+				w.ammo += 1
+				w.spare -= 1
+				w._rounds[w.kit_idx] = w.ammo
+				w._spare[w.kit_idx] = w.spare
+				Sfx.play_at(world, "shell", at, -8.0, randf_range(0.72, 0.80), 40.0)
+		"close":
+			if _reload_mark == 0 and p > 0.66:
+				_reload_mark = 1
+				Sfx.play_at(world, "mag_in", at, -7.0, 0.82, 40.0)
+	if w.reloading > 0.0:
+		return
+	_reload_mark = 0
+	if drum_stage == "close":
+		drum_stage = ""
+		w.reloading = 0.0
+		if _drum_stop:
+			_queued = 0.12
+		return
+	var more: bool = w.ammo < full and w.spare > 0 and not _drum_stop
+	drum_stage = "load" if more else "close"
+	w._reload_span = maxf(float(g["reload"]), 0.05) if more else DRUM_CLOSE
+	w.reloading = w._reload_span
 
 func _throw() -> void:
 	if _throw_flash:

@@ -2195,6 +2195,9 @@ godot --headless --path . --quit-after 9000 -- --preset=landing --auto=land --du
 | `--netlog` | print roster, ghosts, replicated AI and packet counts every 2 s |
 | `--fpslog` | print averaged fps and render monitors every 2 s |
 | `--runfor=SECONDS` | quit after that many **wall clock** seconds |
+| `--pronescope=DIR` | (`--preset=cqb:foot`, windowed) lies down behind each scoped rifle: eyepiece at the eye, eye in the drawn head |
+| `--rideend` | (`--preset=cqb:foot`, windowed) every frame from a ridden round going off to his own eyes: none from the aeroplane |
+| `scenes/body_lab.tscn` | one figure, a floor and things at head and shoulder height, for how he carries his weight and takes a knock; F6 in the editor, or `-- --bodylab=DIR` to measure it |
 | `--turntest=SPEED` | sustained level turn at that entry speed, prints g, rate and radius |
 | `--noassist` | fly-by-wire off from the start |
 | `--tvctest=SPEED` | full aft stick at that speed; reports pitch rate, AoA and nozzle angle |

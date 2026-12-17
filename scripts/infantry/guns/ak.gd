@@ -41,12 +41,7 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	# and the magazine: curved hard enough to see from across a street
 	GunModel.slab(k.at("mag"), GunModel.mag_prof(-0.112, -0.060, -0.040, float(g["mag_len"]) + 0.015, 0.06),
 		0.014)
-	if not g.get("scope", false) and not g.get("dot", false):
-		# the tangent sight on the block does the job of the rear aperture
-		GunModel.blk(m, Vector3(0.014, maxf(float(g["sight"]) - 0.036, 0.004), 0.012),
-			Vector3(0, (float(g["sight"]) + 0.036) * 0.5 - 0.004, -0.14))
-		GunModel.blk(m, Vector3(0.004, 0.012, 0.004), Vector3(0, float(g["sight"]) - 0.006, fz))
-	else:
+	if g.get("scope", false) or g.get("dot", false):
 		# a side rail and the mount that reaches over the top from it
 		GunModel.blk(m, Vector3(0.010, 0.030, 0.10), Vector3(-0.024, 0.006, 0.0))
-		GunModel.sights(k, g, fz, 0.034)
+	GunModel.sights(k, g, fz, 0.034)

@@ -141,10 +141,15 @@ func _ghost_tick(delta: float) -> void:
 	var world := get_tree().current_scene
 	var dir: Vector3 = -_gun.global_transform.basis.z
 	var g: Dictionary = gun_spec()
-	Effects.muzzle_flash(world, _muzzle.global_position + dir * 0.1, dir, 0.2)
+	Effects.muzzle_flash(world, _muzzle.global_position + dir * 0.1, dir, Firearm.flash_of(g))
 	Firearm.report(world, g, _muzzle.global_position)
+	_cycled()
 	Effects.bullet(world, _muzzle.global_position, dir * float(g["muzzle"]), null, 0.0, team,
-		1.0, 3.5, Firearm.drag_of(g), 0.0)
+		1.0, 3.5, Firearm.drag_of(g), 0.0, String(g.get("id", "")))
+
+## The gun has fired, here or on the machine that owns it: whatever of it moves.
+func _cycled() -> void:
+	pass
 
 func _physics_process(delta: float) -> void:
 	if ghost and alive:

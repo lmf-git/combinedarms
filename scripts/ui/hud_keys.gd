@@ -64,6 +64,20 @@ func _conn_keys() -> Array:
 	]], ["GENERAL", _general_keys()]]
 
 func _rocket_keys() -> Array:
+	if h.rocket is Starship:
+		return [["THE STARSHIP", [
+			["R / F", "lift / sink, straight up and down"],
+			["SHIFT / CTRL", "main engines up / down"],
+			["X", "dampers: hold to take its way off"],
+			["G", "gravity field on / off"],
+			["W / S, Q / E, A / D", "pitch, yaw, roll"],
+			["T", "attitude: free, hold, prograde, retrograde"],
+			["K / J", "pick a destination / engage the warp drive"],
+			["P", "the view: from the seat, or from outside"],
+			["B", "cargo ramp"],
+			["mouse / wheel", "look round / closer and further"],
+			["U", "up out of the seat, to walk about the ship"],
+		]], ["GENERAL", _general_keys()]]
 	return [["THE ROCKET", [
 		["SHIFT / CTRL", "throttle up / down"],
 		["X", "engine cut"],

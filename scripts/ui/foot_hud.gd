@@ -124,7 +124,8 @@ func draw() -> void:
 		# ticks painted over them only hid what they were laid on. It went only
 		# for a red dot; now it fades as any weapon comes up to the eye. Over
 		# the shoulder there is nothing to look through, so it stays.
-		var fade: float = 1.0 if w.third else clampf(1.0 - w._ads * 1.6, 0.0, 1.0)
+		# (nor over the sights of a machine gun he has his eye down on)
+		var fade: float = 1.0 if w.third else clampf(1.0 - maxf(w._ads, w._post_zoom) * 1.6, 0.0, 1.0)
 		if fade > 0.01:
 			var px: float = vp.y * 0.5 / tan(deg_to_rad(eye.fov * 0.5)) if is_instance_valid(eye) else 600.0
 			var gap: float = clampf(w.spread_now * px, 3.0, 90.0) + 3.0

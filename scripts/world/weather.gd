@@ -682,6 +682,9 @@ func thin_air(env: Environment, alt: float, psm: ShaderMaterial = null) -> void:
 		# painting "ground" under a horizon three hundred kilometres below the
 		# eye: a great grey disc standing round a planet a tenth its size.
 		var rr: float = Sim.PLANET_R * Sim.view_scale / (Sim.PLANET_R + maxf(alt, 0.0))
+		if Sim.space_frame:
+			# the height is the real one there, and so is the edge
+			rr = Sim.PLANET_R / (Sim.PLANET_R + maxf(alt, 0.0))
 		psm.set_shader_parameter("horizon_dip", -sqrt(maxf(1.0 - rr * rr, 0.0)))
 		psm.set_shader_parameter("space_k", smoothstep(80000.0, 600000.0, alt))
 		# Out at another planet (`Sim.away`): only space, all the way round.

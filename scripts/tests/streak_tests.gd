@@ -175,6 +175,51 @@ func _run_hmg_test() -> void:
 			w.yaw = atan2(-aim.x, -aim.z)
 			w.pitch = atan2(aim.y, Vector2(aim.x, aim.z).length())
 		gp.work(w, true)
+	# what it looks like going off: a .50 in the belt, in the air and on the
+	# ground, and every calibre to its own size
+	var cases := 0
+	for n in world.get_children():
+		if n is Effects.Case:
+			cases += 1
+	var seen_kit := ""
+	for n in world.get_children():
+		if n is Tracer and (n as Tracer).shooter == w:
+			seen_kit = (n as Tracer).kit
+	print("[hmg] %d cases about, its rounds are '%s', %d in the belt in sight" % [cases, seen_kit,
+		gp._belt[0].visible_instance_count if is_instance_valid(gp) else -1])
+	if cases < 5:
+		bad.append("it throws no cases")
+	if seen_kit != "" and seen_kit != "fifty":
+		bad.append("its rounds are not .50s")
+	var last := 0.0
+	for id: String in ["smg", "carbine", "dmr", "sniper", "fifty"]:
+		var k: float = Firearm.heft(id)
+		print("[hmg] %-8s drawn %.2f of a 5.56, flash %.3f, case %.0f mm" % [id, k,
+			Firearm.flash_of(Firearm.spec(id)), Firearm.case_size(id).z * 1000.0])
+		if k <= last:
+			bad.append("%s is drawn no bigger than the one below it" % id)
+		last = k
+	var side_shot: String = OS.get_environment("HMG_SIDE")
+	if side_shot != "" and is_instance_valid(gp):
+		var eye := Camera3D.new()
+		world.add_child(eye)
+		eye.fov = 50.0
+		eye.look_at_from_position(gp._gun.global_transform * Vector3(-1.0, 0.45, 0.55),
+			gp._gun.global_transform * Vector3(0.0, 0.0, -0.25), Vector3.UP)
+		eye.make_current()
+		for shot_n in 3:
+			while gp._cd > 0.0:
+				await world.get_tree().physics_frame
+			gp.heat = 0.0
+			gp.overheated = false
+			gp.work(w, true)
+			for i in shot_n:
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png(side_shot % shot_n)
+		w.cam.make_current()
+		eye.queue_free()
+		gp.heat = 0.5
 	var fired: int = fired0 - (gp.rounds if is_instance_valid(gp) else 0)
 	print("[hmg] %d rounds fired, heat %.2f, %d kills, foe %s" % [fired,
 		gp.heat if is_instance_valid(gp) else -1.0, cq.kills - kills0,
@@ -185,6 +230,36 @@ func _run_hmg_test() -> void:
 		bad.append("the man in front of it lived")
 	if is_instance_valid(gp) and gp.heat <= 0.0 and fired > 0:
 		bad.append("the barrel did not heat")
+	# down on its sights: the peep and the blade on the line of the eye, laid
+	# anywhere in its arc, and still there with the gun kicking
+	if is_instance_valid(gp) and gp.alive:
+		Input.action_press(&"ads")
+		var worst := 0.0
+		for lay_v in [[0.0, 0.0], [0.9, 0.2], [-0.9, -0.2], [0.0, 0.0]]:
+			w.yaw = gp.facing + float(lay_v[0])
+			w.pitch = lay_v[1]
+			for i in 40:
+				await world.get_tree().physics_frame
+				if i > 30:
+					w.post_kick()
+				for z: float in [0.235, -0.28]:
+					var at: Vector3 = w.cam.global_transform.affine_inverse() * (gp._gun.global_transform
+						* Vector3(0.0, GunPost.SIGHT_Y, z))
+					if i > 25:
+						worst = maxf(worst, Vector2(at.x, at.y).length() if at.z < 0.0 else 1.0)
+		print("[hmg] on the sights: %.1f mm off the line at worst, %.0f deg of view" % [worst * 1000.0, w.cam.fov])
+		if worst > 0.002:
+			bad.append("the eye is not on its sights")
+		var shot: String = OS.get_environment("HMG_SHOT")
+		if shot != "":
+			await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png(shot)
+		Input.action_release(&"ads")
+		for i in 30:
+			await world.get_tree().physics_frame
+		if w._post_zoom > 0.01:
+			bad.append("he did not come up off the sights")
 	w.leave_post()
 	await world.get_tree().physics_frame
 	if is_instance_valid(gp) and gp.gunner != null:

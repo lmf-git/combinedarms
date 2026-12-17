@@ -3,6 +3,8 @@ class_name JetFactory
 ## the flight model needs to drive: stabilators, gear legs, bay doors, stores
 ## and afterburner cones.
 
+const BlendedWing := preload("res://scripts/aircraft/blended_wing.gd")
+
 static func build(spec: Dictionary) -> Dictionary:
 	var sh: Dictionary = spec["shape"]
 	var paint: Color = sh["paint"]
@@ -124,8 +126,14 @@ static func build(spec: Dictionary) -> Dictionary:
 			return false
 		(tail_cut[k] as Array).append([a, b, c, d, n])
 		return true
-	MeshKit.loft(st, rings, Vector3(0, 0, sections[int(sections.size() * 0.5)][0]),
-		true, true, false, cut_out, true)
+	# a flying wing has no body: it is all one skin (`blended_wing.gd`)
+	var blend: Dictionary = {}
+	if sh.has("blended"):
+		blend = BlendedWing.build(st, sh)
+		root.add_child(MeshKit.mi(MeshKit.finish(blend["dark"], mat_dark), "Recesses"))
+	else:
+		MeshKit.loft(st, rings, Vector3(0, 0, sections[int(sections.size() * 0.5)][0]),
+			true, true, false, cut_out, true)
 	var deck_parts: Array = []
 	if deck:
 		FlightDeck.build_glass(root, zones, zone_quads, FlightDeck.clear_glass(sh["glass"]),
@@ -197,6 +205,22 @@ static func build(spec: Dictionary) -> Dictionary:
 	var raw_poly: Array = wing["poly"]
 	var te_tip: Vector2 = raw_poly[raw_poly.size() - 2]
 	var te_root: Vector2 = raw_poly[raw_poly.size() - 1]
+	# a flying wing's are out on the outer panels, not next to the body
+	var flap_t := Vector2(0.10, 0.06)
+	if not blend.is_empty():
+		var bl: Dictionary = sh["blended"]
+		var ev: Array = bl["elevon"]
+		te_root = Vector2(float(ev[0]) + 0.03, BlendedWing._edge(bl["te"], float(ev[0]) + 0.03))
+		te_tip = Vector2(float(ev[1]) - 0.03, BlendedWing._edge(bl["te"], float(ev[1]) - 0.03))
+		c_root = float(ev[2])
+		c_tip = c_root
+		# as deep at the hinge as the wing is there
+		var dep: Array = []
+		for q: Vector2 in [te_root, te_tip]:
+			var ch: float = q.y - BlendedWing._edge(bl["le"], q.x)
+			var hh: Vector2 = BlendedWing.height(sh, q.x, q.y - c_root, 1.0 - c_root / ch, ch)
+			dep.append(hh.x - hh.y)
+		flap_t = Vector2(dep[0], dep[1])
 	var cut: Array = raw_poly.duplicate()
 	cut[cut.size() - 2] = te_tip - Vector2(0.0, c_tip)
 	cut[cut.size() - 1] = te_root - Vector2(0.0, c_root)
@@ -223,7 +247,7 @@ static func build(spec: Dictionary) -> Dictionary:
 			out["parts"]["fin_" + ("r" if fs > 0 else "l")] = fnode
 	# intakes: a lofted duct with a raked lip and a boundary layer splitter,
 	# rather than a box stuck on the side
-	for it in sh.get("intakes", []):
+	for it in (sh.get("intakes", []) if blend.is_empty() else []):
 		var ipos: Vector3 = it["pos"]
 		var isz: Vector3 = it["size"]
 		var iyaw: float = deg_to_rad(float(it.get("yaw", 0.0)))
@@ -236,8 +260,12 @@ static func build(spec: Dictionary) -> Dictionary:
 	root.add_child(MeshKit.mi(MeshKit.finish(st, mat_paint), "Airframe"))
 
 	for wside in [1.0, -1.0]:
-		var wst := MeshKit.begin()
-		_add_planform(wst, wing, wside)
+		var wst: SurfaceTool
+		if blend.is_empty():
+			wst = MeshKit.begin()
+			_add_planform(wst, wing, wside)
+		else:
+			wst = blend["wing_r" if wside > 0.0 else "wing_l"]
 		var wnode := MeshKit.mi(MeshKit.finish(wst, mat_paint),
 			"Wing" + ("R" if wside > 0 else "L"))
 		root.add_child(wnode)
@@ -263,7 +291,7 @@ static func build(spec: Dictionary) -> Dictionary:
 			if String(part[2]) == "Flap" and side < 0.0:
 				axis = -axis
 			var node := _hinged(quad, hr.lerp(ht, t0), axis, Vector3.UP,
-				lerpf(0.10, 0.06, t0), mat_paint, str(part[2]))
+				lerpf(flap_t.x, flap_t.y, t0), mat_paint, str(part[2]), 0.02 if not blend.is_empty() else -1.0)
 			root.add_child(node)
 			if part[2] == "Flap":
 				out["flaps"].append(node)
@@ -325,6 +353,12 @@ static func build(spec: Dictionary) -> Dictionary:
 			var q0 := Vector3(sin(a0) * gw * 0.92, gy + cos(a0) * 0.26, gz1)
 			var q1 := Vector3(sin(a1) * gw * 0.92, gy + cos(a1) * 0.26, gz1)
 			MeshKit.quad(cst, p0, p1, q1, q0, Vector3(0, gy, (gz0 + gz1) * 0.5))
+	elif opens and not blend.is_empty():
+		# the hood is the skin over the crew, its windscreen let into it
+		cst = blend["glass"]
+		var roof_mi := MeshKit.mi(MeshKit.finish(blend["roof"], mat_paint), "Hood")
+		roof_mi.position = -hinge_pt
+		canopy_hinge.add_child(roof_mi)
 	elif opens:
 		var crings := []
 		var steps := 9
@@ -399,7 +433,8 @@ static func build(spec: Dictionary) -> Dictionary:
 	# The STOVL aeroplane's one nozzle is on the end of a duct in three
 	# bearing sections (`_stovl_swivel`): drawn round its own last section.
 	var stovl: bool = bool(spec.get("stovl", false)) and nozzles.size() == 1 and round_nozzle
-	for n_i in nozzles.size():
+	# (a flying wing's exhausts are troughs in its skin: nothing stands on it)
+	for n_i in (nozzles.size() if blend.is_empty() else 0):
 		var n: Vector3 = nozzles[n_i] if not vector_nozzles else Vector3.ZERO
 		var nst_local := MeshKit.begin() if vector_nozzles else nst
 		if stovl:
@@ -456,8 +491,9 @@ static func build(spec: Dictionary) -> Dictionary:
 			root.add_child(pivot)
 			out["nozzles"].append(pivot)
 	# nose probe
-	MeshKit.cone(nst, 0.05, 0.005, 0.0, -1.1, Vector3(0, sections[0][3], sections[0][0]), 6)
-	root.add_child(MeshKit.mi(MeshKit.finish(nst, mat_dark), "Nozzles"))
+	if blend.is_empty():
+		MeshKit.cone(nst, 0.05, 0.005, 0.0, -1.1, Vector3(0, sections[0][3], sections[0][0]), 6)
+		root.add_child(MeshKit.mi(MeshKit.finish(nst, mat_dark), "Nozzles"))
 
 	# A high-bypass turbofan has no reheat, so nothing in its exhaust glows. The
 	# afterburner *plume* was already suppressed for these, but the cone inside
@@ -1809,7 +1845,7 @@ static func _add_intake(st: SurfaceTool, at: Vector3, size: Vector3, yaw: float,
 ## surface corners in aircraft space; `n` is the surface normal (thickness
 ## direction). Deflection is a rotation about the node's local Y.
 static func _hinged(poly: PackedVector3Array, p0: Vector3, axis: Vector3, n: Vector3,
-		thick: float, mat: Material, nm: String) -> Node3D:
+		thick: float, mat: Material, nm: String, thick_te := -1.0) -> Node3D:
 	var node := Node3D.new()
 	node.name = nm
 	var zdir := axis.cross(n).normalized()
@@ -1823,7 +1859,8 @@ static func _hinged(poly: PackedVector3Array, p0: Vector3, axis: Vector3, n: Vec
 	for w in poly:
 		var d := w - p0
 		flat.append(Vector2(d.dot(axis), d.dot(zdir)))
-		th.append(thick * 0.5)
+		# (the last two corners are its trailing edge, finer where asked for)
+		th.append((thick if thick_te < 0.0 or th.size() < 2 else thick_te) * 0.5)
 	var st := MeshKit.begin()
 	MeshKit.prism(st, flat, Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(1, 0, 0), th)
 	node.add_child(MeshKit.mi(MeshKit.finish(st, mat), "Mesh"))

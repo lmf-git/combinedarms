@@ -233,6 +233,11 @@ static func hull_hit(a: Vector3, b: Vector3) -> Array:
 			best_t = t
 			best = ac
 			break
+	# and a starship, by the shape of its hull less the rooms in it
+	if Starship.live != null and is_instance_valid(Starship.live) and Starship.live.alive:
+		var st: float = Starship.live.skin_hit(a, b)
+		if st < best_t:
+			return [st, Starship.live]
 	# whoever fired it: a man can put a round into the aircraft he is riding in
 	return [best_t, best]
 
@@ -356,8 +361,10 @@ class _EmpStatic extends Control:
 				Color(0.8, 0.9, 1.0, 0.35 * strength))
 
 static func bullet(world: Node, pos: Vector3, vel: Vector3, owner: Node, dmg: float,
-		team: int, glow := 1.0, life := 1.4, drag := 0.0011, pen := 0.0) -> Tracer:
+		team: int, glow := 1.0, life := 1.4, drag := 0.0011, pen := 0.0, kit := "") -> Tracer:
 	var t := Tracer.new()
+	# which weapon it is out of: how big it is drawn, and what it leaves
+	t.kit = kit
 	# what the kill feed is to put it down to, if not the gun (a sentry's)
 	t.cause = KillFeed.cause
 	t.pen = pen
@@ -417,6 +424,23 @@ static func px(pos: Vector3, size: float) -> float:
 		best = maxf(best, size / maxf(c.global_position.distance_to(pos), 0.01) * k)
 	return best
 
+## How far off `pos` looks in the closest of those views that is up, in metres
+## at a plain view of seventy degrees; INF with none up.
+static func zoomed_off(pos: Vector3) -> float:
+	var best := INF
+	for vp in zoom_views:
+		if not is_instance_valid(vp) or (vp as SubViewport).render_target_update_mode == SubViewport.UPDATE_DISABLED:
+			continue
+		var c: Camera3D = (vp as SubViewport).get_camera_3d()
+		# not for what is behind it, nor well off to the side of the picture
+		if c == null:
+			continue
+		var l: Vector3 = c.global_transform.affine_inverse() * pos
+		if l.z > 2.0 or Vector2(l.x, l.y).length() > -l.z * tan(deg_to_rad(minf(c.fov, 120.0) * 0.5)) * 1.6 + 2.0:
+			continue
+		best = minf(best, l.length() * maxf(c.fov / 70.0, 0.02))
+	return best
+
 ## The views drawn through their own camera -- a scope, a sensor pod's
 ## screen -- that small things far off are seen in (`px`).
 static var zoom_views: Array = []
@@ -426,11 +450,11 @@ static func seen(pos: Vector3, size: float) -> bool:
 	return px(pos, size) >= 2.0
 
 static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.ZERO,
-		normal := Vector3.ZERO, on: Node3D = null) -> void:
+		normal := Vector3.ZERO, on: Node3D = null, heft := 1.0) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	TownSet.scar_at(pos)
-	if not seen(pos, 0.6):
+	if not seen(pos, 0.6 * heft):
 		return
 	var n: Vector3 = normal
 	if n == Vector3.ZERO:
@@ -440,14 +464,15 @@ static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.
 	g.normal = n
 	g.dir = dir.normalized() if dir != Vector3.ZERO else -n
 	g.hard = hard
+	g.heft = heft
 	world.add_child(g)
 	g.global_position = pos + n * 0.01
 	if dir != Vector3.ZERO or normal != Vector3.ZERO:
-		bullet_hole(world, pos, n, hard, on)
+		bullet_hole(world, pos, n, hard, on, heft)
 	if randf() < 0.6:
 		Sfx.play_at(world, "ricochet" if (hard and randf() < 0.3) else
-			("impact_hard" if hard else "impact_soft"), pos, -9.0,
-			randf_range(0.85, 1.25), 90.0)
+			("impact_hard" if hard else "impact_soft"), pos,
+			-9.0 + 4.0 * (heft - 1.0), randf_range(0.85, 1.25) / sqrt(heft), 90.0)
 
 ## The holes rounds have left, oldest first; never more than `HOLES`.
 const HOLES := 300
@@ -455,8 +480,10 @@ static var _holes: Array = []
 static var _hole_tex: ImageTexture = null
 static var _dirt_tex: ImageTexture = null
 
-## A hole in a surface at `pos`, facing out along `n`.
-static func bullet_hole(world: Node, pos: Vector3, n: Vector3, hard: bool, on: Node3D = null) -> void:
+## A hole in a surface at `pos`, facing out along `n`, `heft` times the size a
+## 5.56 makes (`Firearm.heft`).
+static func bullet_hole(world: Node, pos: Vector3, n: Vector3, hard: bool, on: Node3D = null,
+		heft := 1.0) -> void:
 	while _holes.size() >= HOLES:
 		var old: Variant = _holes.pop_front()
 		if is_instance_valid(old):
@@ -464,6 +491,7 @@ static func bullet_hole(world: Node, pos: Vector3, n: Vector3, hard: bool, on: N
 	var d := Decal.new()
 	d.texture_albedo = _hole_texture(hard)
 	var s: float = randf_range(0.045, 0.06) if hard else randf_range(0.07, 0.1)
+	s *= heft
 	d.size = Vector3(s, 0.24, s)
 	d.upper_fade = 0.25
 	d.lower_fade = 0.25
@@ -644,8 +672,9 @@ static func casing(world: Node, at: Vector3, vel: Vector3, basis: Basis, size: V
 		bit.material_override = _case_mats[col]
 		bit.scale = size
 	else:
-		size = Vector3(GunModel.SHELL_R * 2.0, GunModel.SHELL_R * 2.0, GunModel.SHELL_LEN)
-		bit.position = Vector3(0, 0, GunModel.SHELL_LEN * 0.5)
+		var bb: AABB = mesh.get_aabb()
+		size = bb.size
+		bit.position = -bb.get_center()
 	bit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	d.add_child(bit)
 	d.spin = Vector3(randf_range(-30, 30), randf_range(-14, 14), randf_range(-30, 30))
@@ -1485,6 +1514,39 @@ static func muzzle_flash(world: Node, pos: Vector3, dir: Vector3, size := 1.0) -
 	world.add_child(f)
 	f.global_position = pos
 
+## A heavy rifle's muzzle brake venting: the gas turned out of its sides,
+## two jets to left and right swept back off the line, and the grey of it
+## blown out after them and left hanging.
+static func brake_vent(world: Node, pos: Vector3, dir: Vector3) -> void:
+	if world == null or not world.is_inside_tree() or dir.length_squared() < 1e-6:
+		return
+	var seen_px: float = px(pos, 0.8)
+	if seen_px < 3.0:
+		return
+	var d: Vector3 = dir.normalized()
+	var side: Vector3 = d.cross(Vector3.UP if absf(d.y) < 0.95 else Vector3.RIGHT).normalized()
+	for s in [-1.0, 1.0]:
+		var out: Vector3 = (side * float(s) - d * 0.45).normalized()
+		var f := Flash.new()
+		f.size = 0.11
+		f.dir = out
+		f.vent = true
+		f.detail = seen_px
+		world.add_child(f)
+		f.global_position = pos + side * float(s) * 0.035
+		if seen_px < 12.0:
+			continue
+		for k in 2:
+			var sm := Boom.new()
+			sm.radius = 0.10 + 0.09 * float(k)
+			sm.tint = Color(0.60, 0.58, 0.55, 0.45)
+			sm.dusty = true
+			sm.lit = false
+			sm.smoke = false
+			sm.life_max = 0.35 + 0.18 * float(k)
+			world.add_child(sm)
+			sm.global_position = pos + out * (0.16 + 0.20 * float(k))
+
 ## Flash lights alight at once: a gunship's 25 mm at eighteen hundred rounds
 ## a minute, a minigun, a row of machine guns -- each its own light was a
 ## dozen shadowless lamps flickering at once. Past this the flashes are
@@ -1591,6 +1653,9 @@ class Flash extends Node3D:
 	## how big it is on screen, in pixels (`Effects.px`): small, and only its
 	## core and its light are built
 	var detail := 100.0
+	## One jet out of the side of a muzzle brake: a tongue and no star, and
+	## the flash at the muzzle beside it lights for it.
+	var vent := false
 	var life := 0.06
 	var _life0 := 0.06
 	## [node, its full scale]
@@ -1617,7 +1682,7 @@ class Flash extends Node3D:
 			var flame := _mesh(res["flame"], res["flame_m"])
 			flame.rotation.z = randf() * TAU
 			_parts.append([flame, Vector3(size * 0.75, size * 0.75, size * randf_range(1.8, 2.6))])
-			var petals: int = 4 if detail < 30.0 else randi_range(5, 7)
+			var petals: int = 0 if vent else (4 if detail < 30.0 else randi_range(5, 7))
 			var tilt: float = 0.30 if big else 0.42
 			for i in petals:
 				var pt := _mesh(res["flame"], res["outer_m"])
@@ -1651,7 +1716,7 @@ class Flash extends Node3D:
 				sm.ready.connect(func() -> void: sm.global_position = at, CONNECT_ONE_SHOT)
 		for pp in _parts:
 			(pp[0] as Node3D).scale = pp[1]
-		if Effects.flash_lights < Effects.FLASH_LIGHTS:
+		if not vent and Effects.flash_lights < Effects.FLASH_LIGHTS:
 			Effects.flash_lights += 1
 			_light = OmniLight3D.new()
 			_light.light_color = Color(1.0, 0.74, 0.42)
@@ -2057,6 +2122,8 @@ class Grit extends Node3D:
 	var normal := Vector3.UP
 	var dir := Vector3.FORWARD
 	var hard := true
+	## How big a round it was, against a 5.56 (`Firearm.heft`).
+	var heft := 1.0
 	var _t := 0.0
 	var _chips: Array = []
 	var _vel: Array = []
@@ -2072,17 +2139,18 @@ class Grit extends Node3D:
 		# off the face the way the round glanced, spread about it
 		var out: Vector3 = (dir - 2.0 * dir.dot(normal) * normal).normalized()
 		out = (out + normal * 0.8).normalized()
-		for i in (4 if hard else 5):
+		for i in mini(roundi((4.0 if hard else 5.0) * heft), 11):
 			var mi := MeshInstance3D.new()
 			mi.mesh = Effects.unit_box()
 			mi.material_override = _mats[hard]
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var sz: float = randf_range(0.008, 0.02) if hard else randf_range(0.012, 0.03)
+			sz *= sqrt(heft)
 			mi.scale = Vector3(sz, sz, sz)
 			add_child(mi)
 			_chips.append(mi)
 			var spread := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * 0.6
-			_vel.append((out + spread).normalized() * randf_range(2.0, 5.0)
+			_vel.append((out + spread).normalized() * randf_range(2.0, 5.0) * sqrt(heft)
 				+ (Vector3.UP * randf_range(0.5, 2.0) if not hard else Vector3.ZERO))
 		_puff = Sprite3D.new()
 		_puff.texture = Effects.puff_texture()
@@ -2090,7 +2158,7 @@ class Grit extends Node3D:
 		_puff.shaded = false
 		_puff.transparent = true
 		_puff.no_depth_test = false
-		_puff.pixel_size = 0.0025 if hard else 0.0035
+		_puff.pixel_size = (0.0025 if hard else 0.0035) * heft
 		_puff.modulate = Color(col.r * 1.1, col.g * 1.1, col.b * 1.1, 0.55)
 		_puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(_puff)

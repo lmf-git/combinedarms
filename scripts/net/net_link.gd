@@ -70,12 +70,14 @@ var ships := NetShips.new(self)
 var units := NetUnits.new(self)
 var launches := NetLaunches.new(self)
 var sentries := NetSentries.new(self)
+var starship := NetStarship.new(self)
 
 func _init() -> void:
 	add_child(ships)
 	add_child(units)
 	add_child(launches)
 	add_child(sentries)
+	add_child(starship)
 
 # --------------------------------------------------------------------------
 ## Where the game is listening. Always PORT; kept as a variable only so the
@@ -369,6 +371,7 @@ func leave() -> void:
 		_free_all(d)
 	units.clear(not is_host)
 	sentries.clear()
+	starship.reset()
 	_gen_loaded = -1
 	match_gen = 0
 	ships.reset()
@@ -416,6 +419,7 @@ func _on_peer_left(id: int) -> void:
 		ghosts[id].queue_free()
 	ghosts.erase(id)
 	roster.erase(id)
+	starship.left(id)
 	roster_changed.emit()
 
 func _on_connected(jet_id: String) -> void:
@@ -645,6 +649,12 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 	# himself: two of him in the hold, on his own screen.
 	if id == my_id:
 		return
+	# aboard the starship, his place is in its frame: nowhere, without it
+	var ship_hold: Node3D = starship.hold() if in_hold_of < 0 else null
+	if in_hold_of < 0 and ship_hold == null:
+		if is_host:
+			rpc("net_foot", id, pos, yaw, crouch, in_hold_of, kit, pitch, ads, dead)
+		return
 	# a Variant first: a freed object handed to a typed variable is an error
 	var gv: Variant = foot_ghosts.get(id)
 	var g: Node3D = gv as Node3D if is_instance_valid(gv) else null
@@ -667,7 +677,9 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 		foot_ghosts[id] = pil
 		g = pil
 	var want_parent: Node = world
-	if in_hold_of != 0:
+	if ship_hold != null:
+		want_parent = ship_hold
+	elif in_hold_of != 0:
 		var carrier_jet: Aircraft = live(ghosts, in_hold_of) as Aircraft
 		if in_hold_of == my_id and world.get("player") != null:
 			carrier_jet = world.get("player")
@@ -690,6 +702,7 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 	g.set_meta("net_pos", pos)
 	g.set_meta("net_yaw", yaw)
 	g.set_meta("net_crouch", crouch)
+	g.set_meta("net_seat", in_hold_of == NetStarship.SEAT)
 	g.set_meta("net_pitch", pitch)
 	g.set_meta("net_ads", ads)
 	g.set_meta("t_rx", Time.get_ticks_msec())
@@ -744,7 +757,14 @@ func _tick_foot_ghosts(delta: float) -> void:
 		# feet onto the ground only on the ground: in a hold the ground is a
 		# kilometre down, and the legs went looking for it
 		pil.in_foot_ik = pil.get_parent() == world
-		pil.animate(delta)
+		var sat: bool = bool(pil.get_meta("net_seat", false))
+		if is_instance_valid(pil.gun_node):
+			pil.gun_node.visible = not sat
+		if sat:
+			# at the starship's controls
+			pil.pose_seated()
+		else:
+			pil.animate(delta)
 
 ## A man on foot here fired: tell everyone else, so they see and hear it.
 ## `carrier_vel` is the speed of whatever he is riding in.
@@ -752,21 +772,34 @@ func send_foot_shot(from: Vector3, dir: Vector3, kit: String, quiet: bool,
 		carrier_vel := Vector3.ZERO) -> void:
 	if not active:
 		return
+	# aboard the starship, in its frame: it is not in the same place in the
+	# world on every machine
+	var h: Node3D = starship.frame_of_mine()
+	if h != null:
+		var inv: Transform3D = h.global_transform.affine_inverse()
+		from = inv * from
+		dir = inv.basis * dir
 	if is_host:
-		rpc("net_foot_shot", my_id, from, dir, kit, quiet, carrier_vel)
+		rpc("net_foot_shot", my_id, from, dir, kit, quiet, carrier_vel, h != null)
 	else:
-		rpc_id(1, "net_foot_shot", my_id, from, dir, kit, quiet, carrier_vel)
+		rpc_id(1, "net_foot_shot", my_id, from, dir, kit, quiet, carrier_vel, h != null)
 
 ## The shot as seen from somewhere else: the flash at his muzzle, the report,
 ## and a round down the line that hurts nothing -- the hit, if there is one,
 ## comes over on its own (`net_hit`), from the machine that fired.
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: bool,
-		carrier_vel := Vector3.ZERO) -> void:
+		carrier_vel := Vector3.ZERO, in_ship := false) -> void:
 	if id == my_id:
 		return
 	if is_host:
-		rpc("net_foot_shot", id, from, dir, kit, quiet, carrier_vel)
+		rpc("net_foot_shot", id, from, dir, kit, quiet, carrier_vel, in_ship)
+	var ship_hold: Node3D = starship.hold() if in_ship else null
+	if in_ship:
+		if ship_hold == null:
+			return
+		from = ship_hold.global_transform * from
+		dir = (ship_hold.global_transform.basis * dir).normalized()
 	var g: Dictionary = Firearm.spec(kit.get_slice("/", 0))
 	if kit.contains("/") and Firearm.is_shotgun(g):
 		g = g.duplicate()
@@ -781,8 +814,10 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 		Flame.spray(world, gh as Node if is_instance_valid(gh) else null, peer_team(id), muzzle, dir,
 			float(g["cd"]), false)
 		return
-	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, 0.045 if quiet else 0.16)
+	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, Firearm.flash_of(g, quiet))
 	if not quiet:
+		if g.get("brake", false):
+			Effects.brake_vent(world, muzzle - dir * 0.04, dir)
 		Firearm.report(world, g, muzzle)
 	# harmless, and stopped by the same hulls the real one is
 	# On his side: a copy with no side struck everyone, his friends and the
@@ -799,7 +834,11 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 		var r: float = sqrt(randf()) * spread
 		var d: Vector3 = (bs * Vector3(cos(a) * r, sin(a) * r, -1.0)).normalized() if n > 1 else dir
 		var cp: Tracer = Effects.bullet(world, muzzle, d * float(g["muzzle"]) + carrier_vel,
-			null, 0.0, t_side, 1.0 if k == 0 else 0.0, 3.5, Firearm.drag_of(g), 0.0)
+			null, 0.0, t_side, 1.0 if k == 0 else 0.0, 3.5, Firearm.drag_of(g), 0.0,
+			String(g.get("id", "")))
+		# fired aboard the starship, it goes with the ship (`Tracer._ride`)
+		if cp != null and ship_hold != null:
+			cp.carried_in(ship_hold, starship.ship())
 		# what it was, for the wound it leaves here (`Wounds`)
 		if cp != null:
 			cp.wound_power = float(g.get("dmg", 26.0))
@@ -1047,6 +1086,11 @@ func net_vehicle(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, turret: f
 		t.set_meta("net_id", id)
 		world.add_child(t)
 		veh_ghosts[id] = t
+	# driven up the starship's ramp, `pos` and `rot` are in the ship's frame
+	var in_ship: bool = (flags & 2) != 0
+	if in_ship != bool(t.get_meta("net_ship", false)):
+		t.remove_meta("net_at")
+	t.set_meta("net_ship", in_ship)
 	t.set_meta("target_pos", pos)
 	t.set_meta("t_rx", Time.get_ticks_msec())
 	t.set_meta("target_rot", rot)
@@ -1238,6 +1282,7 @@ func _physics_process(delta: float) -> void:
 	_tick_cars(delta)
 	_tick_foot_ghosts(delta)
 	units.tick(delta)
+	starship.tick()
 	Sim.prof_end(&"net.total", _pn)
 
 func _tick_net(delta: float) -> void:
@@ -1335,6 +1380,7 @@ func _send(_delta: float) -> void:
 		return
 	# every machine sends the sentries it put down (`NetSentries`)
 	sentries.publish(RATE)
+	starship.publish(RATE)
 	# the host publishes the AI and objective state a few times a second
 	if is_host:
 		_ai_acc += RATE
@@ -1386,31 +1432,41 @@ func _send(_delta: float) -> void:
 	# holding the conn of a ship: the orders go over, the hull comes back
 	if ships.send_orders():
 		return
+	# flying the starship: himself, sat in it. The ship goes on its own.
+	var ss: Starship = starship.ship()
+	if ss != null and ss.occupied:
+		rpc("net_foot", my_id, Starship.SAT, 0.0, false, NetStarship.SEAT, "", 0.0, 0.0, not ss.alive)
+		_send_look()
+		return
 	# in a vehicle: send the hull and turret instead
 	var tk = world.get("tank")
 	if tk != null and is_instance_valid(tk):
 		launches.watch(tk)
-		rpc("net_vehicle", my_id, tk.global_position,
-			tk.global_transform.basis.get_rotation_quaternion(), tk.linear_velocity,
-			tk.turret_yaw, tk.turret_pitch, 1 if tk.alive else 0)
+		var txf: Transform3D = tk.global_transform
+		var tvel: Vector3 = tk.linear_velocity
+		var tfl: int = 1 if tk.alive else 0
+		if tk.hold != null and is_instance_valid(tk.hold) and tk.hold_owner is Starship:
+			txf = (tk.hold as Node3D).global_transform.affine_inverse() * txf
+			tvel = Vector3.ZERO
+			tfl |= 2
+		rpc("net_vehicle", my_id, txf.origin, txf.basis.get_rotation_quaternion(), tvel,
+			tk.turret_yaw, tk.turret_pitch, tfl)
 		return
 	# on foot: send the walker instead of the jet
 	if world.get("on_foot"):
 		var w = world.get("walker")
 		if w != null and is_instance_valid(w):
 			var host_id := 0
-			if w.frame != null and is_instance_valid(w.frame_owner):
+			if w.frame != null and w.frame_owner is Starship:
+				host_id = NetStarship.HOLD
+			elif w.frame != null and is_instance_valid(w.frame_owner):
 				host_id = my_id
 				for pid in ghosts:
 					if ghosts[pid] == w.frame_owner:
 						host_id = pid
 			rpc("net_foot", my_id, w.position, w.yaw, w.crouching, host_id,
 				String(w.gun_spec().get("id", "")), w.pitch, w._ads, bool(w.dead))
-			# who he is: every few seconds, for whoever has joined since
-			var now: float = Time.get_ticks_msec() * 0.001
-			if now - _look_t > 5.0:
-				_look_t = now
-				rpc("net_look", my_id, Look.mine())
+			_send_look()
 		return
 	var p = world.get("player")
 	if p == null or not is_instance_valid(p):
@@ -1444,10 +1500,31 @@ func _send(_delta: float) -> void:
 		p.global_transform.basis.get_rotation_quaternion(), p.linear_velocity,
 		p.throttle, flags, p.gun_mark())
 
+## Who he is: every few seconds, for whoever has joined since.
+func _send_look() -> void:
+	var now: float = Time.get_ticks_msec() * 0.001
+	if now - _look_t > 5.0:
+		_look_t = now
+		rpc("net_look", my_id, Look.mine())
+
 ## A ghost moved one physics tick: dead reckoned along its last reported
 ## velocity and eased onto its last reported pose, `rate` being how hard.
 func _ease_ghost(g: Node3D, delta: float, rate: float) -> void:
-	if not g.has_meta("target_pos") or _stale(g):
+	if not g.has_meta("target_pos"):
+		return
+	if bool(g.get_meta("net_ship", false)):
+		# carried, packets or no packets: eased where it is in the ship
+		var h: Node3D = starship.hold()
+		if h == null:
+			return
+		var at := Transform3D(Basis(g.get_meta("target_rot") as Quaternion), g.get_meta("target_pos") as Vector3)
+		var was: Variant = g.get_meta("net_at", null)
+		if was != null:
+			at = (was as Transform3D).interpolate_with(at, clampf(delta * rate, 0.0, 1.0))
+		g.set_meta("net_at", at)
+		g.global_transform = h.global_transform * at
+		return
+	if _stale(g):
 		return
 	var tp: Vector3 = g.get_meta("target_pos")
 	tp += (g.get_meta("net_vel", Vector3.ZERO) as Vector3) * delta
@@ -1744,6 +1821,7 @@ func match_reset() -> void:
 		_free_all(d)
 	units.clear(true)
 	sentries.clear()
+	starship.reset()
 	ai_kinds.clear()
 	_ai_seen.clear()
 	# A client that started again on its own -- taking an aeroplane from the

@@ -119,6 +119,28 @@ func cycle() -> void:
 var ride_zoom := 1.0
 var _ride_s := 1.0
 
+## Whether it has been placed on the round it is riding, planes and all.
+func settled() -> bool:
+	return is_instance_valid(weapon_cam) and _wcam_prev == weapon_cam
+
+## Off the ride, with no hold on where it ended.
+func drop_ride() -> void:
+	weapon_cam = null
+	_wcam_hold = 0.0
+	hold_next = 0.0
+	if _wcam_far_was > 0.0:
+		far = _wcam_far_was
+		_wcam_far_was = 0.0
+	if _wcam_near_was > 0.0:
+		near = _wcam_near_was
+		_wcam_near_was = 0.0
+
+## He is on his own feet: there is no aeroplane to go back to following when a
+## ride ends. The hold on the burst ran out here a moment after `World` had
+## asked whether it had, so every round watched from the street finished with a
+## frame of a jet parked on an airfield miles off, and then his own eyes.
+var on_foot := false
+
 func riding() -> bool:
 	return _wcam_live or _wcam_hold > 0.0
 
@@ -412,7 +434,7 @@ func _process(delta: float) -> void:
 		_wcam_hold -= delta
 		if _wcam_hold > 0.0:
 			return
-	if subject == null or not is_instance_valid(subject):
+	if on_foot or subject == null or not is_instance_valid(subject):
 		return
 	var xf := subject.get_global_transform_interpolated()
 	var speed := subject.linear_velocity.length()

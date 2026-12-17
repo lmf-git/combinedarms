@@ -89,20 +89,29 @@ static func spec() -> Dictionary:
 				[7.0, 2.60, 0.80, -0.02, 1.9],
 				[10.4, 1.40, 0.38, -0.06, 1.8],
 			],
-			# Thirty-three degrees of sweep, one straight leading edge from
-			# the nose to each tip, and the double-W sawtooth trailing edge.
-			# Cambered: more of its depth above the chord than below.
-			"wing": {"poly": [Vector2(2.2, -10.2), Vector2(26.2, 5.30), Vector2(26.2, 7.10),
-					 Vector2(14.6, 4.60), Vector2(8.4, 10.30), Vector2(2.2, 10.40)],
+			# Thirty-three degrees of sweep, one straight leading edge from the
+			# nose to each tip, and the double-W sawtooth trailing edge, every
+			# one of its edges parallel to one of the leading ones.
+			"wing": {"poly": [Vector2(0.0, -10.9), Vector2(26.2, 6.10), Vector2(23.4, 9.80), Vector2(15.0, 4.35),
+					 Vector2(7.2, 9.40), Vector2(3.6, 7.10), Vector2(0.0, 9.40)],
 					 "y": -0.10, "t_root": 1.05, "t_tip": 0.16, "camber": 0.30},
-			"canopy": {"z0": -9.1, "z1": -6.5, "w": 1.05, "h": 0.52, "y": 1.30},
-			# dorsal inlets, hidden from anything looking up at her
-			"intakes": [
-				{"pos": Vector3(2.70, 1.05, -3.6), "size": Vector3(1.7, 0.95, 3.4), "yaw": 0.0},
-				{"pos": Vector3(-2.70, 1.05, -3.6), "size": Vector3(1.7, 0.95, 3.4), "yaw": 0.0},
-			],
-			# slot exhausts on top of the wing, not cans hanging off the back
-			"nozzles": [Vector3(3.30, 0.85, 5.4), Vector3(-3.30, 0.85, 5.4)],
+			# and all of it one surface (`blended_wing.gd`): the crew's hump and
+			# the engines' rising out of the wing, nothing stuck on it. The
+			# sections above are only what else needs to know how deep she is.
+			"blended": {
+				"le": [Vector2(0.0, -10.9), Vector2(26.2, 6.10)],
+				"te": [Vector2(0.0, 9.40), Vector2(3.6, 7.10), Vector2(7.2, 9.40), Vector2(15.0, 4.35),
+					Vector2(23.4, 9.80), Vector2(26.2, 6.10)],
+				"elevon": [15.3, 23.1, 1.30], "split": 7.2,
+				"t": [1.02, 0.14], "belly": [1.18, 3.2, 7.2],
+				"hump": [0.90, 0.50, 2.50, -9.5, -6.9, -5.6, 4.5],
+				"engine": [3.35, 1.35, 0.58, -5.0, -3.2, 0.5, 6.4],
+				"intake": [-4.7, -3.7, 0.95], "exhaust": [3.9, 5.6, 0.90],
+				"glass": [1.25, -8.75, -7.45, -5.5],
+			},
+			"canopy": {"z0": -8.1, "z1": -5.6, "w": 1.05, "h": 0.52, "y": 1.14},
+			# the engines' centres, which is where they are heard and seen hot
+			"nozzles": [Vector3(3.35, 0.10, 4.6), Vector3(-3.35, 0.10, 4.6)],
 			"nozzle_kind": "flat",
 		},
 	}

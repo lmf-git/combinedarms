@@ -82,6 +82,7 @@ func _ready() -> void:
 	add_child(_vp)
 
 	_cam = Camera3D.new()
+	_cam.cull_mask &= ~WoundView.XRAY_LAYER
 	_cam.far = FAR_MIN
 	_cam.near = 0.5
 	_cam.fov = ZOOMS[zoom_step]

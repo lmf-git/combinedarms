@@ -207,11 +207,16 @@ func share_round(r: Node) -> void:
 		f.key = "%d:%d" % [link.my_id, _frags]
 		d = {"k": "frag", "o": f.global_position, "v": f.vel, "fuse": f.fuse,
 			"flash": f.flash, "team": link.lt(f.team), "key": f.key}
+		if f.hold != null and f.hold_owner is Starship:
+			# thrown aboard the starship: it is the ship's already
+			d["o"] = f.position
+			d["ship"] = true
 	elif r is Firearm.Rocket:
 		var k := r as Firearm.Rocket
 		d = {"k": "rkt", "o": k.global_position, "v": k.vel, "fall": k.fall,
 			"blast": k.blast, "arm": k.arm, "small": k.small, "life": k.life,
 			"kind": k.kind, "boost": k.boost_to, "team": link.lt(k.team)}
+		_in_ship(d)
 	elif r is MortarRound:
 		var mr := r as MortarRound
 		d = {"k": "mortar", "from": mr.from, "to": mr.to, "flight": mr.flight,
@@ -231,8 +236,24 @@ func share_charge(c: Charge) -> void:
 		return
 	_frags += 1
 	c.key = "%d:c%d" % [link.my_id, _frags]
-	_send({"k": "charge", "kind": c.kind, "xf": c.global_transform, "v": c.vel, "fly": c.flying,
-		"team": link.lt(c.team), "key": c.key, "by": "p:%d" % link.my_id})
+	var d := {"k": "charge", "kind": c.kind, "xf": c.global_transform, "v": c.vel, "fly": c.flying,
+		"team": link.lt(c.team), "key": c.key, "by": "p:%d" % link.my_id}
+	_in_ship(d)
+	_send(d)
+
+## Let go of by a man aboard the starship: put in its frame, which is the only
+## place two machines are sure to agree about (`NetStarship`).
+func _in_ship(d: Dictionary) -> void:
+	var h: Node3D = link.starship.frame_of_mine()
+	if h == null:
+		return
+	var inv: Transform3D = h.global_transform.affine_inverse()
+	d["ship"] = true
+	d["v"] = inv.basis * (d["v"] as Vector3)
+	if d.has("o"):
+		d["o"] = inv * (d["o"] as Vector3)
+	if d.has("xf"):
+		d["xf"] = inv * (d["xf"] as Transform3D)
 
 ## One of ours went off: every picture of it goes off where it was.
 func share_charge_pop(c: Charge) -> void:
@@ -245,8 +266,9 @@ func share_charge_pop(c: Charge) -> void:
 func share_pop(f: Firearm.Frag) -> void:
 	if not link.active or not is_instance_valid(f) or f.key == "":
 		return
-	_send({"k": "frag_pop", "key": f.key, "o": f.global_position,
-		"by": "p:%d" % link.my_id})
+	var aboard: bool = f.hold != null and f.hold_owner is Starship
+	_send({"k": "frag_pop", "key": f.key, "o": f.position if aboard else f.global_position,
+		"ship": aboard, "by": "p:%d" % link.my_id})
 
 ## A strike called here, for everyone else to see: what it was, where, and
 ## where the man who called it was standing and facing -- which is where the
@@ -315,6 +337,19 @@ func net_launch(d: Dictionary) -> void:
 	var team := link.lt(int(d.get("team", 1)))
 	var at: Vector3 = d.get("o", Vector3.ZERO)
 	var scn: Node = world
+	# aboard the starship: from its frame to where it is on this machine (a
+	# grenade is left in it, where it flies)
+	var ship_hold: Node3D = null
+	if bool(d.get("ship", false)):
+		ship_hold = link.starship.hold()
+		if ship_hold == null:
+			return
+		if String(d["k"]) != "frag":
+			var hx: Transform3D = ship_hold.global_transform
+			at = hx * at
+			d["v"] = hx.basis * (d.get("v", Vector3.ZERO) as Vector3)
+			if d.has("xf"):
+				d["xf"] = hx * (d["xf"] as Transform3D)
 	drawn += 1
 	match String(d.get("k", "")):
 		"shell":
@@ -357,8 +392,14 @@ func net_launch(d: Dictionary) -> void:
 			fg.team = team
 			fg.vel = d.get("v", Vector3.ZERO)
 			fg.key = String(d.get("key", ""))
-			scn.add_child(fg)
-			fg.global_position = at
+			if ship_hold != null:
+				fg.hold = ship_hold
+				fg.hold_owner = link.starship.ship()
+				ship_hold.add_child(fg)
+				fg.position = at
+			else:
+				scn.add_child(fg)
+				fg.global_position = at
 		"charge":
 			var ch := Charge.new()
 			ch.harmless = true
@@ -400,6 +441,11 @@ func net_launch(d: Dictionary) -> void:
 			scn.add_child(rk)
 			rk.global_position = at
 			Sfx.play_at(scn, "launch", at, -2.0 if rk.small else 2.0, 2.3 if rk.small else 1.5, 900.0)
+			# and the launcher in his hands kicks, and turns its drum on
+			if rk.kind == "gl" and who.begins_with("p:"):
+				var his := NetLink.live(link.foot_ghosts, int(who.split(":")[1])) as Pilot
+				if his != null and his.gun.get("swing_drum", false):
+					his.kick(1.5)
 		"mortar":
 			var mo := MortarRound.new()
 			mo.picture = true

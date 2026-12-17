@@ -37,12 +37,30 @@ const REACH := 1.8
 ## The sandbag horseshoe: its radius about the pivot, and how high it is.
 const BAG_R := 1.05
 const BAG_H := 0.68
+## The line of the sights over the gun's pivot, and how far behind it the
+## gunner's eye comes down to when he is on them.
+const SIGHT_Y := 0.215
+const SIGHT_EYE := 0.42
+const IronSights := preload("res://scripts/infantry/guns/iron_sights.gd")
 
 ## Who is on it, if anybody.
 var gunner: Walker = null
 var heat := 0.0
 var overheated := false
 var _since_shot := 9.0
+## The action, from a round going off (1) to the next one home (0): the barrel
+## back in its jacket and out again, the belt drawn one round further in.
+var _action := 0.0
+var _barrel: Node3D = null
+var _belt: Array[MultiMesh] = []
+const ACTION := 0.075
+const BARREL_BACK := 0.028
+## The belt in sight, out of the can and over into the feed way, and how far
+## apart the rounds are in it.
+const BELT_PATH: Array[Vector2] = [Vector2(-0.150, 0.040), Vector2(-0.149, 0.085), Vector2(-0.126, 0.106),
+	Vector2(-0.062, 0.104)]
+const BELT_STEP := 0.021
+const BELT_SEEN := 7
 var _boxes: Array = []
 var _box_gen := -1
 
@@ -59,6 +77,8 @@ func gun_spec() -> Dictionary:
 		_hmg = Firearm.spec("fifty").duplicate()
 		_hmg["name"] = "M2 .50 CAL"
 		_hmg["auto"] = true
+		# a flash hider on this one, not the rifle's brake
+		_hmg["brake"] = false
 		_hmg["cd"] = POST_CYCLE
 		_hmg["dmg"] = 80.0
 		_hmg["mag"] = POST_BELT
@@ -106,7 +126,6 @@ func _ready() -> void:
 	var dark := MeshKit.mat(Color(0.15, 0.16, 0.15), 0.55, 0.45)
 	var olive := MeshKit.mat(Color(0.29, 0.31, 0.22), 0.85, 0.1)
 	var sand := MeshKit.mat(Color(0.55, 0.49, 0.36), 0.97, 0.0)
-	var brass := MeshKit.mat(Color(0.72, 0.56, 0.25), 0.4, 0.8)
 	# the sandbags, three courses round the front, each course staggered
 	var bags := MeshKit.begin()
 	for row in 3:
@@ -146,22 +165,91 @@ func _ready() -> void:
 	for sx in [-0.065, 0.065]:
 		MeshKit.box(g, Vector3(0.035, 0.12, 0.035), Vector3(sx, 0.04, 0.43))  # spade grips
 	MeshKit.cone(g, 0.045, 0.045, -0.26, -0.50, Vector3(0, 0.05, 0), 10)   # barrel support
-	MeshKit.cone(g, 0.022, 0.022, -0.50, -1.30, Vector3(0, 0.05, 0), 8)    # barrel
-	MeshKit.cone(g, 0.032, 0.028, -1.30, -1.40, Vector3(0, 0.05, 0), 8)    # flash hider
-	MeshKit.box(g, Vector3(0.012, 0.06, 0.012), Vector3(0, 0.11, -0.30))     # front sight
-	MeshKit.box(g, Vector3(0.05, 0.05, 0.012), Vector3(0, 0.18, 0.22))      # rear leaf
+	# The M2's own sights: a blade between two ears on the front of the
+	# receiver, and a leaf stood up on the back of it with a peep in it. They
+	# were two blocks, one higher than the other, and nothing to look along.
+	MeshKit.box(g, Vector3(0.034, 0.05, 0.05), Vector3(0, 0.115, -0.28))
+	MeshKit.box(g, Vector3(0.0035, SIGHT_Y - 0.14, 0.014), Vector3(0, 0.14 + (SIGHT_Y - 0.14) * 0.5, -0.28))
+	for sx in [-0.017, 0.017]:
+		MeshKit.box(g, Vector3(0.003, 0.10, 0.034), Vector3(sx, 0.185, -0.28))
+	MeshKit.box(g, Vector3(0.064, 0.024, 0.06), Vector3(0, 0.142, 0.235))
+	for sx in [-0.026, 0.026]:
+		MeshKit.box(g, Vector3(0.006, 0.115, 0.006), Vector3(sx, 0.205, 0.235))
+	MeshKit.box(g, Vector3(0.058, 0.006, 0.006), Vector3(0, 0.262, 0.235))
+	for sx in [-0.0185, 0.0185]:
+		MeshKit.box(g, Vector3(0.011, 0.010, 0.006), Vector3(sx, SIGHT_Y, 0.235))
+	IronSights._ring(g, SIGHT_Y, 0.235, 0.0095, 0.0135, 0.006)
 	_gun.add_child(MeshKit.mi(MeshKit.finish(g, dark), "Gun"))
+	# the barrel, which goes back with every round
+	var bl := MeshKit.begin()
+	MeshKit.cone(bl, 0.022, 0.022, -0.46, -1.30, Vector3(0, 0.05, 0), 8)
+	MeshKit.cone(bl, 0.032, 0.028, -1.30, -1.40, Vector3(0, 0.05, 0), 8)    # flash hider
+	_barrel = MeshKit.mi(MeshKit.finish(bl, dark), "Barrel")
+	_gun.add_child(_barrel)
 	var can := MeshKit.begin()
 	MeshKit.box(can, Vector3(0.11, 0.18, 0.28), Vector3(-0.15, -0.03, 0.02))
 	_gun.add_child(MeshKit.mi(MeshKit.finish(can, olive), "AmmoCan"))
-	var belt_m := MeshKit.begin()
-	MeshKit.box(belt_m, Vector3(0.07, 0.025, 0.09), Vector3(-0.085, 0.085, 0.0))
-	_gun.add_child(MeshKit.mi(MeshKit.finish(belt_m, brass), "Belt"))
+	# The belt: the same .50 the gun fires and the sniper's magazine holds, each
+	# in its link, and no more of them than are left. It was a brass block.
+	var link := MeshKit.begin()
+	var lr: float = Firearm.case_size("fifty").x * 0.54
+	MeshKit.cone(link, lr, lr, -0.030, -0.052, Vector3.ZERO, 8)
+	MeshKit.box(link, Vector3(BELT_STEP, 0.003, 0.016), Vector3(0, lr, -0.041))
+	for mesh: Mesh in [GunModel.cartridge("fifty"), MeshKit.finish(link, dark)]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = BELT_SEEN
+		_belt.append(mm)
+		var bi := MultiMeshInstance3D.new()
+		bi.multimesh = mm
+		bi.name = "Belt"
+		_gun.add_child(bi)
+	_draw_action()
 	_muzzle = Node3D.new()
 	_muzzle.position = Vector3(0, 0.05, -1.42)
 	_gun.add_child(_muzzle)
 	_apply()
 	_solid.call_deferred()
+
+## The gun has fired: the action starts round, and the case drops out of the
+## bottom of the receiver.
+func _cycled() -> void:
+	_action = 1.0
+	_draw_action()
+	if not is_inside_tree() or not is_instance_valid(_gun):
+		return
+	var at: Vector3 = _gun.global_transform * Vector3(0.0, -0.06, -0.14)
+	if not Effects.seen(at, 0.05):
+		return
+	var b: Basis = _gun.global_transform.basis.orthonormalized()
+	Effects.casing(get_tree().current_scene, at,
+		b * Vector3(randf_range(-0.35, 0.35), randf_range(-1.8, -1.1), randf_range(-0.9, -0.2)),
+		b * Basis(Vector3.RIGHT, randf_range(-0.4, 0.4)), Firearm.case_size("fifty"), Color(0.80, 0.62, 0.30))
+
+func _draw_action() -> void:
+	if is_instance_valid(_barrel):
+		_barrel.position.z = BARREL_BACK * _action
+	# what is left on it: on a picture of somebody else's, by the shots seen
+	var left: int = belt - net_shots if ghost else rounds
+	for mm in _belt:
+		mm.visible_instance_count = clampi(left, 0, BELT_SEEN)
+		for i in mm.visible_instance_count:
+			# the first is the one at the feed way; each comes up a place
+			var at: Vector3 = _on_belt((float(i) + _action) * BELT_STEP)
+			mm.set_instance_transform(i, Transform3D(Basis(Vector3.BACK, at.z), Vector3(at.x, at.y, 0.075)))
+
+## The belt's line `s` back from the feed way: x and y, and the way it leans.
+static func _on_belt(s: float) -> Vector3:
+	for i in range(BELT_PATH.size() - 1, 0, -1):
+		var a: Vector2 = BELT_PATH[i]
+		var b: Vector2 = BELT_PATH[i - 1]
+		var l: float = a.distance_to(b)
+		if s <= l or i == 1:
+			var p: Vector2 = a + (b - a) / l * s
+			return Vector3(p.x, p.y, (a - b).angle())
+		s -= l
+	return Vector3.ZERO
 
 ## One sandbag, `l` long round the arc, `h` high and `d` deep, its ends
 ## rounded off.
@@ -204,6 +292,9 @@ func _destroyed(by: Node) -> void:
 		gunner.leave_post()
 
 func _physics_process(delta: float) -> void:
+	if _action > 0.0:
+		_action = maxf(_action - delta / ACTION, 0.0)
+		_draw_action()
 	if ghost or not alive:
 		super(delta)
 		return
@@ -220,13 +311,31 @@ func _physics_process(delta: float) -> void:
 		_pitch = move_toward(_pitch, -0.06, delta * 0.5)
 		_apply()
 
+## Laid the way he is looking, and climbing with him when it kicks, so the
+## sights stay on the line of his eye.
+func lay(w: Walker) -> void:
+	_yaw = clamp_yaw(w.yaw)
+	_pitch = clampf(w.pitch + w._recoil, PITCH_MIN, PITCH_MAX + 0.1)
+	_apply()
+
+## Where his eye is when he is down on the sights: behind the peep, looking
+## along it at the blade.
+func sight_view() -> Transform3D:
+	var xf: Transform3D = _gun.global_transform.orthonormalized()
+	return xf * Transform3D(Basis.IDENTITY, Vector3(0.0, SIGHT_Y, SIGHT_EYE))
+
+## Drawn where it is each tick while somebody has his eye to it, as his view
+## is: smoothed from tick to tick, it lagged the eye and the sights swam.
+func steady(on: bool) -> void:
+	if is_instance_valid(_head):
+		_head.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF if on \
+			else Node.PHYSICS_INTERPOLATION_MODE_INHERIT
+
 ## Laid and fired by the man on it, every tick he is (`Walker._tick_post`).
 ## The round goes from the muzzle to where he is looking, so it lands under
 ## the crosshair whatever the gap between his eye and the bore.
 func work(w: Walker, trigger: bool) -> void:
-	_yaw = clamp_yaw(w.yaw)
-	_pitch = clampf(w.pitch, PITCH_MIN, PITCH_MAX)
-	_apply()
+	lay(w)
 	if not trigger or _cd > 0.0 or rounds <= 0 or overheated or not is_instance_valid(_muzzle):
 		return
 	var world := get_tree().current_scene
@@ -243,6 +352,7 @@ func work(w: Walker, trigger: bool) -> void:
 	Firearm.fire(world, w, team, gun_spec(), from, dir, POST_SPREAD * (1.0 + heat * 2.5))
 	KillFeed.cause = was
 	rounds -= 1
+	_cycled()
 	_cd = POST_CYCLE
 	heat += HEAT_SHOT
 	_since_shot = 0.0

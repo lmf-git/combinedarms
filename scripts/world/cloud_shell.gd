@@ -180,6 +180,9 @@ uniform float detail_warp = 0.05;
 // read as haze. This is the number that makes a cloud a cloud, and the gaps
 // stay gaps either way -- nothing times anything is nothing.
 uniform float extinction = 0.0045;
+// How small the planet is being drawn. The cloud is that much smaller with it
+// and no thinner to look through, so lengths are read in its own metres.
+uniform float view_k = 1.0;
 // What a full-strength cloud is worth. `shape` is bounded by `coverage`, so
 // half cover can never produce more than a half of this however dense the
 // weather is -- and at the 3.4 this had, a solid cloud came to about half
@@ -253,7 +256,7 @@ float density(vec3 p, out float column, float foot) {
 	if (foot > 2500.0) {
 		vec3 ta = normalize(cross(pu, abs(pu.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
 		vec3 tb = cross(pu, ta);
-		float o = foot / max(r_ground, 1.0) * noise_scale * 0.7;
+		float o = foot * view_k / max(r_ground, 1.0) * noise_scale * 0.7;
 		sv = (texture(vol, q + ta * o).r + texture(vol, q - ta * o).r
 			+ texture(vol, q + tb * o).r + texture(vol, q - tb * o).r) * 0.25;
 	}
@@ -375,7 +378,7 @@ void fragment() {
 	// kilometres -- and the top of the slab, where the profile has thinned to
 	// nothing, was all it ever reached: climbing out of the deck, the deck
 	// vanished from the view ahead.
-	t1 = min(t1, t0 + (t0 > 1.0 ? 170000.0 : 52000.0));
+	t1 = min(t1, t0 + (t0 > view_k ? 170000.0 : 52000.0) * view_k);
 	// A march that is fine where you are and coarse where you are looking.
 	//
 	// Spread evenly, twenty steps over fifty kilometres is two and a half
@@ -399,7 +402,7 @@ void fragment() {
 	// the sky: every ray longer than seven kilometres started with a 15 m step
 	// and every shorter one with 220 m, and from inside the layer the place
 	// where they met was an arc six degrees either side of the horizon.
-	float even = float(steps) * 220.0;
+	float even = float(steps) * 220.0 * view_k;
 	float g = 1.0 + 0.14 * smoothstep(even, even * 4.0, span);
 	float dt = g > 1.001
 		? span * (g - 1.0) / (pow(g, float(steps)) - 1.0)
@@ -427,7 +430,7 @@ void fragment() {
 		t += dt;
 		dt *= g;
 		float column;
-		float d = density(p, column, (t - dt / g) * px_ang);
+		float d = density(p, column, (t - dt / g) * px_ang / view_k);
 		if (d <= 0.0) {
 			continue;
 		}
@@ -440,7 +443,7 @@ void fragment() {
 		float hgt = clamp((up_r - r_base) / max(r_top - r_base, 1.0), 0.0, 1.0);
 		float face = clamp(dot(normalize(p - centre), sun_dir) * 0.5 + 0.72,
 			0.0, 1.0);
-		float a = 1.0 - exp(-d * step_len * extinction);
+		float a = 1.0 - exp(-d * step_len * extinction / view_k);
 		// How much of the sun gets down to this sample: Beer's law over the
 		// cloud standing above it.
 		//
@@ -456,7 +459,7 @@ void fragment() {
 		// much of the profile is left above -- which is about six tenths of
 		// the slab from the base, falling away to nothing at the top.
 		float over = 0.63 * (1.0 - smoothstep(0.05, 0.95, hgt));
-		float tau = column * over * (r_top - r_base) * extinction * shadow_k;
+		float tau = column * over * (r_top - r_base) * extinction / view_k * shadow_k;
 		float sun_in = mix(0.08, 1.0, exp(-tau));
 		lit = mix(lit, sun_in * face, a * (1.0 - alpha));
 		alpha += a * (1.0 - alpha);
@@ -535,6 +538,8 @@ func follow(cam: Camera3D) -> void:
 		Basis(Sim.chart_east, Sim.chart_origin, Sim.chart_south))
 	# with the planet, when the planet is being drawn small
 	var k: float = Sim.view_scale
+	_mat.set_shader_parameter("view_k", k)
+	_mat.set_shader_parameter("centre", Sim.planet_centre)
 	_mat.set_shader_parameter("r_base", (Sim.PLANET_R + BASE) * k)
 	_mat.set_shader_parameter("r_top", (Sim.PLANET_R + TOP) * k)
 	_mat.set_shader_parameter("r_ground", Sim.PLANET_R * k)

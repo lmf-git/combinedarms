@@ -145,6 +145,7 @@ func _draw_globe() -> void:
 	if me2 != null:
 		var ap: Vector3 = me2.global_position
 		alt = Sim.altitude(ap)
+		ap = mv.where_is(me2)
 		lat = Sim.latitude_at(ap.x, ap.z)
 	mv._label(Vector2(18, 26), "PLANET  —  drag to turn, wheel to zoom (in over the theatre for the street map), "
 		+ "right click to lay a fire mission, shift+click for an objective", Color(0.75, 0.85, 1.0), 15)

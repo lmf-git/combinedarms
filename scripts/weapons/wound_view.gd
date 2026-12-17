@@ -47,6 +47,12 @@ var _round: Node3D = null
 ## scope's own camera saw it through him from across the field long after the
 ## ride had gone (`ScopeView`).
 const XRAY_LAYER := 1 << 18
+## The names down the side of the screen.
+var _names: CanvasLayer = null
+
+func _ready() -> void:
+	# after whoever gives the screen to a camera or takes it back
+	process_priority = 1000
 
 static var _mats: Dictionary = {}
 
@@ -116,6 +122,7 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 	var named := {}
 	# (on the screen, not in the world: the camera is a hand's width off)
 	var layer := CanvasLayer.new()
+	_names = layer
 	layer.layer = 5
 	add_child(layer)
 	_log = Label.new()
@@ -190,6 +197,7 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 	_sum.visible = false
 	add_child(_sum)
 	_sum.global_position = _end + Vector3(0, -0.10, 0)
+	_layers(self)
 
 ## Straight to the end of its way through him, everything lit: for a picture.
 func reveal() -> void:
@@ -218,6 +226,9 @@ func _light(e: Array) -> void:
 			w.material_override = _mat(Insides.WOUND, 0.95)
 			add_child(w)
 			w.global_position = at
+	# on their own layer from the moment they are there: left to the next
+	# frame, each was seen for one by every camera there is
+	_layers(self)
 	if String(e[1]) != "":
 		_log.text += ("\n" if _log.text != "" else "") + String(e[1])
 
@@ -340,7 +351,12 @@ func _shatter(p: Array) -> void:
 		* Basis(Vector3.RIGHT, PI * 0.5), at)
 
 func _process(delta: float) -> void:
-	_layers(self)
+	# Only while the screen is the camera's that rode it in. Drawn over
+	# everything, it was seen through the walls from his own eyes when the
+	# view went back to him before it was done.
+	if _cam != null and is_instance_valid(_cam):
+		visible = _cam.current
+		_names.visible = visible
 	# nobody watching it any more -- the camera taken off it, the weapon
 	# camera switched off -- and it goes at once
 	if _cam != null and (not is_instance_valid(_cam) or (_cam.weapon_cam != _ride and not _cam.riding())

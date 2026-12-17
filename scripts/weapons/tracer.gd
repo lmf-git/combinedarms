@@ -63,6 +63,9 @@ var ended_at := Vector3.INF
 ## What it is, when somebody needs to know: an entry of `Firearm.CAL`.
 ## Set on the range, where the bullet camera rides it and draws it.
 var cal: Dictionary = {}
+## The weapon that fired it, by id (`Firearm.KIT`): not always the one in the
+## shooter's hands -- he may be on a mounted gun.
+var kit := ""
 var _round: Node3D = null
 
 ## How close the bullet camera sits. A round is a couple of centimetres
@@ -180,7 +183,8 @@ func _ready() -> void:
 		# A cannon streak is nine metres by one, which across a street is
 		# a searchlight. A rifle round is a line you half see.
 		half = clampf(speed * 0.0032, 0.7, 2.8)
-		wide = 0.035
+		# as wide as what it is: a .50 is twice the line a carbine's is
+		wide = 0.035 * Firearm.heft(kit)
 		colour = Color(2.2, 1.5, 0.7, 0.9 * glow)
 	elif light:
 		# Between the two: a third of a shell's streak and a fifth of its
@@ -333,7 +337,33 @@ func _through() -> void:
 	walled = true
 	KillFeed.wall = true
 
+## A round fired aboard a starship goes with the ship. It is flown in the
+## ship's own frame -- moved and turned each tick by however the ship has been
+## -- rather than given the ship's speed and left to keep up with it: at
+## orbital speed the two are a hundred metres apart by the next tick. Out of
+## the ship it has the ship's speed, and is the world's.
+var _ride_xf := Transform3D()
+var _riding: Starship = null
+
+func _ride() -> void:
+	var h: Node3D = _hold()
+	if h != null and _hold_owner is Starship:
+		var now: Transform3D = h.global_transform
+		if _riding == null:
+			# fired on the last tick, from where the ship was then
+			_riding = _hold_owner
+			_ride_xf = _riding.xf_was
+		var by: Transform3D = now * _ride_xf.affine_inverse()
+		global_position = by * global_position
+		vel = by.basis * vel
+		_ride_xf = now
+	elif _riding != null:
+		if is_instance_valid(_riding):
+			vel += _riding.linear_velocity
+		_riding = null
+
 func _fly(delta: float) -> void:
+	_ride()
 	life -= delta
 	var from := global_position
 	if _born == Vector3.INF:
@@ -354,7 +384,8 @@ func _fly(delta: float) -> void:
 		if to.y < Sim.height_at(to.x, to.z):
 			ended_at = to
 			var gnd := Vector3(to.x, Sim.height_at(to.x, to.z), to.z)
-			Effects.bullet_impact(get_tree().current_scene, gnd, false, vel.normalized(), Vector3.UP)
+			Effects.bullet_impact(get_tree().current_scene, gnd, false, vel.normalized(), Vector3.UP,
+				null, Firearm.heft(kit))
 			queue_free()
 		elif life <= 0.0:
 			ended_at = to
@@ -451,7 +482,8 @@ func _fly(delta: float) -> void:
 		if he > 0.0:
 			_he(face, he * 0.85, dmg)
 		else:
-			Effects.bullet_impact(get_tree().current_scene, face, true)
+			Effects.bullet_impact(get_tree().current_scene, face, true, Vector3.ZERO, Vector3.ZERO,
+				null, Firearm.heft(kit))
 		queue_free()
 		return
 	if dirt_t < 1.0 or end.y < Sim.height_at(end.x, end.z):
@@ -517,6 +549,12 @@ func _past_wall(ac: Aircraft, hold: Node3D, at: Vector3, dir: Vector3) -> Array:
 var _hold_done := false
 var _hold_node: Node3D = null
 var _hold_owner: Node = null
+
+## A picture of a round somebody on another machine fired aboard `o`: there is
+## no shooter here to ask which hold he was in.
+func carried_in(h: Node3D, o: Node) -> void:
+	_hold_node = h
+	_hold_owner = o
 
 func _hold() -> Node3D:
 	if _hold_done:
@@ -714,7 +752,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		if not past.is_empty():
 			var frac2: float = 0.012 if _hold_owner is Helicopter else 0.006
 			_hold_owner.take_hit(dmg * frac2, shooter if is_instance_valid(shooter) else null)
-			Effects.bullet_impact(world, stop - dir_n * 0.01, true, dir_n, hold_n, hold_node)
+			Effects.bullet_impact(world, stop - dir_n * 0.01, true, dir_n, hold_n, hold_node,
+				Firearm.heft(kit))
 			pen -= SKIN_COST
 			dmg *= 0.85
 			_through()
@@ -723,7 +762,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				# the outside where it came out
 				_hold_done = true
 				_out_of = _hold_owner
-				Effects.bullet_impact(world, past[0], true, dir_n, dir_n, _hold_owner as Node3D)
+				Effects.bullet_impact(world, past[0], true, dir_n, dir_n, _hold_owner as Node3D,
+					Firearm.heft(kit))
 			_resume = past[0]
 			return 2
 	if best == null and hold_n != Vector3.ZERO and is_instance_valid(_hold_owner) \
@@ -795,7 +835,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			# paper on a board takes a round with a thwack, not a ricochet;
 			# and the hole goes with whatever it is in
 			Effects.bullet_impact(world, where, not best.is_in_group("range_target"),
-				vel.normalized(), Vector3.ZERO, best as Node3D)
+				vel.normalized(), Vector3.ZERO, best as Node3D, Firearm.heft(kit))
 		if is_instance_valid(shooter) and shooter.has_method("hit_confirm"):
 			var dead_now: bool = was_alive and best.has_method("is_alive") \
 				and not best.is_alive()
@@ -828,7 +868,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	if hold_n != Vector3.ZERO:
 		# into the inside of the aircraft: a hole in it, which goes with it
 		Effects.bullet_impact(world, stop - vel.normalized() * 0.01, true, vel.normalized(),
-			hold_n, hold_node)
+			hold_n, hold_node, Firearm.heft(kit))
 		ended_at = stop
 		queue_free()
 		return 1
@@ -837,7 +877,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		var face_n: Vector3 = Obstacles.normal_at(wall_id, stop) if wall <= dirt else Vector3.UP
 		if face_n == Vector3.ZERO:
 			face_n = -dir          # a bridge deck: not an entry in the field
-		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n)
+		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n,
+			null, Firearm.heft(kit))
 		if wall <= dirt and chip > 0.0 and wall_id >= 0:
 			BuildingShell.chip(wall_id, stop + dir * 0.05, dir, dmg * chip)
 			# and the street's clutter: a crate, a stall, a bench
@@ -856,7 +897,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				var out: Vector3 = from.lerp(to_in, wall_exit) + dir * 0.03
 				# and a hole on the far side, where it came out
 				Effects.bullet_impact(world, out, true, dir,
-					-Obstacles.normal_at(wall_id, from.lerp(to_in, wall)) if wall_id >= 0 else dir)
+					-Obstacles.normal_at(wall_id, from.lerp(to_in, wall)) if wall_id >= 0 else dir,
+					null, Firearm.heft(kit))
 				if wall_exit >= 1.0:
 					# it comes out past where this tick would have left it
 					global_position = out

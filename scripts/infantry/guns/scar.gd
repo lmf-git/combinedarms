@@ -19,7 +19,7 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	GunModel.blk(m, Vector3(0.018, 0.012, 0.022), Vector3(-0.032, 0.014, -0.17))
 	for side in [-1.0, 1.0]:
 		GunModel.blk(m, Vector3(0.006, 0.012, 0.12), Vector3(side * 0.026, 0.0, fr + 0.08))
-	GunModel.slab(f, GunModel._p([0.090, -0.018, -0.108, -0.018, -0.108, -0.066, -0.046, -0.066,
+	GunModel.slab(f, GunModel._p([0.090, -0.018, -0.141, -0.018, -0.141, -0.066, -0.046, -0.066,
 		-0.036, -0.052, 0.060, -0.052, 0.088, -0.030]), 0.023)
 	GunModel.pistol_grip(f, 1.0, 0.017)
 	GunModel.trigger_guard(m)
@@ -31,6 +31,5 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	GunModel.tube(m, 0.010, 0.010, fr, -ln + 0.035, Vector3(0, 0.004, 0), 8)
 	GunModel.blk(m, Vector3(0.022, 0.034, 0.024), Vector3(0, 0.006, fr - 0.04))
 	GunModel.tube(m, 0.013, 0.013, -ln + 0.035, -ln - 0.02, Vector3(0, 0.004, 0), 8)
-	GunModel.slab(k.at("mag"), GunModel.mag_prof(-0.103, -0.050, -0.032, float(g["mag_len"]) + 0.03, 0.006),
-		0.014)
+	GunModel.box_mag(k.at("mag"), "scar", -0.136, -0.030, -0.066, float(g["mag_len"]) + 0.03, 0.0135)
 	GunModel.sights(k, g, fr - 0.01, 0.042)

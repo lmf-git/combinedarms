@@ -42,8 +42,10 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 		0.0105)
 	GunModel.tube(k.at("dark"), 0.0062, 0.0062, front - 0.0019, front - 0.0024, Vector3(0, 0.031, 0), 12)
 	# the front sight on its end, its dot
-	GunModel.blk(bar, Vector3(0.0045, 0.006, 0.008), Vector3(0, 0.056, front + 0.008))
-	GunModel.blk(wd, Vector3(0.002, 0.002, 0.0006), Vector3(0, 0.0575, front + 0.0118))
+	# -- a tall ramped blade, as the cartridge wants, and a wide square rear
+	GunModel.slab(bar, GunModel._p([front + 0.020, 0.053, front + 0.009, 0.060, front + 0.005, 0.060,
+		front + 0.003, 0.053]), 0.0018)
+	GunModel.blk(wd, Vector3(0.0018, 0.0018, 0.0006), Vector3(0, 0.0574, front + 0.0135))
 	# ---- the slide: under the barrel's back end and on behind it, with its
 	# raked serrations, the port, the rear sight and the safety across it
 	var sw := 0.0135
@@ -56,9 +58,9 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	# the ejection port, dark, on the right
 	GunModel.blk(k.at("dark"), Vector3(0.001, 0.010, 0.034), Vector3(sw + 0.0003, 0.030, 0.008))
 	# rear sight, its two dots
-	GunModel.blk(sl, Vector3(0.016, 0.007, 0.008), Vector3(0, 0.054, 0.046))
+	GunModel.IronSights._notch(sl, 0.060, 0.046, 0.0026, 0.0105, 0.0100, 0.008)
 	for sx in [-1.0, 1.0]:
-		GunModel.blk(wd, Vector3(0.0018, 0.0018, 0.0006), Vector3(sx * 0.0045, 0.0555, 0.0502))
+		GunModel.blk(k.at("sdot"), Vector3(0.0018, 0.0018, 0.0006), Vector3(sx * 0.0065, 0.0575, 0.0502))
 	# the safety, a lever each side at the back
 	for sx in [-1.0, 1.0]:
 		GunModel.blk(sl, Vector3(0.004, 0.006, 0.014), Vector3(sx * (sw + 0.0015), 0.034, 0.050))

@@ -3,6 +3,9 @@ extends RefCounted
 ## Weapon space and the parts kit are `GunModel`'s; the helpers it draws with
 ## (`slab`, `blk`, `tube`, `sights` ...) are there too.
 
+## The knob on the end of the bolt handle, turned down.
+const BOLT_KNOB := Vector3(0.064, -0.004, 0.091)
+
 static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	k.mats["furn"] = MeshKit.mat(GunModel.COYOTE, 0.8, 0.03)
 	var m := k.at("metal")
@@ -11,10 +14,16 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	var sk: float = g["stock"]
 	# a round bolt action sat in a chassis, the bolt handle out to the right
 	GunModel.tube(m, 0.020, 0.020, 0.085, -0.13, Vector3(0, 0.004, 0), 12)
-	GunModel.blk(m, Vector3(0.048, 0.010, 0.010), Vector3(0.036, 0.0, 0.055))
-	GunModel.blk(m, Vector3(0.018, 0.018, 0.018), Vector3(0.062, -0.010, 0.055))
+	# -- a part of its own, turning about the bore: lifted, drawn back, pushed
+	# home and turned down again with every round (`Pilot._bolt_worked`)
+	var bt := k.at("bolt")
+	k.pivots["bolt"] = Vector3(0, 0.004, 0)
+	GunModel.tube(bt, 0.0125, 0.0125, 0.083, -0.085, Vector3(0, 0.004, 0), 12)
+	GunModel.tube(bt, 0.0150, 0.0135, 0.100, 0.084, Vector3(0, 0.004, 0), 12)
+	GunModel.blk(bt, Vector3(0.050, 0.009, 0.010), Vector3(0.036, 0.002, 0.091))
+	GunModel.blk(bt, Vector3(0.018, 0.018, 0.018), BOLT_KNOB)
 	GunModel.rail(m, 0.075, -0.125, 0.024, 0.010)
-	GunModel.slab(f, GunModel._p([0.090, -0.012, -0.130, -0.012, -0.130, -0.050, -0.060, -0.050, -0.050, -0.060,
+	GunModel.slab(f, GunModel._p([0.090, -0.012, -0.156, -0.012, -0.156, -0.050, -0.042, -0.050, -0.036, -0.060,
 		0.090, -0.054]), 0.026)
 	GunModel.tube(f, 0.028, 0.028, -0.13, -0.47, Vector3(0, 0.004, 0), 8)
 	GunModel.rail(m, -0.135, -0.46, 0.032, 0.010)
@@ -28,5 +37,5 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 		b, -0.112, b - 0.034, -0.112, b - 0.05, -0.052, 0.120, -0.042, 0.090, -0.042]), 0.021)
 	GunModel.blk(m, Vector3(0.012, 0.050, 0.012), Vector3(0, -0.082, b - 0.06))
 	GunModel.blk(m, Vector3(0.046, 0.146, 0.012), Vector3(0, -0.040, b - 0.004))
-	GunModel.slab(k.at("mag"), GunModel.mag_prof(-0.098, -0.046, -0.05, float(g["mag_len"]) + 0.012, 0.0), 0.016)
+	GunModel.box_mag(k.at("mag"), "sniper", -0.150, -0.040, -0.050, float(g["mag_len"]) + 0.022, 0.0125)
 	GunModel.sights(k, g, -0.40, 0.034)

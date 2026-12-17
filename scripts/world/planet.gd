@@ -384,6 +384,9 @@ func follow(cam: Camera3D, terrain: Node, scenery: Node) -> void:
 	if _mi == null or cam == null:
 		return
 	var alt: float = Sim.altitude(cam.global_position)
+	# it moves when a starship's crew are out there (`Sim.space_frame`)
+	position = Sim.planet_centre
+	_mat.set_shader_parameter("centre", Sim.planet_centre)
 	var f: float = clampf((alt - FADE_LO) / maxf(FADE_HI - FADE_LO, 1.0), 0.0, 1.0)
 	fade = f * f * (3.0 - 2.0 * f)
 	dormant = fade >= 0.999
@@ -439,6 +442,9 @@ func follow(cam: Camera3D, terrain: Node, scenery: Node) -> void:
 	if Sim.view_scale < 0.999:
 		# the whole shrunken body, and the moon beyond it if it is that close
 		cam.far = maxf(cam.far, (r + alt) * 1.3)
+	if Sim.space_frame:
+		# the planet and its horizon, at the size they are drawn
+		cam.far = maxf(FAR_LO, (to_limb + beyond) * 1.05 * Sim.view_scale)
 	cam.near = clampf(cam.far / NEAR_RATIO, NEAR_LO, NEAR_MAX)
 	# The satellite view has nothing under its lens, and from far out the 1.2 m
 	# cap put far over near past what the shadow culler can take (above): from

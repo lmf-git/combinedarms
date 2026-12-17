@@ -36,7 +36,10 @@ static func spin() -> Vector3:
 ## thousandth, a shell a twentieth of that). `w` is `spin()`, passed in so a
 ## loop asks for it once.
 static func accel(p: Vector3, v: Vector3, k: float, w: Vector3) -> Vector3:
-	var r: Vector3 = p - Sim.planet_centre
+	# alongside a ship in orbit: it falls as the ship does, through nothing
+	if Sim.in_space_frame(p):
+		return Vector3.ZERO
+	var r: Vector3 = p - Sim.centre_for(p)
 	var rl: float = maxf(r.length(), 1.0)
 	var q: float = Sim.PLANET_R / rl
 	# towards the centre, an inverse square

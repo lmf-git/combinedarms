@@ -562,9 +562,7 @@ func _draw_rocket() -> void:
 	for i in lines.size():
 		_txt(Vector2(26, y + float(i) * 24.0), lines[i], 17 if i == 0 else 16,
 			GREEN if i != 4 else Color(0.6, 0.9, 1.0))
-	_txt(Vector2(26, vp.y - 22.0),
-		"SHIFT/CTRL throttle  X cut  W/S pitch  Q/E yaw  A/D roll  T attitude hold  SPACE stage  H autopilot  , . warp  M map  U out",
-		13, Color(0.6, 0.75, 0.85))
+	_txt(Vector2(26, vp.y - 22.0), rocket.keys_line(), 13, Color(0.6, 0.75, 0.85))
 	_draw_log(vp)
 
 func _draw_conn() -> void:

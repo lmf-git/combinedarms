@@ -30,4 +30,4 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	var ml: float = float(g["mag_len"])
 	GunModel.slab(k.at("mag"), GunModel._p([0.034, -0.08, 0.068, -0.08, 0.072 + ml * 0.20, -0.07 - ml,
 		0.040 + ml * 0.20, -0.07 - ml]), 0.012)
-	GunModel.sights(k, g, -0.13, 0.042)
+	GunModel.sights(k, g, -0.088, 0.042)

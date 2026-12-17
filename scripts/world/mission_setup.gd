@@ -137,7 +137,7 @@ func in_rocket() -> bool:
 
 ## Somewhere level and dry near the field to stand a rocket on: east of the
 ## runway for choice, so the first thing it flies over is not the flight line.
-func _pad_site() -> Vector3:
+func _pad_site(reach := 40.0) -> Vector3:
 	var best := Vector3(2800.0, 0.0, -400.0)
 	var best_rough := 1e9
 	for o in [Vector2(2800, -400), Vector2(3600, 900), Vector2(2800, -2400),
@@ -148,7 +148,7 @@ func _pad_site() -> Vector3:
 		if h < Sim.sea_at(c.x, c.y) + 3.0:
 			continue
 		var rough := 0.0
-		for d in [Vector2(40, 0), Vector2(-40, 0), Vector2(0, 40), Vector2(0, -40)]:
+		for d in [Vector2(reach, 0), Vector2(-reach, 0), Vector2(0, reach), Vector2(0, -reach)]:
 			rough = maxf(rough, absf(Sim.height_at(c.x + d.x, c.y + d.y) - h))
 		if rough < best_rough:
 			best_rough = rough
@@ -160,16 +160,29 @@ func _pad_site() -> Vector3:
 ## On the pad, in the capsule, with everything still to do.
 func setup_launch(which := "orbital") -> void:
 	setup_ramp()
-	var at := _pad_site()
+	var big: bool = which == "starship"
+	var at := _pad_site(85.0 if big else 40.0)
 	var ground: float = maxf(Sim.height_at(at.x, at.z), Sim.sea_at(at.x, at.z))
 	pad = Node3D.new()
 	pad.name = "LaunchPad"
 	var st := MeshKit.begin()
-	MeshKit.box(st, Vector3(70.0, 8.0, 70.0), Vector3(0.0, -4.0, 0.0))
-	# the flame trench, and the tower beside it
-	MeshKit.box(st, Vector3(9.0, 108.0, 9.0), Vector3(22.0, 54.0, 0.0))
-	for arm_y in [28.0, 58.0, 82.0, 96.0]:
-		MeshKit.box(st, Vector3(16.0, 1.6, 2.4), Vector3(12.0, arm_y, 0.0))
+	if big:
+		# an apron to stand on, with room to walk round it and up the ramp:
+		# it goes up off its own deck, and wants no tower. The ship lies nose
+		# to the east on it, so it is longer that way.
+		MeshKit.box(st, Vector3(230.0, 8.0, 150.0), Vector3(0.0, -3.97, 0.0))
+		pad.tree_exiting.connect(Obstacles.remove.bind(
+			Obstacles.add_box(Vector3(at.x, ground - 8.0, at.z), 115.0, 8.03, 75.0)))
+		# and what grew there grubbed up
+		if is_instance_valid(world.scenery):
+			for dx in [-70.0, 0.0, 70.0]:
+				world.scenery.bury(Vector3(at.x + float(dx), ground, at.z), 88.0)
+	else:
+		MeshKit.box(st, Vector3(70.0, 8.0, 70.0), Vector3(0.0, -4.0, 0.0))
+		# the flame trench, and the tower beside it
+		MeshKit.box(st, Vector3(9.0, 108.0, 9.0), Vector3(22.0, 54.0, 0.0))
+		for arm_y in [28.0, 58.0, 82.0, 96.0]:
+			MeshKit.box(st, Vector3(16.0, 1.6, 2.4), Vector3(12.0, arm_y, 0.0))
 	pad.add_child(MeshKit.mi(MeshKit.finish(st,
 		MeshKit.mat(Color(0.52, 0.50, 0.47), 0.85, 0.1)), "Pad"))
 	world.add_child(pad)
@@ -186,6 +199,13 @@ func setup_launch(which := "orbital") -> void:
 	LaunchVehicle.orbit_start = false
 	if in_orbit:
 		world.rocket.put_in_orbit(LaunchVehicle.ORBIT_START_H)
+	if big and is_instance_valid(world.net) and world.net.active and not world.net.is_host:
+		# the one the host is flying: aboard it, on the bridge
+		var ship: Starship = world.rocket
+		_stand_aboard(ship, Starship.STAND[world.net.my_id % Starship.STAND.size()])
+		Sim.report("aboard the starship — %s has the controls; U at the pilot's seat when it is free" %
+			world.net.name_of(1), Sim.Ev.GOOD)
+		return
 	enter_rocket()
 	if in_orbit:
 		Sim.report("in orbit, %d km up over the field. Burn against the way you are going to come down" %
@@ -194,6 +214,9 @@ func setup_launch(which := "orbital") -> void:
 func enter_rocket() -> void:
 	if not is_instance_valid(world.rocket):
 		return
+	# one seat, and one ship, between everybody in the session
+	if world.rocket is Starship and is_instance_valid(world.net) and not world.net.starship.claim():
+		return
 	world.on_foot = false
 	if is_instance_valid(world.walker):
 		world.walker.queue_free()
@@ -201,11 +224,15 @@ func enter_rocket() -> void:
 	world.hud.walker = null
 	if not world.rocket.dismount_requested.is_connected(leave_rocket):
 		world.rocket.dismount_requested.connect(leave_rocket)
+	# the press that sat him down is not the one that gets him up again
+	Sim.block_until_released([&"interact"])
 	world.rocket.mount(true)
 	world.hud.rocket = world.rocket
 	if world.rocket is Starship:
 		Sim.report("STARSHIP — R lifts it off the pad, SHIFT the main engine, G the gravity field, X the dampers",
 			Sim.Ev.GOOD)
+		Sim.report("P the view from the seat or from outside, B the cargo ramp, U up out of the seat to walk about",
+			Sim.Ev.INFO)
 		Sim.report("the warp drive: K picks where (the moon, home, the other planets), J goes. Above 20 km.",
 			Sim.Ev.INFO)
 		return
@@ -216,8 +243,26 @@ func enter_rocket() -> void:
 	Sim.report("orbit is about 7.8 km/s ACROSS at 200 km, not up. The panel shows the orbit's high and low points",
 		Sim.Ev.INFO)
 
+## On his feet in the ship, at `at` in it, facing forward.
+func _stand_aboard(ship: Starship, at: Vector3) -> void:
+	world.crew.spawn_walker(ship.global_position)
+	world.walker.enter_frame(ship.hold_node(), ship)
+	world.walker.position = at
+	world.walker.yaw = 0.0
+	world.walker.rotation.y = 0.0
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
 func leave_rocket() -> void:
 	if not is_instance_valid(world.rocket):
+		return
+	if world.rocket is Starship and world.rocket.alive:
+		# it looks after itself: up out of the seat at any time, in the air or
+		# out of it, and it is the same space he was sitting in
+		var ship: Starship = world.rocket
+		ship.leave_seat()
+		world.hud.rocket = null
+		Sim.block_until_released([&"interact"])
+		_stand_aboard(ship, ship.hold_node().get_meta("helm"))
 		return
 	if world.rocket.alive and (not world.rocket.landed or world.rocket.throttle > 0.01):
 		Sim.report("not from up here: put it on the ground first", Sim.Ev.BAD)

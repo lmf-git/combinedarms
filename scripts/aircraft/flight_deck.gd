@@ -652,7 +652,15 @@ static func overhead_of(fd: Dictionary, stations: Array) -> Array:
 static func roof_at(frame: Node3D, lp: Vector3) -> float:
 	var st: Array = frame.get_meta("stations", [])
 	if st.is_empty():
-		return INF
+		# a ship of rooms (`StarshipDecks`) says how high each of them is
+		var best := -INF
+		for zd in frame.get_meta("walk", []):
+			var z: Dictionary = zd
+			if z.has("top") and lp.x >= float(z["x0"]) - HoldSpace.BODY and lp.x <= float(z["x1"]) + HoldSpace.BODY \
+					and lp.z >= float(z["z0"]) - HoldSpace.BODY and lp.z <= float(z["z1"]) + HoldSpace.BODY \
+					and minf(float(z["y0"]), float(z["y1"])) <= lp.y + 0.6 and float(z["top"]) > lp.y - 0.6:
+				best = maxf(best, float(z["top"]))
+		return best if best > -INF else INF
 	var o: Vector3 = frame.get_meta("origin", Vector3.ZERO)
 	var a: Vector3 = lp + o
 	var sec: Array = JetFactory._section_at(st, a.z)

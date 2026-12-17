@@ -1357,6 +1357,10 @@ func tick_shape() -> bool:
 		var depth := 0.0
 		if wing_mi is MeshInstance3D:
 			depth = (wing_mi as MeshInstance3D).get_aabb().size.y
+		# a blended wing has its root in the middle of the aeroplane, inside
+		# the one skin: the piece that comes off is only the outer panel
+		if (sp["shape"] as Dictionary).has("blended"):
+			depth = MeshKit.local_bounds(root).size.y
 		var want_depth: float = float(w["t_root"]) * 1.4
 		var hooked: bool = m.has("hook")
 		var want_hook: bool = JetSpec.HOOKED.has(id) and not bool(sp.get("unmanned", false))

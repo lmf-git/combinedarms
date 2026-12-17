@@ -28,7 +28,7 @@ const KIT := [
 		"auto": false, "dmg": 13.0, "muzzle": 400.0, "pellets": 9,
 		"hip": 0.044, "ads": 0.034, "fov": 58.0, "reload": 0.52, "kick": 0.050,
 		"side": 0.012, "sound": "shotgun", "db": 0.0, "work": "pump", "cycle": "pump",
-		"len": 0.52, "stock": 0.26, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.52, "stock": 0.26, "mag_len": 0.0, "sight": 0.0300, "dot": false,
 		"shells": true, "ball_d": 0.0084,
 		"grip_l": Vector3(0.0, -0.05, -0.30), "move": 0.97, "reach": 12.0},
 	{"id": "dmr", "name": "M110 MARKSMAN", "mag": 10, "spare": 4, "cd": 0.30,
@@ -41,7 +41,7 @@ const KIT := [
 		"auto": false, "dmg": 21.0, "muzzle": 375.0, "pellets": 1,
 		"hip": 0.018, "ads": 0.0050, "fov": 60.0, "reload": 1.4, "kick": 0.018,
 		"side": 0.008, "sound": "pistol", "db": -5.0, "work": "bolt",
-		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.0400, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
 	# What a man on foot has for the things a rifle does nothing to. A tube
@@ -99,7 +99,7 @@ const KIT := [
 		"auto": true, "dmg": 17.0, "muzzle": 375.0, "pellets": 1,
 		"hip": 0.024, "ads": 0.0080, "fov": 60.0, "reload": 1.5, "kick": 0.016,
 		"side": 0.011, "sound": "pistol", "db": -5.0, "work": "bolt",
-		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.0390, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
 	# Six 40 mm rounds in a drum, loaded one at a time. They arc, they arm
@@ -118,13 +118,15 @@ const KIT := [
 		"grip_l": Vector3(0.0, -0.075, -0.30), "move": 0.82, "reach": 800.0},
 	{"id": "gl", "name": "MGL GRENADE LAUNCHER", "mag": 6, "spare": 12, "cd": 0.55,
 		"auto": false, "dmg": 60.0, "muzzle": 76.0, "pellets": 1,
-		"hip": 0.030, "ads": 0.005, "fov": 44.0, "reload": 0.75, "kick": 0.050,
+		# (the reload is one round; the drum is swung out before and home after)
+		"hip": 0.030, "ads": 0.005, "fov": 44.0, "reload": 0.62, "kick": 0.050,
 		"side": 0.010, "sound": "shotgun", "db": -6.0, "work": "pump", "cycle": "",
-		"len": 0.40, "stock": 0.0, "mag_len": 0.0, "sight": 0.085,
-		# the reflex sight on its rail (`GunModel._mgl`) has a dot in it
+		"len": 0.40, "stock": 0.16, "mag_len": 0.0, "sight": 0.085,
+		# the reflex sight on its rail (`GunModel.sights`) has a dot in it
 		"dot": true,
-		"launcher": "gl", "shells": true,
-		"grip_l": Vector3(0.0, -0.075, -0.20), "move": 0.92, "reach": 300.0},
+		"launcher": "gl", "shells": true, "swing_drum": true,
+		"foregrip": Vector3(0.0, -0.024, -0.250),
+		"grip_l": Vector3(0.0, -0.075, -0.250), "move": 0.92, "reach": 300.0},
 	# Half an inch across and a kilometre of reach. Ten rounds, one at a time,
 	# each of which goes through the wall, the car and the man behind them;
 	# and nobody runs anywhere carrying it.
@@ -132,6 +134,7 @@ const KIT := [
 		"auto": false, "dmg": 240.0, "muzzle": 853.0, "pellets": 1,
 		"hip": 0.075, "ads": 0.0002, "fov": 12.0, "reload": 4.2, "kick": 0.095,
 		"side": 0.010, "sound": "dmr", "db": 5.0, "work": "bolt",
+		"brake": true,
 		"len": 0.86, "stock": 0.30, "mag_len": 0.13, "sight": 0.10, "scope": true, "zoom_max": 3.0,
 		"grip_l": Vector3(0.0, -0.05, -0.33), "move": 0.76, "reach": 160.0},
 	# A shotgun that does not stop: gas operated, fully automatic, fed from a
@@ -174,7 +177,7 @@ const KIT := [
 		"auto": false, "dmg": 30.0, "muzzle": 253.0, "pellets": 1,
 		"hip": 0.020, "ads": 0.0055, "fov": 60.0, "reload": 1.5, "kick": 0.026,
 		"side": 0.010, "sound": "pistol", "db": -4.0, "work": "bolt",
-		"len": 0.15, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.15, "stock": 0.0, "mag_len": 0.0, "sight": 0.0375, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
 	# Half an inch of magnum out of a hand gun: two hands, a long pause between
@@ -183,7 +186,7 @@ const KIT := [
 		"auto": false, "dmg": 52.0, "muzzle": 470.0, "pellets": 1,
 		"hip": 0.026, "ads": 0.0050, "fov": 58.0, "reload": 1.8, "kick": 0.052,
 		"side": 0.018, "sound": "pistol", "db": -1.0, "work": "bolt",
-		"len": 0.20, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.20, "stock": 0.0, "mag_len": 0.0, "sight": 0.0600, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.06, "reach": 20.0},
 	# Six in the cylinder, loaded six at a time from a speed loader. No can
@@ -193,7 +196,7 @@ const KIT := [
 		"hip": 0.022, "ads": 0.0045, "fov": 60.0, "reload": 2.4, "kick": 0.036,
 		"side": 0.012, "sound": "pistol", "db": -2.0, "work": "bolt",
 		"revolver": true,
-		"len": 0.17, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.17, "stock": 0.0, "mag_len": 0.0, "sight": 0.0390, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 18.0},
 	# Small, light, eight rounds of 9x18: what an officer on the other side
@@ -202,7 +205,7 @@ const KIT := [
 		"auto": false, "dmg": 18.0, "muzzle": 315.0, "pellets": 1,
 		"hip": 0.017, "ads": 0.0055, "fov": 60.0, "reload": 1.3, "kick": 0.015,
 		"side": 0.008, "sound": "pistol", "db": -6.0, "work": "bolt",
-		"len": 0.12, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.12, "stock": 0.0, "mag_len": 0.0, "sight": 0.0370, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.12, "reach": 12.0},
 	# Twenty small fast rounds that go through soft armour and a car door.
@@ -210,14 +213,14 @@ const KIT := [
 		"auto": false, "dmg": 19.0, "muzzle": 650.0, "pellets": 1,
 		"hip": 0.017, "ads": 0.0045, "fov": 60.0, "reload": 1.5, "kick": 0.012,
 		"side": 0.007, "sound": "pistol", "db": -5.0, "work": "bolt",
-		"len": 0.15, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.15, "stock": 0.0, "mag_len": 0.0, "sight": 0.0430, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 18.0},
 	{"id": "qsz92", "name": "QSZ-92", "mag": 15, "spare": 3, "cd": 0.13,
 		"auto": false, "dmg": 20.0, "muzzle": 350.0, "pellets": 1,
 		"hip": 0.018, "ads": 0.0050, "fov": 60.0, "reload": 1.4, "kick": 0.017,
 		"side": 0.008, "sound": "pistol", "db": -5.0, "work": "bolt",
-		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.045, "dot": false,
+		"len": 0.14, "stock": 0.0, "mag_len": 0.0, "sight": 0.0395, "dot": false,
 		"hand": true,
 		"grip_l": Vector3(-0.035, -0.075, 0.035), "move": 1.1, "reach": 14.0},
 	# The RPG-7: the warhead rides out of the front of the tube until it is
@@ -384,6 +387,22 @@ const PALM_UNDER := 0.012
 
 ## One weapon as a particular man has it set up: the table entry with his
 ## sight, grip and magazine worked into the numbers.
+## Whether it fires a hand gun's cartridge, short and straight sided: the hand
+## guns, and the submachine gun in .45.
+static func short_case(id: String) -> bool:
+	return id == "vector" or bool(spec(id).get("hand", false))
+
+## Where the line over each weapon's own iron sights is, above the bore's
+## datum (`iron_sights.gd` draws them to it, and the eye is put on it). A
+## pistol's is a few millimetres over its slide; a rifle's stands clear of its
+## rail.
+const IRON_Y := {
+	"carbine": 0.070, "dmr": 0.072, "scar": 0.074, "ak": 0.060, "smg": 0.068, "vector": 0.068,
+	"shotgun": 0.030, "aa20": 0.076, "lmg": 0.086, "fifty": 0.106, "sniper": 0.066,
+	"pistol": 0.0400, "glock": 0.0390, "m1911": 0.0375, "makarov": 0.0370, "fiveseven": 0.0430,
+	"qsz92": 0.0395, "deagle": 0.0600, "revolver": 0.0390,
+}
+
 static func fitted(id: String, c: Dictionary) -> Dictionary:
 	var g: Dictionary = spec(id).duplicate()
 	g["quiet"] = bool(c.get("quiet", false)) and can_suppress(g)
@@ -399,7 +418,7 @@ static func fitted(id: String, c: Dictionary) -> Dictionary:
 			g["dot"] = false
 			g["scope"] = false
 			g["fov"] = maxf(float(g["fov"]), 52.0)
-			g["sight"] = minf(float(g["sight"]), 0.05)
+			g["sight"] = float(IRON_Y.get(id, minf(float(g["sight"]), 0.05)))
 		"scope":
 			g["dot"] = false
 			g["scope"] = true
@@ -592,6 +611,45 @@ const CAL := {
 static func mass_of(id: String) -> float:
 	return float((CAL.get(id, CAL["carbine"]) as Dictionary)["gr"]) * 6.479891e-5
 
+## How big a round `id` fires is to look at, against a carbine's 5.56: from how
+## wide its bullet is and how hard it leaves the barrel. An MP7's comes to
+## about 0.7, a 7.62's 1.3, a .50's 2.2. The flash, the streak in the air, the
+## dust and the hole are all drawn by it: they were one size for every gun
+## there is, and a .50 landed like a pistol.
+static var _hefts := {}
+static func heft(id: String) -> float:
+	if _hefts.has(id):
+		return _hefts[id]
+	var k := 1.0
+	if CAL.has(id):
+		var c: Dictionary = CAL[id]
+		# (a ball of shot is one of nine: each is a small thing by itself)
+		k = 0.8 if c.get("ball", false) else clampf(sqrt(_punch(id) * float(c["d"]) / 0.0057), 0.6, 2.4)
+	_hefts[id] = k
+	return k
+
+## The cube root of its muzzle energy, against a carbine's.
+static func _punch(id: String) -> float:
+	var v: float = float(spec(id).get("muzzle", 880.0))
+	var v0: float = float(spec("carbine").get("muzzle", 880.0))
+	return pow(mass_of(id) * v * v / (mass_of("carbine") * v0 * v0), 1.0 / 3.0)
+
+## The size of the flash at the muzzle (`Effects.muzzle_flash`): the powder
+## behind the round, and next to nothing through a suppressor.
+static func flash_of(g: Dictionary, quiet := false) -> float:
+	var id := String(g.get("id", ""))
+	var k: float = clampf(_punch(id), 0.6, 2.4) if CAL.has(id) else 1.0
+	if quiet:
+		return 0.045 * k
+	return 0.24 if int(g.get("pellets", 1)) > 1 else 0.16 * k
+
+## The spent case of `id`, across and along: a little wider than the bullet
+## and, on a rifle, twice as long.
+static func case_size(id: String) -> Vector3:
+	var c: Dictionary = CAL.get(id, CAL["carbine"])
+	var d: float = float(c["d"]) * 1.3
+	return Vector3(d, d, float(c["len"]) * (1.0 if short_case(id) else 1.9))
+
 static func drag_of(g: Dictionary) -> float:
 	if g.has("drag"):
 		return float(g["drag"])
@@ -664,7 +722,8 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 		if chest.distance_squared_to(muzzle) > 0.01:
 			foul = Obstacles.segment(chest, muzzle)
 	if foul < 1.0:
-		Effects.bullet_impact(world, chest.lerp(muzzle, foul) - dir * 0.05, true)
+		Effects.bullet_impact(world, chest.lerp(muzzle, foul) - dir * 0.05, true, Vector3.ZERO,
+			Vector3.ZERO, null, heft(String(g.get("id", ""))))
 		n = 0
 	# what it does to a building's walls, and to what stands in the street:
 	# belt-fed guns and heavy rounds chew pieces out of them
@@ -689,18 +748,21 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 			# whatever it was fired from, and the thousand metre board on the
 			# range could not be hit with a sniper rifle. A pellet keeps its
 			# short life -- it is a ball, and slow long before then.
-			0.55 if n > 1 else 1.0, 0.45 if n > 1 else 3.5, drag_of(g), p_of)
+			0.55 if n > 1 else 1.0, 0.45 if n > 1 else 3.5, drag_of(g), p_of,
+			String(g.get("id", "")))
 		if rnd != null:
 			rnd.chip = chip_k
 			# a ball of shot, its size, for the wound it makes (`Wounds`)
 			rnd.ball_d = float(g.get("ball_d", 0.0))
 	if quiet:
 		# no flash to speak of, no crack, and nothing that carries
-		Effects.muzzle_flash(world, muzzle + dir * 0.05, dir, 0.045)
+		Effects.muzzle_flash(world, muzzle + dir * 0.05, dir, flash_of(g, true))
 		Sfx.play_at(world, "suppressed", muzzle, float(g["db"]) - 4.0,
 			randf_range(0.92, 1.08) * (1.25 if g.get("hand", false) else 1.0), 70.0)
 		return
-	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, 0.16 if n == 1 else 0.24)
+	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, flash_of(g))
+	if g.get("brake", false):
+		Effects.brake_vent(world, muzzle - dir * 0.04, dir)
 	report(world, g, muzzle, shooter is Walker)
 
 ## What a shot sounds like from where the listener is. Near, it is the weapon;
@@ -1199,12 +1261,12 @@ static func prone_hit(at: Vector3, yaw: float, from: Vector3, to: Vector3) -> Ve
 	if span < 1e-4:
 		return Vector2.ZERO
 	var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
-	var head := at + fwd * 0.30 + Vector3(0.0, 0.30, 0.0)
+	var head := at + fwd * 0.08 + Vector3(0.0, 0.34, 0.0)
 	var ch: Vector3 = Geometry3D.get_closest_point_to_segment(head, from, to)
 	if ch.distance_to(head) < 0.15:
 		return Vector2(2.4, from.distance_to(ch) / span)
 	var pts: PackedVector3Array = Geometry3D.get_closest_points_between_segments(
-		from, to, at - fwd * 1.35 + Vector3(0.0, 0.18, 0.0), at + fwd * 0.1 + Vector3(0.0, 0.2, 0.0))
+		from, to, at - fwd * 1.45 + Vector3(0.0, 0.14, 0.0), at - fwd * 0.12 + Vector3(0.0, 0.2, 0.0))
 	if pts.size() == 2 and pts[0].distance_to(pts[1]) < 0.24:
 		return Vector2(1.0, from.distance_to(pts[0]) / span)
 	return Vector2.ZERO

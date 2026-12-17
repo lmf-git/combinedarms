@@ -125,6 +125,11 @@ var _cam_was_tank := false
 ## On foot, the screen is his own eyes; riding a round it is the chase camera's
 ## until the round has gone off and been watched going off.
 var _cam_was_walker := false
+## A round of his own the chase camera is on, but has not yet the screen for:
+## see `_take_ride`.
+var _ride_wait := false
+## How far off his muzzle it is before the view goes to it: a man's length.
+const RIDE_CLEAR := 1.8
 var chat: ChatBox = null
 var ship: Ship = null
 var _ship_kind := ""
@@ -445,21 +450,29 @@ func _ready() -> void:
 	lakes.name = "Lakes"
 	lakes.set("planet", planet)
 	add_child(lakes)
+	# None of what is carried round the eye is interpolated. It is put where
+	# this frame's camera is, at a size to suit its far plane; eased there from
+	# the tick before, the first frame of a bullet's camera had the air still
+	# sized for his own eyes, past the far plane: clipped away, and stars at noon.
 	clouds = CloudShell.new()
+	clouds.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	clouds.name = "Clouds"
 	add_child(clouds)
 	clouds.build()
 	# The air, over the clouds and under them. Built after the shell because it
 	# is sized from the deck it straddles.
 	atmo = Atmosphere.new()
+	atmo.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	atmo.name = "Atmosphere"
 	add_child(atmo)
 	atmo.build()
 	moon = Moon.new()
+	moon.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	moon.name = "Moon"
 	add_child(moon)
 	moon.build()
 	solar = SolarSystem.new()
+	solar.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	solar.name = "SolarSystem"
 	add_child(solar)
 	solar.build()
@@ -972,6 +985,10 @@ func _tick_world(delta: float) -> void:
 	# the screen and went back to what it follows when it is not riding, the
 	# aeroplane parked on the field, and he found himself in a jet.
 	var killed: bool = on_foot and is_instance_valid(walker) and walker.dead
+	if _ride_wait:
+		_take_ride(killed)
+	if is_instance_valid(cam):
+		cam.on_foot = on_foot
 	if _cam_was_walker and (not is_instance_valid(cam) or not cam.riding() or killed):
 		_cam_was_walker = false
 		# (the ride is left to finish off screen: it puts the camera's
@@ -1847,7 +1864,9 @@ func _offer_round(shot: Node3D, shooter: Node) -> void:
 	if on_foot and shot is Tracer and (shot as Tracer).small and is_instance_valid(walker):
 		var t := shot as Tracer
 		if t.cal.is_empty():
-			t.cal = Firearm.CAL.get(String(walker.gun_spec().get("id", "")), {})
+			# by the gun it came out of: on a mounted .50 it was drawn as
+			# whatever he had in his holster
+			t.cal = Firearm.CAL.get(t.kit if t.kit != "" else String(walker.gun_spec().get("id", "")), {})
 		t.show_round(true)
 	_ride(shot)
 
@@ -1882,6 +1901,27 @@ func _ride(m: Node3D) -> void:
 		_cam_was_walker = true
 		if not cam.current:
 			cam.global_transform = walker.cam.global_transform
+			_ride_wait = true
+
+## The screen to the chase camera, once the round is clear of the weapon and
+## the camera is on it. Given it as the round was fired, the first frame was
+## drawn from inside the rifle with the planes of whatever the camera had last
+## been used for: the air and the cloud are sized to those, so the sky
+## flickered to another one and back. A round that is stopped before then is
+## seen from his own eyes; one that has gone into a man is shown at once.
+func _take_ride(killed: bool) -> void:
+	if killed or not _cam_was_walker or not is_instance_valid(cam) or not is_instance_valid(walker):
+		_ride_wait = false
+		return
+	if not is_instance_valid(cam.weapon_cam):
+		_ride_wait = false
+		cam.drop_ride()
+		return
+	if not cam.settled():
+		return
+	var r: Node3D = cam.weapon_cam
+	if r.has_meta(&"bullet_ride") or r.global_position.distance_to(walker.body.muzzle_pos()) >= RIDE_CLEAR:
+		_ride_wait = false
 		cam.current = true
 
 func _on_bandit_down(who: Node) -> void:

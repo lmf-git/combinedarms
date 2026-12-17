@@ -102,8 +102,13 @@ static func at(hold: Node3D, owner: Node, p: Vector3) -> int:
 	var best := -INF
 	for zd in hold.get_meta("walk", []):
 		var z: Dictionary = zd
+		# (an end that is open to the next floor is not carried on past it)
+		var pad: float = float(z.get("pad", BODY))
 		if p.x < float(z["x0"]) - BODY or p.x > float(z["x1"]) + BODY \
-				or p.z < float(z["z0"]) - BODY or p.z > float(z["z1"]) + BODY:
+				or p.z < float(z["z0"]) - pad or p.z > float(z["z1"]) + pad:
+			continue
+		# a room with a ceiling of its own is only as high as that
+		if p.y > float(z.get("top", INF)):
 			continue
 		var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
 		var f: float = lerpf(float(z["y0"]), float(z["y1"]), clampf((p.z - float(z["z0"])) / span, 0.0, 1.0))

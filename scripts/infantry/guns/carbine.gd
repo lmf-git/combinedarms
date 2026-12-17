@@ -22,7 +22,9 @@ static func ar(k: GunModel.Kit, g: Dictionary, heavy: bool) -> void:
 	GunModel.blk(m, Vector3(0.012, 0.014, 0.028), Vector3(hw + 0.004, 0.016, 0.058))
 	GunModel.blk(m, Vector3(0.004, 0.016, 0.05), Vector3(hw + 0.001, 0.006, -0.03))
 	# lower, magazine well and grip
-	GunModel.slab(d, GunModel._p([0.085, -0.016, -0.108, -0.016, -0.108, -0.064, -0.046, -0.064,
+	# (the M110's well is longer, for a 7.62 cartridge)
+	var well: float = -0.141 if heavy else -0.108
+	GunModel.slab(d, GunModel._p([0.085, -0.016, well, -0.016, well, -0.064, -0.046, -0.064,
 		-0.036, -0.050, 0.060, -0.050, 0.085, -0.030]), hw + 0.001)
 	GunModel.pistol_grip(f)
 	GunModel.trigger_guard(m)
@@ -47,6 +49,8 @@ static func ar(k: GunModel.Kit, g: Dictionary, heavy: bool) -> void:
 		GunModel.slab(m, GunModel._p([fsb + 0.018, -0.012, fsb - 0.018, -0.012, fsb - 0.006, 0.030,
 			fsb + 0.006, 0.030]), 0.011)
 	GunModel.tube(m, 0.012, 0.012, -ln + 0.035, -ln - 0.02, Vector3(0, 0.004, 0), 8)
-	GunModel.slab(k.at("mag"), GunModel.mag_prof(-0.103, -0.049, -0.03, float(g["mag_len"]) + 0.03,
-		0.008 if heavy else 0.026), 0.013)
+	if heavy:
+		GunModel.box_mag(k.at("mag"), "dmr", -0.136, -0.030, -0.064, float(g["mag_len"]) + 0.03, 0.0125)
+	else:
+		GunModel.slab(k.at("mag"), GunModel.mag_prof(-0.103, -0.049, -0.03, float(g["mag_len"]) + 0.03, 0.026), 0.013)
 	GunModel.sights(k, g, fsb if not heavy else -ln + 0.06, 0.040)

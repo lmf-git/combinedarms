@@ -325,6 +325,8 @@ func follow(cam: Camera3D) -> void:
 	# The air goes with the planet when the planet is being drawn small for a
 	# spacecraft a long way out: the same thin blue line round a smaller disc.
 	var k: float = Sim.view_scale
+	for m in [near_mat, far_mat]:
+		m.set_shader_parameter("planet_centre", Sim.planet_centre)
 	if not is_equal_approx(k, _scale_was):
 		_scale_was = k
 		for mat in [near_mat, far_mat]:

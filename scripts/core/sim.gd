@@ -355,12 +355,41 @@ func latitude_at(x: float, z: float) -> float:
 	return asin(clampf(u.normalized().dot(PLANET_NORTH), -1.0, 1.0))
 
 func up_at(p: Vector3) -> Vector3:
-	return (p - planet_centre).normalized()
+	return (p - centre_for(p)).normalized()
+
+## Where a starship's crew are, above the air.
+##
+## The world's numbers are single precision. Three hundred kilometres up they
+## are good to three centimetres, which nobody sees from outside a ship and
+## everybody sees inside one: the rifle at his shoulder and the wall beside him
+## shook against each other by that much every frame. So while there is a crew
+## aboard one, out where there is no ground to line up with, the ship stays
+## here and the planet is put where it looks right from here -- its centre
+## `planet_centre`, drawn at `view_scale`. In it the ship is not moving: what
+## is fired or thrown in there or out of there is seen from alongside.
+##
+## Everything else in the world is where it was, and is asked about the planet
+## as it was: only what is near the ship is out there with it.
+const SPACE_AT := Vector3(0.0, 8120.0, 0.0)
+const SPACE_NEAR := 5000.0
+var space_frame := false
+
+func in_space_frame(p: Vector3) -> bool:
+	return space_frame and p.distance_squared_to(SPACE_AT) < SPACE_NEAR * SPACE_NEAR
+
+func centre_for(p: Vector3) -> Vector3:
+	return planet_centre if not space_frame or in_space_frame(p) else Vector3(0.0, -PLANET_R, 0.0)
+
+func leave_space_frame() -> void:
+	space_frame = false
+	planet_centre = Vector3(0.0, -PLANET_R, 0.0)
 
 ## Height above the sphere, not above the y = 0 plane. Sixty kilometres out
 ## those differ by 283 m.
 func altitude(p: Vector3) -> float:
-	return p.distance_to(planet_centre) - PLANET_R
+	if in_space_frame(p):
+		return p.distance_to(planet_centre) / maxf(view_scale, 1e-9) - PLANET_R
+	return p.distance_to(centre_for(p)) - PLANET_R
 
 ## Gravity, as Newton has it: towards the planet's centre and falling off with
 ## the square of the distance from it.
@@ -372,7 +401,9 @@ func altitude(p: Vector3) -> float:
 ## parameter, chosen so the surface value is still exactly 9.81.
 const GM := 9.81 * PLANET_R * PLANET_R
 func gravity_at(p: Vector3) -> Vector3:
-	var r: Vector3 = p - planet_centre
+	if in_space_frame(p):
+		return Vector3.ZERO
+	var r: Vector3 = p - centre_for(p)
 	var d2: float = maxf(r.length_squared(), PLANET_R * PLANET_R * 0.25)
 	return r * (-GM / (d2 * sqrt(d2)))
 

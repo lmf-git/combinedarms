@@ -32,6 +32,8 @@ const EYE_FOV := 56.0
 ## How far behind the eyepiece the eye sits on the sights (`Walker._eye_relief_gap`).
 const EYE_RELIEF := 0.062
 const RIM := 40
+## The most the picture is ever made for the glass, in its radii.
+const WIDEST := 1.9
 
 var w: Walker
 var _vp: SubViewport
@@ -181,7 +183,7 @@ func _hide() -> void:
 	if _vp.render_target_update_mode != SubViewport.UPDATE_DISABLED:
 		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	var cam: Camera3D = w.cam
 	if not is_instance_valid(cam) or not cam.current or w.third or w.dead \
 			or w._bino > 0.3 or not w.body.has_gun():
@@ -243,8 +245,20 @@ func _process(_delta: float) -> void:
 	# the glass wanders further off the middle than that covers. Following
 	# the rim every frame changed the picture's field a little each frame.
 	_lens_r = lens_r if _lens_r <= 0.0 else lerpf(_lens_r, lens_r, 0.1)
-	_half = maxf(_lens_r * 1.3, _half * 0.98) if _half > 0.0 else _lens_r * 1.3
-	_half = maxf(_half, reach * 1.03 + 2.0)
+	# Only so far, though: coming up to the eye the glass passes close by it
+	# and well off the middle, and the picture was made wide enough for that --
+	# many times the glass -- and came back two parts in a hundred a frame.
+	# Until it had, the glass showed a small piece of it blown up, and the
+	# scope was fuzzy for seconds, unless he lowered it and tried again. Past
+	# this the eye is out of the exit pupil and there is no picture to miss.
+	var want: float = minf(maxf(_lens_r * 1.3, reach * 1.03 + 2.0), maxf(lens_r, _lens_r) * WIDEST)
+	if _half <= want:
+		_half = want
+	else:
+		# a little over is let go of slowly, a lot at once
+		var real: float = delta / maxf(Engine.time_scale, 0.01)
+		_half = minf(_half, maxf(lens_r, _lens_r) * WIDEST)
+		_half = maxf(want, _half * exp(-real * (1.2 + 14.0 * maxf(_half / want - 1.10, 0.0))))
 	var half: float = _half
 	var zoom: float = w.scope_fov(g)
 	var tan_s: float = half * tan(deg_to_rad(zoom * 0.5)) / (vps.y * 0.5)
@@ -331,7 +345,11 @@ func _lock(on: bool) -> void:
 		return
 	var real: Node3D = w.body.gun_node
 	if not _locked.is_empty():
-		var any: Object = _locked.keys()[0]
+		# Untyped: changed for another scoped rifle with the sights held up,
+		# the old one's meshes are gone, and a freed object cannot be put in a
+		# typed variable. That stopped this here every frame, with the picture
+		# left as it was, until the sights were lowered and raised again.
+		var any: Variant = _locked.keys()[0]
 		if is_instance_valid(any) and real.is_ancestor_of(any as Node):
 			return
 		_lock(false)

@@ -22,5 +22,5 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	GunModel.slab(f, GunModel._p([0.100, 0.024, b, 0.028, b, -0.078, b - 0.022, -0.078, b - 0.05, -0.014,
 		0.100, -0.008]), 0.017)
 	var ml: float = float(g["mag_len"])
-	GunModel.slab(k.at("mag"), GunModel.mag_prof(-0.074, -0.040, -0.06, ml + 0.01, 0.0), 0.012)
+	GunModel.box_mag(k.at("mag"), "vector", -0.078, -0.060, -0.104, ml + 0.01, 0.012)
 	GunModel.sights(k, g, -0.13, 0.040)

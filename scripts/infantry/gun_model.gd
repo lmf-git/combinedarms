@@ -135,6 +135,39 @@ static func mag_prof(zf: float, zr: float, y_top: float, depth: float, curve: fl
 		out.append(Vector2(zr - curve * t * t + (0.003 if t == 1.0 else 0.0), y_top - depth * t))
 	return out
 
+## A rifle's box magazine as long fore and aft as the cartridge in it, its
+## front wall at `zf`: open at the lips, with a slot down each side to count
+## the rounds by (`_rounds_in`), and a base plate. A solid block shorter than
+## its cartridges had their points and heads standing out of both ends of it.
+## `y_well` is the underside of the receiver: the slot starts below it.
+static func box_mag(st: SurfaceTool, id: String, zf: float, y_top: float, y_well: float,
+		depth: float, hw: float) -> void:
+	var zr: float = mag_back(id, zf)
+	var bot: float = y_top - depth
+	var mid: float = (y_top + bot) * 0.5
+	var zc: float = (zf + zr) * 0.5
+	var ln: float = zr - zf
+	for z in [zf + 0.0015, zr - 0.0015]:
+		blk(st, Vector3(hw * 2.0, depth, 0.003), Vector3(0, mid, z))
+	# the sides: solid fore and aft of the slot, and over and under it
+	var slot: float = ln * 0.36
+	var y1: float = y_well - 0.010
+	# no further down than the rounds of a full one go
+	var full: float = float(Firearm.spec(id).get("mag", 10)) * float(Firearm.CAL[id]["d"]) * BOX_STEP
+	var y0: float = clampf(y_top - full, bot + 0.016, y1 - 0.010)
+	for sx in [-1.0, 1.0]:
+		var x: float = sx * (hw - 0.001)
+		var post: float = (ln - slot) * 0.5
+		blk(st, Vector3(0.002, depth, post), Vector3(x, mid, zf + post * 0.5))
+		blk(st, Vector3(0.002, depth, post), Vector3(x, mid, zr - post * 0.5))
+		blk(st, Vector3(0.002, y_top - y1, slot), Vector3(x, (y_top + y1) * 0.5, zc))
+		blk(st, Vector3(0.002, y0 - bot, slot), Vector3(x, (y0 + bot) * 0.5, zc))
+	blk(st, Vector3(hw * 2.0 + 0.004, 0.006, ln + 0.006), Vector3(0, bot - 0.003, zc))
+
+## The back of a `box_mag` for `id` with its front at `zf`.
+static func mag_back(id: String, zf: float) -> float:
+	return zf + cartridge_len(id) + 0.010
+
 ## A Picatinny rail from z0 to z1 along y, seen from the side: square teeth.
 static func rail(st: SurfaceTool, z0: float, z1: float, y: float, hw := 0.011) -> void:
 	var a: float = maxf(z0, z1)
@@ -220,12 +253,11 @@ static func sights(k: Kit, g: Dictionary, front_z: float, base: float) -> void:
 		blk(st, Vector3(0.043, maxf(sy - 0.026 - base, 0.006), 0.06),
 			Vector3(0, (sy - 0.026 + base) * 0.5, -0.05))
 	else:
-		# a post at the front and an aperture at the back, each on its stem
-		blk(st, Vector3(0.004, 0.014, 0.004), Vector3(0, sy - 0.007, front_z))
-		blk(st, Vector3(0.012, maxf(sy - 0.014 - base, 0.004), 0.012),
-			Vector3(0, (sy - 0.014 + base) * 0.5, front_z))
-		blk(st, Vector3(0.020, maxf(sy - base, 0.006), 0.010),
-			Vector3(0, (sy + base) * 0.5 - 0.004, 0.06))
+		# its own irons (`iron_sights.gd`)
+		IronSights.rifle(k, g, front_z, base)
+
+const IronSights := preload("res://scripts/infantry/guns/iron_sights.gd")
+const DrumAction := preload("res://scripts/infantry/guns/drum_action.gd")
 
 ## Each weapon is drawn by its own file under `scripts/infantry/guns/`,
 ## by id: its finish and its outline, in the parts kit and the helpers here.
@@ -277,10 +309,14 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	k.add("bolt", MeshKit.mat(Color(0.20, 0.20, 0.21), 0.35, 0.8))
 	k.add("panel", MeshKit.mat(POLY, 0.8, 0.02))
 	k.add("white", MeshKit.mat(Color(0.92, 0.92, 0.88), 0.5, 0.0, Color(0.25, 0.25, 0.22)))
+	# the dots on a pistol's sights, which go back with its slide
+	k.add("sdot", MeshKit.mat(Color(0.92, 0.92, 0.88), 0.5, 0.0, Color(0.25, 0.25, 0.22)))
 	k.add("barrel", MeshKit.mat(Color(0.30, 0.30, 0.31), 0.3, 0.85))
 	# a revolver's: the crane that swings out, and the cylinder on it
 	k.add("crane", MeshKit.mat(BLACK, 0.4, 0.6))
 	k.add("cylinder", MeshKit.mat(BLACK, 0.4, 0.6))
+	# a barrel that comes back in its receiver, and the brake on the end of it
+	k.add("recoil", MeshKit.mat(BLACK, 0.45, 0.5))
 	cur = k
 	var id := String(g["id"])
 	# each weapon's own file (`scripts/infantry/guns/`); anything unknown is
@@ -313,8 +349,9 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		root.add_child(_bipod(BIPODS[id], k.mats["metal"]))
 	var can: bool = quiet and Firearm.can_suppress(g)
 	var bore_y: float = 0.014 if g.get("hand", false) else 0.004
+	# on a barrel that moves, what is on the end of it moves with it
 	if can:
-		tube(k.at("metal"), 0.021, 0.021, Firearm.muzzle_z(g) + 0.01 - Firearm.CAN_LEN,
+		tube(k.at("recoil") if _touched.has(k.at("recoil")) else k.at("metal"), 0.021, 0.021, Firearm.muzzle_z(g) + 0.01 - Firearm.CAN_LEN,
 			Firearm.muzzle_z(g) + 0.01, Vector3(0, bore_y, 0), 10)
 	# a shotgun's muzzle device, past the end of the barrel
 	var dev_len := 0.0
@@ -339,7 +376,7 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 				"white": "Dots", "barrel": "Barrel"}[key]))
 	# each moving part a node of its own, about where it turns
 	# (`Pilot._work_action`)
-	for key in ["slide", "trigger", "hammer", "bolt", "crane", "cylinder"]:
+	for key in ["slide", "trigger", "hammer", "bolt", "crane", "cylinder", "recoil"]:
 		if not _touched.has(k.at(key)):
 			continue
 		var pn := Node3D.new()
@@ -347,9 +384,11 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		var pv: Vector3 = k.pivots.get(key, Vector3.ZERO)
 		pn.position = pv
 		var pm := MeshKit.mi(MeshKit.finish(k.at(key),
-			k.mats["metal"] if key in ["slide", "crane", "cylinder"] else k.mats[key]), "M")
+			k.mats["metal"] if key == "slide" else k.mats[key]), "M")
 		pm.position = -pv
 		pn.add_child(pm)
+		if key == "slide" and _touched.has(k.at("sdot")):
+			pn.add_child(MeshKit.mi(MeshKit.finish(k.at("sdot"), k.mats["sdot"]), "Dots"))
 		root.add_child(pn)
 	# the cylinder turns on the crane, and swings out with it
 	var cyl_n := root.get_node_or_null("Cylinder") as Node3D
@@ -359,7 +398,9 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 			root.remove_child(cyl_n)
 			crane_n.add_child(cyl_n)
 			cyl_n.position -= crane_n.position
-		if k.pivots.has("chambers"):
+		if g.get("swing_drum", false):
+			DrumAction.fill(cyl_n, float((k.pivots["chambers"] as Array)[1]))
+		elif k.pivots.has("chambers"):
 			_rounds_in_cylinder(cyl_n, g, k.pivots["chambers"])
 	_port_and_bolt(root, g, k)
 	if g.get("dot", false):
@@ -416,9 +457,46 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	root.add_child(mz)
 	return root
 
+## The ports that are not the usual size, and what runs in them: where the
+## middle of it is, how long and how high, and how far the bolt comes back
+## (0: the gun's own file draws the bolt, and `Pilot` works it by hand).
+const PORTS := {
+	"fifty": {"at": Vector3(0.031, 0.014, -0.085), "size": Vector2(0.135, 0.026), "travel": 0.085},
+	"sniper": {"at": Vector3(0.0196, 0.008, -0.045), "size": Vector2(0.085, 0.014), "travel": 0.0},
+}
+
+static func _big_port(root: Node3D, p: Dictionary, k: Kit) -> void:
+	var at: Vector3 = p["at"]
+	var sz: Vector2 = p["size"]
+	var pst := MeshKit.begin()
+	MeshKit.box(pst, Vector3(0.0014, sz.y, sz.x), at)
+	root.add_child(MeshKit.mi(MeshKit.finish(pst, MeshKit.mat(Color(0.02, 0.02, 0.02), 0.9, 0.0)), "Port"))
+	var travel: float = p["travel"]
+	if travel <= 0.0:
+		return
+	# the carrier filling the port, its lugs at the front, and the charging
+	# handle standing out of the side of it: all of it goes back together
+	var st := MeshKit.begin()
+	var zc: float = at.z + sz.x * 0.5 - travel * 0.5 - 0.004
+	var ln: float = sz.x - 0.008
+	MeshKit.box(st, Vector3(0.0030, sz.y * 0.74, ln), Vector3(at.x, at.y, at.z))
+	for i in 3:
+		MeshKit.box(st, Vector3(0.0042, sz.y * 0.80, 0.004), Vector3(at.x, at.y, at.z - ln * 0.5 + 0.006 + float(i) * 0.010))
+	MeshKit.box(st, Vector3(0.026, 0.010, 0.012), Vector3(at.x + 0.013, at.y, zc - 0.02))
+	MeshKit.box(st, Vector3(0.010, 0.020, 0.016), Vector3(at.x + 0.028, at.y, zc - 0.02))
+	var bn := Node3D.new()
+	bn.name = "Bolt"
+	bn.set_meta("travel", travel)
+	bn.set_meta("handle", Vector3(at.x + 0.028, at.y, zc - 0.02))
+	bn.add_child(MeshKit.mi(MeshKit.finish(st, k.mats["bolt"]), "M"))
+	root.add_child(bn)
+
 ## A self-loader's ejection port on the right of its receiver, dark, and the
 ## bolt in it, which runs back and forward with every round (`Pilot`).
 static func _port_and_bolt(root: Node3D, g: Dictionary, k: Kit) -> void:
+	if PORTS.has(String(g["id"])):
+		_big_port(root, PORTS[String(g["id"])], k)
+		return
 	if g.get("hand", false) or Firearm.is_shotgun(g) or g.has("launcher") or g.get("flame", false) \
 			or String(g.get("cycle", "")) in ["bolt", "pump"] or String(g["id"]) == "minigun":
 		return
@@ -460,7 +538,7 @@ static func cartridge(id: String) -> ArrayMesh:
 		return _rounds_cache[key]
 	var d: float = c["d"]
 	var bl: float = c["len"]
-	var hand: bool = bool(Firearm.spec(id).get("hand", false))
+	var hand: bool = Firearm.short_case(id)
 	var case_l: float = bl * (1.15 if hand else 1.9)
 	var cr: float = d * 0.62
 	var st := MeshKit.begin()
@@ -524,6 +602,11 @@ static func cartridge_len(id: String) -> float:
 ## drawn as are left in it (`Pilot.in_rounds` sets how many). The top one sits
 ## at the lips; the rest go down inside it.
 const ROUNDS_SHOWN := 10
+## Rifles whose magazine is a `box_mag`.
+const BOXED := ["sniper", "fifty", "dmr", "scar", "vector"]
+## Down the stack from one round to the next in one of those, in bullet
+## diameters: two columns, each case lying in between the two beside it.
+const BOX_STEP := 1.08
 static func _rounds_in(mag: Node3D, mm: MeshInstance3D, g: Dictionary) -> void:
 	var id := String(g["id"])
 	if id == "aa20" and not g.get("drum", false):
@@ -538,6 +621,10 @@ static func _rounds_in(mag: Node3D, mm: MeshInstance3D, g: Dictionary) -> void:
 	var clen: float = cm.get_aabb().size.z
 	var single: bool = id in ["m1911", "makarov"]
 	var n: int = mini(int(g.get("mag", ROUNDS_SHOWN)), ROUNDS_SHOWN)
+	if id in BOXED:
+		# seen down the slot in its side: all of them, as far as it is deep
+		n = mini(int(g.get("mag", ROUNDS_SHOWN)),
+			maxi(int((mm.mesh.get_aabb().size.y - 0.012) / (d * BOX_STEP)), 1))
 	var mmesh := MultiMesh.new()
 	mmesh.transform_format = MultiMesh.TRANSFORM_3D
 	mmesh.mesh = cm
@@ -554,10 +641,12 @@ static func _rounds_in(mag: Node3D, mm: MeshInstance3D, g: Dictionary) -> void:
 	else:
 		var bb: AABB = mm.mesh.get_aabb()
 		top = Vector3(0, bb.end.y - d * 0.45, bb.get_center().z)
-		down = Vector3(0, -1, 0.12).normalized()
+		# straight down a straight box; the others lean
+		down = Vector3.DOWN if id in BOXED else Vector3(0, -1, 0.12).normalized()
+	var step: float = 0.98 if single else (BOX_STEP if id in BOXED else 0.86)
 	for i in n:
 		var x: float = 0.0 if single else (d * 0.42 * (1.0 if i % 2 == 0 else -1.0))
-		var at: Vector3 = top + down * (float(i) * d * (0.98 if single else 0.86)) + Vector3(x, 0, 0)
+		var at: Vector3 = top + down * (float(i) * d * step) + Vector3(x, 0, 0)
 		# base to the back, bullet forward, the middle of it under the lips
 		mmesh.set_instance_transform(i, Transform3D(Basis.IDENTITY, at + Vector3(0, 0, clen * 0.5
 			+ (d * 0.8 if hand else 0.0))))
@@ -565,6 +654,12 @@ static func _rounds_in(mag: Node3D, mm: MeshInstance3D, g: Dictionary) -> void:
 	var mi := MultiMeshInstance3D.new()
 	mi.name = "Rounds"
 	mi.multimesh = mmesh
+	# how they come up as the top one is taken (`Pilot._feed_rounds`): one
+	# place along, the two rows changing sides; and whether what is drawn
+	# stands for the whole magazine or only the top of it
+	mi.set_meta("step", down * d * step)
+	mi.set_meta("rows", not single)
+	mi.set_meta("whole", id in BOXED)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mag.add_child(mi)
 
@@ -584,6 +679,8 @@ static func _shells_in(mag: Node3D, g: Dictionary) -> void:
 	var mi := MultiMeshInstance3D.new()
 	mi.name = "Rounds"
 	mi.multimesh = mm
+	mi.set_meta("step", Vector3(0, -(SHELL_R * 2.0 + 0.0006), 0))
+	mi.set_meta("whole", true)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mag.add_child(mi)
 

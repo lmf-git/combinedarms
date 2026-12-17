@@ -1345,14 +1345,15 @@ func _draw() -> void:
 	# where you are, and which way you are pointing -- in whatever you are in
 	var me1: Node3D = _me()
 	if me1 != null:
-		var p := _w2s(Vector2(me1.global_position.x, me1.global_position.z), org, ppm)
+		var me_at: Vector3 = where_is(me1)
+		var p := _w2s(Vector2(me_at.x, me_at.z), org, ppm)
 		var fwd: Vector3 = -me1.global_transform.basis.z
 		var dir := Vector2(fwd.x, fwd.z).normalized()
 		var side := Vector2(-dir.y, dir.x)
 		draw_colored_polygon(PackedVector2Array([p + dir * 11.0, p - dir * 6.0 + side * 6.0,
 			p - dir * 6.0 - side * 6.0]), Color(0.4, 1.0, 0.5))
 		_label(Vector2(24, vp.y - 96), "POS  %+.1f km E   %+.1f km N   ALT %d ft" % [
-			me1.global_position.x * 0.001, -me1.global_position.z * 0.001,
+			me_at.x * 0.001, -me_at.z * 0.001,
 			int(Sim.altitude(me1.global_position) * 3.28084)],
 			Color(0.7, 1.0, 0.8))
 
@@ -1550,6 +1551,14 @@ const PATCH_GRID := 40
 ## fraction of the patch's own span. Re-baking every frame of a drag would cost
 ## more than the detail is worth.
 const PATCH_SLACK := 0.22
+
+## Where he is on the chart. The starship, and a man aboard it, by where the
+## ship is: above the air that is not where it is drawn (`Sim.space_frame`).
+func where_is(n: Node3D) -> Vector3:
+	var lv: Starship = Starship.live
+	if lv != null and is_instance_valid(lv) and (n == lv or lv.is_ancestor_of(n)):
+		return lv.chart_pos()
+	return n.global_position
 
 ## Whatever the player is in.
 ##

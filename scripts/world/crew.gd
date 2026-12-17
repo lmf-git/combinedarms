@@ -820,6 +820,10 @@ func on_player_died(_w: Node) -> void:
 ## From inside the aircraft, at its helm: into the seat with no walk out and
 ## climb up -- he is already there.
 func take_seat(jet: Node) -> void:
+	if jet is Starship:
+		if jet == world.rocket and (jet as Starship).alive:
+			world.missions.enter_rocket()
+		return
 	if not is_instance_valid(jet) or not (jet is Aircraft) or jet.is_in_group("remote"):
 		return
 	var was: bool = world.skip_board

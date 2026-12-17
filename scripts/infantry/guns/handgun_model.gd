@@ -117,7 +117,6 @@ static func build_pistol(k: GunModel.Kit, g: Dictionary, glock: bool, panels := 
 	var m := k.at("metal")
 	var f := k.at("furn")
 	var sl := k.at("slide")
-	var wd := k.at("white")
 	var id := String(g["id"])
 	var ln: float = g["len"]
 	var gd: Array = GRIPS.get(id, GRIPS["pistol"])
@@ -148,12 +147,8 @@ static func build_pistol(k: GunModel.Kit, g: Dictionary, glock: bool, panels := 
 		GunModel.blk(sl, Vector3(sw * 2.0 + 0.0012, 0.011, 0.0016), Vector3(0, 0.009, sf + 0.014 + i * 0.0042))
 	# the extractor, on the right behind the port
 	GunModel.blk(sl, Vector3(0.0016, 0.004, 0.020), Vector3(sw + 0.0004, 0.023, port1 + 0.011))
-	# sights: a post at the front with its dot, a notch at the back with two
-	GunModel.blk(sl, Vector3(0.0035, 0.006, 0.006), Vector3(0, top + 0.005, sf + 0.010))
-	GunModel.blk(wd, Vector3(0.0018, 0.0018, 0.0006), Vector3(0, top + 0.0062, sf + 0.0068 + 0.006))
-	for sx in [-1.0, 1.0]:
-		GunModel.blk(sl, Vector3(0.0065, 0.0065, 0.007), Vector3(sx * 0.0055, top + 0.0045, 0.044))
-		GunModel.blk(wd, Vector3(0.0016, 0.0016, 0.0006), Vector3(sx * 0.0055, top + 0.0052, 0.0477))
+	# its own sights, on the slide (`iron_sights.gd`)
+	GunModel.IronSights.pistol(k, g, top + 0.002, sf)
 	if glock:
 		# the compensator cuts in the top of the slide
 		GunModel.blk(k.at("dark"), Vector3(0.020, 0.004, 0.008), Vector3(0, top + 0.001, sf + 0.022))

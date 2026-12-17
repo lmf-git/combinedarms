@@ -45,6 +45,8 @@ func parse_arg(a: String) -> bool:
 		_spawn_test = true
 	elif a == "--factiontest":
 		_faction_test = true
+	elif a.begins_with("--shipnet="):
+		_run_shipnet.call_deferred(a.substr(10))
 	elif a.begins_with("--holdnet="):
 		_hn_role = a.substr(10)
 	elif a.begins_with("--holdshots="):
@@ -1075,6 +1077,202 @@ func _hn_report(jet: Aircraft) -> void:
 	print("[holdnet] %s w=%d t=%5.1f %-22s jet %s %3.0f m/s bank %+4.0f | passenger %s in hold %s at %s" % [
 		_hn_role, int(Time.get_unix_time_from_system() * 1000.0), _hn_t, _hn_phase(), "up" if is_instance_valid(jet) else "--", spd, bank,
 		"seen" if p != null else "none", in_hold, str(local.snapped(Vector3.ONE * 0.01))])
+#endregion
+
+#region --shipnet
+## One starship between two machines (`NetStarship`): the host flies it and the
+## client is aboard, then the other way about. Each says what it sees as it
+## comes to it; tools/shipnet.sh runs the two and compares where they each have
+## the ship, and the man in it, from one moment to the next.
+##   --preset=starship --shipnet=host     then     --preset=starship --shipnet=join
+var _sn_role := ""
+var _sn_bad: Array = []
+var _sn_rounds: Array = []
+var _sn_log_t := 0.0
+
+func _sn_say(ok: bool, what: String) -> void:
+	print("[shipnet] %s %s %s" % [_sn_role, "ok  " if ok else "BAD ", what])
+	if not ok:
+		_sn_bad.append(what)
+
+## Until `f` says so, or `limit` seconds have gone: whether it did.
+func _sn_until(f: Callable, limit: float) -> bool:
+	var t0: int = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < int(limit * 1000.0):
+		if f.call():
+			return true
+		await world.get_tree().physics_frame
+		_sn_log()
+	return f.call()
+
+func _sn_for(secs: float) -> void:
+	await _sn_until(func() -> bool: return false, secs)
+
+func _sn_ship() -> Starship:
+	return world.rocket as Starship if is_instance_valid(world.rocket) else null
+
+## The other player's figure, if it is in the ship.
+func _sn_other() -> Pilot:
+	var s := _sn_ship()
+	for id in world.net.foot_ghosts:
+		var g: Variant = world.net.foot_ghosts[id]
+		if is_instance_valid(g) and s != null and (g as Node).get_parent() == s.hold_node():
+			return g as Pilot
+	return null
+
+func _sn_log() -> void:
+	var now: float = Time.get_unix_time_from_system()
+	var s := _sn_ship()
+	if now - _sn_log_t < 0.2 or s == null:
+		return
+	_sn_log_t = now
+	var man: Vector3 = Vector3.INF
+	if is_instance_valid(world.walker) and world.walker.frame != null:
+		man = world.walker.position
+	var other: Pilot = _sn_other()
+	print("[shipnet] %s at w=%.3f s=%.3f,%.3f,%.3f v=%.2f clock=%.3f away=%s keeper=%d me=%s other=%s" % [_sn_role, now,
+		s._s[0], s._s[1], s._s[2], Orbit.speed(s._s), Sim.space_time, s.away, world.net.starship.keeper, str(man),
+		str(other.position) if other != null else "none"])
+
+## A round in the air here: how far it got, in the ship's own frame.
+func _sn_round(n: Node) -> void:
+	if not n is Tracer:
+		return
+	var t := n as Tracer
+	var r := {"aboard": false, "at": Vector3.INF}
+	_sn_rounds.append(r)
+	t.tree_exiting.connect(func() -> void:
+		var s := _sn_ship()
+		if s != null:
+			r["aboard"] = t._hold_owner == s
+			r["at"] = s.global_transform.affine_inverse() * (t.ended_at if t.ended_at != Vector3.INF else t.global_position))
+
+func _sn_rounds_ok(who: String) -> void:
+	var in_it := 0
+	var out := 0
+	for r: Dictionary in _sn_rounds:
+		if (r["at"] as Vector3) == Vector3.INF:
+			continue
+		if bool(r["aboard"]) and StarshipHull.inside(r["at"]):
+			in_it += 1
+		else:
+			out += 1
+	_sn_say(in_it >= 2 and out == 0, "%s: %d rounds stopped inside the ship, %d did not" % [who, in_it, out])
+
+func _run_shipnet(role: String) -> void:
+	_sn_role = role
+	await _sn_until(func() -> bool: return world.running and world.net != null and _sn_ship() != null, 90.0)
+	world.child_entered_tree.connect(_sn_round)
+	if role == "host":
+		await _sn_host()
+	else:
+		await _sn_join()
+	for a: StringName in [&"stovl", &"throttle_up", &"pitch_down", &"foot_fire"]:
+		Input.action_release(a)
+	print("[shipnet] %s RESULT: %s" % [role, "ok" if _sn_bad.is_empty() else "FAILED -- " + "; ".join(PackedStringArray(_sn_bad))])
+	world.get_tree().quit()
+
+func _sn_host() -> void:
+	var net: NetLink = world.net
+	var ok: bool = net.host("f16")
+	net.running_mission = "starship"
+	var s := _sn_ship()
+	_sn_say(ok and s.occupied and net.starship.mine(), "hosting, in the seat")
+	_sn_say(await _sn_until(func() -> bool: return _sn_other() != null and _sn_other().visible, 150.0),
+		"the other player is in the ship here")
+	_sn_say(await _sn_until(func() -> bool: return not s.ramp_open, 30.0), "the ramp came up at his switch")
+	Input.action_press(&"stovl")
+	await _sn_for(6.0)
+	Input.action_press(&"throttle_up")
+	await _sn_for(6.0)
+	Input.action_release(&"stovl")
+	Input.action_release(&"throttle_up")
+	_sn_rounds_ok("his, at %.0f m/s" % s.speed())
+	s.put_in_orbit(Starship.HOME_ORBIT)
+	_sn_rounds.clear()
+	await _sn_for(7.0)
+	_sn_rounds_ok("his, in orbit")
+	s.dest = Starship.DESTS.find("MARS")
+	s.engage_warp()
+	_sn_say(await _sn_until(func() -> bool: return s.away == "MARS", 12.0), "out to Mars")
+	await _sn_for(3.0)
+	s.dest = 0
+	s.engage_warp()
+	_sn_say(await _sn_until(func() -> bool: return s.away == "", 12.0), "and home")
+	_sn_say(s.occupied and net.starship.pilot == net.my_id, "still in the seat, whoever asked for it")
+	await _sn_for(2.0)
+	world.missions.leave_rocket()
+	_sn_say(await _sn_until(func() -> bool: return net.starship.pilot > 1 and s.followed(), 25.0),
+		"got up, and he has the seat and the ship")
+	_sn_say(await _sn_until(func() -> bool: return s.by_moon(), 25.0), "taken to the moon by him")
+	await _sn_for(1.0)
+	_sn_say(is_instance_valid(world.walker) and world.walker.frame_owner == s and Sim.space_frame,
+		"a passenger in it, on my feet at %s" % str(world.walker.position if is_instance_valid(world.walker) else Vector3.INF))
+	var him: Pilot = _sn_other()
+	_sn_say(him != null and bool(him.get_meta("net_seat", false)), "and he is in the pilot's seat")
+	_sn_say(await _sn_until(func() -> bool: return net.roster.size() == 1, 40.0), "he has gone")
+	await _sn_for(1.0)
+	_sn_say(s.alive and net.starship.mine() and net.starship.pilot == 0 and s.by_moon(), "the ship is mine again, and still there")
+	_sn_say(net.starship.claim(), "and its seat free")
+
+func _sn_join() -> void:
+	var net: NetLink = world.net
+	var first := _sn_ship()
+	net.join("127.0.0.1", "f16")
+	var heard := func() -> bool:
+		var now := _sn_ship()
+		return net.match_gen > 0 and now != null and now != first and not now._told.is_empty() \
+			and is_instance_valid(world.walker)
+	_sn_say(await _sn_until(heard, 120.0), "in the host's match, and hearing of his ship")
+	var s := _sn_ship()
+	if s == null or not is_instance_valid(world.walker):
+		return
+	await _sn_for(1.5)
+	var w: Walker = world.walker
+	_sn_say(w.frame_owner == s and not s.occupied and s.followed(), "aboard it, and not flying it")
+	_sn_say(HoldSpace.at(s.hold_node(), s, w.position + Vector3(0, 1.0, 0)) == HoldSpace.OPEN and absf(w.position.y - 5.0) < 0.05,
+		"on my feet on the bridge at %s" % str(w.position))
+	_sn_say(_sn_other() != null and bool(_sn_other().get_meta("net_seat", false)), "the host is in the pilot's seat")
+	s.toggle_ramp()
+	_sn_say(await _sn_until(func() -> bool: return not s.ramp_open, 5.0), "the ramp's switch works")
+	_sn_say(await _sn_until(func() -> bool: return s.vel.length() > 15.0 and not s.landed, 30.0), "it lifts off with me in it")
+	var from: Vector3 = w.position
+	w.yaw = PI
+	Input.action_press(&"pitch_down")
+	await _sn_for(0.5)
+	Input.action_release(&"pitch_down")
+	_sn_say(w.position.distance_to(from) > 0.4 and absf(w.position.y - 5.0) < 0.05, "walked %.1f m in it at %.0f m/s" % [
+		w.position.distance_to(from), s.speed()])
+	await _sn_shoot(w)
+	_sn_rounds_ok("mine, at %.0f m/s" % s.speed())
+	_sn_say(await _sn_until(func() -> bool: return Sim.space_frame and s.alt() > 300000.0, 40.0), "in orbit, %.0f km up" % (s.alt() * 0.001))
+	_sn_rounds.clear()
+	await _sn_shoot(w)
+	_sn_rounds_ok("mine, in orbit")
+	world.crew.take_seat(s)
+	await _sn_for(1.0)
+	_sn_say(not s.occupied and w == world.walker and w.frame_owner == s, "the seat is taken, and I am told so")
+	_sn_say(await _sn_until(func() -> bool: return Sim.away == "MARS", 20.0), "Mars outside the windows")
+	_sn_say(await _sn_until(func() -> bool: return Sim.away == "" and s.alt() > 300000.0, 20.0), "and home again")
+	var sit := func() -> bool:
+		if net.starship.pilot == 0 and not s.occupied and not net.starship._asked:
+			world.crew.take_seat(s)
+		return s.occupied
+	_sn_say(await _sn_until(sit, 25.0), "the host got up: in the seat")
+	_sn_say(net.starship.mine() and not s.followed(), "and the ship is mine to fly")
+	await _sn_for(1.5)
+	s.dest = Starship.DESTS.find("MOON ORBIT")
+	s.engage_warp()
+	_sn_say(await _sn_until(func() -> bool: return s.by_moon(), 15.0), "flown to the moon")
+	await _sn_for(5.0)
+
+func _sn_shoot(w: Walker) -> void:
+	w.pitch = 0.0
+	for i in 4:
+		Input.action_press(&"foot_fire")
+		await _sn_for(0.1)
+		Input.action_release(&"foot_fire")
+		await _sn_for(0.4)
 #endregion
 
 #region --nettest

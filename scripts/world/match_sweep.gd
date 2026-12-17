@@ -162,6 +162,7 @@ func clear_mission() -> void:
 		world.cam.current = true
 	world._cam_was_ship = false
 	world._cam_was_tank = false
+	world._ride_wait = false
 	for j in world.parked:
 		if is_instance_valid(j) and j != world.player:
 			j.queue_free()

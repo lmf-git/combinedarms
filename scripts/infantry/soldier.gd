@@ -1355,6 +1355,9 @@ func _pose(delta: float, moved: Vector3) -> void:
 	body.in_reload = (1.0 - clampf(_reload / _reload_span, 0.0, 1.0)) if _reload > 0.0 else -1.0
 	body.in_rounds = _rounds
 	body.in_foot_ik = far < 45.0
+	# near enough to see him knocked about: kept a little further than it is
+	# given, so a man walking the edge of it is not made and unmade
+	body.in_physical = looks < (22.0 if body.in_physical else 18.0)
 	if _melee_t >= 0.0:
 		body.in_action = "stab"
 		body.in_action_t = _melee_t
@@ -1399,10 +1402,10 @@ func ghost_shot() -> void:
 	var world := get_tree().current_scene
 	var aim := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
 	var muzzle: Vector3 = body.muzzle_pos() if body != null and body.has_gun() else eye()
-	Effects.muzzle_flash(world, muzzle + aim * 0.12, aim, 0.16)
+	Effects.muzzle_flash(world, muzzle + aim * 0.12, aim, Firearm.flash_of(gun))
 	Firearm.report(world, gun, muzzle)
 	var cp: Tracer = Effects.bullet(world, muzzle, aim * float(gun["muzzle"]), null, 0.0, team, 1.0, 3.5,
-		Firearm.drag_of(gun), 0.0)
+		Firearm.drag_of(gun), 0.0, String(gun.get("id", "")))
 	# what it was, for the wound it leaves here (`Wounds`)
 	if cp != null:
 		cp.wound_power = float(gun.get("dmg", 26.0))

@@ -10,6 +10,30 @@ func parse_arg(a: String) -> bool:
 		_fpa = a.substr(9)
 		world.street_fight.skip_deploy = true
 		return true
+	if a.begins_with("--pronescope="):
+		_psc = a.substr(13)
+		world.street_fight.skip_deploy = true
+		return true
+	if a == "--rideend":
+		_ren = true
+		world.street_fight.skip_deploy = true
+		return true
+	if a.begins_with("--ridestart="):
+		_rst = a.substr(12)
+		world.street_fight.skip_deploy = true
+		return true
+	if a == "--scopesharp":
+		_ssh = true
+		world.street_fight.skip_deploy = true
+		return true
+	if a.begins_with("--farbody="):
+		_fbd = a.substr(10)
+		world.street_fight.skip_deploy = true
+		return true
+	if a.begins_with("--mgltest="):
+		_mgl = a.substr(10)
+		world.street_fight.skip_deploy = true
+		return true
 	if a == "--obstest":
 		_obs_test = true
 	elif a == "--gibtest":
@@ -8978,5 +9002,607 @@ func _fp_arms_run(dir: String) -> void:
 			rbad = "the reload did not open it, empty it and shut it"
 	print("[fparms] revolver: %s" % ("ok" if rbad == "" else rbad))
 	print("[fparms] RESULT: done")
+	world.get_tree().quit()
+#endregion
+
+#region --mgltest
+## The grenade launcher: the drum turns a tube a shot and the fired tubes are
+## left with cases in them; the reload swings it out, drops those, fills the
+## tubes one by one and shuts it; and the trigger breaks off the loading.
+## --preset=cqb:foot --mgltest=DIR (pictures too, windowed).
+var _mgl := ""
+
+func tick_mgl() -> void:
+	if _mgl == "" or not is_instance_valid(world.walker) or not world.walker.is_inside_tree():
+		return
+	var dir: String = _mgl
+	_mgl = ""
+	_mgl_run(dir)
+
+func _mgl_shot(dir: String, nm: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
+
+func _mgl_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	world.cqb.set_process(false)
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd):
+			(sd as Node).set_process(false)
+			(sd as Node3D).global_position += Vector3(0, -500, 0)
+	var w: Walker = world.walker
+	var bad: Array = []
+	var gi: int = Firearm.index_of("gl")
+	w.slots[0] = gi
+	w._rounds[gi] = 6
+	w._spare[gi] = 12
+	w._take_up(gi)
+	for i in 150:
+		await world.get_tree().physics_frame
+	var b: Pilot = w.body
+	var crane := b.gun_node.get_node("Crane") as Node3D
+	var cyl := b.gun_node.get_node("Crane/Cylinder") as Node3D
+	var live: MultiMesh = (cyl.get_node("Rounds") as MultiMeshInstance3D).multimesh
+	var cases: MultiMesh = (cyl.get_node("Cases") as MultiMeshInstance3D).multimesh
+	await _mgl_shot(dir, "hip")
+	# the weapon by itself, from round about
+	if DisplayServer.get_name() != "headless":
+		var gn: Node3D = Firearm.build(b.gun)
+		world.add_child(gn)
+		gn.global_position = w.global_position + Vector3(0, 40, 0)
+		var look: Vector3 = gn.global_position + Vector3(0, -0.02, -0.08)
+		var cam := Camera3D.new()
+		cam.near = 0.01
+		cam.fov = 45.0
+		world.add_child(cam)
+		cam.make_current()
+		for v in [["right", Vector3(0.75, 0.05, 0)], ["left", Vector3(-0.75, 0.05, 0)],
+				["front", Vector3(-0.42, 0.14, -0.62)], ["rear", Vector3(-0.40, 0.22, 0.55)], ["open", Vector3(-0.40, 0.22, 0.55)]]:
+			if v[0] == "open":
+				(gn.get_node("Crane") as Node3D).rotation.z = GunModel.DrumAction.SWING
+			cam.look_at_from_position(look + (v[1] as Vector3), look, Vector3.UP)
+			for i in 10:
+				await world.get_tree().process_frame
+			await _mgl_shot(dir, "gun_%s" % v[0])
+		cam.queue_free()
+		gn.queue_free()
+		w.cam.make_current()
+	# four shots
+	for k in 4:
+		w.ammo -= 1
+		b.kick(1.0)
+		for i in 60:
+			await world.get_tree().physics_frame
+	print("[mgl] four shots: drum at %.0f deg, %d live, %d cases" % [rad_to_deg(cyl.rotation.z),
+		live.visible_instance_count, cases.visible_instance_count])
+	if absf(angle_difference(cyl.rotation.z, 4.0 * TAU / 6.0)) > 0.03:
+		bad.append("the drum did not turn a tube a shot")
+	if live.visible_instance_count != 2 or cases.visible_instance_count != 4:
+		bad.append("what is in the tubes is not what was fired")
+	# what is under the barrel is live: the next to go
+	var top: Vector3 = cyl.transform.basis * live.get_instance_transform(0).origin
+	var top2: Vector3 = cyl.transform.basis * live.get_instance_transform(1).origin
+	if maxf(top.y, top2.y) < GunModel.DrumAction.Model.CH_R - 0.001:
+		bad.append("no live round in line with the barrel")
+	for part in 2:
+		# the first filled right up, the second broken off by the trigger
+		var full: bool = part == 0
+		if not full:
+			w.ammo = 0
+			for i in 6:
+				b.kick(0.5)
+			# the last lot of cases gone from the ground, to count these
+			var gone: int = Engine.get_physics_frames()
+			while Effects._cases_live > 0 and Engine.get_physics_frames() - gone < 1200:
+				await world.get_tree().physics_frame
+		var had: int = w.ammo + w.spare
+		var thrown := 0
+		var cases0: int = Effects._cases_live
+		var opened := 0.0
+		var seen := {}
+		var wrong := 0
+		w.arms._begin_reload(w.gun_spec())
+		var t0: int = Engine.get_physics_frames()
+		while w.reloading > 0.0 and Engine.get_physics_frames() - t0 < 2400:
+			await world.get_tree().physics_frame
+			await world.get_tree().process_frame
+			opened = maxf(opened, crane.rotation.z)
+			thrown = maxi(thrown, Effects._cases_live - cases0)
+			if b.in_drum == "load" and live.visible_instance_count != b.in_rounds:
+				wrong += 1
+			var tag: String = "%s_%d_%s" % [b.in_drum, b.in_rounds, "b" if b.in_reload > 0.6 else "a"]
+			if full and not seen.has(tag) and (b.in_reload > 0.6 or (b.in_reload > 0.3 and b.in_reload < 0.6)):
+				seen[tag] = true
+				await _mgl_shot(dir, "reload_%02d_%s" % [seen.size(), tag])
+			if not full and w.ammo == 2:
+				w.arms._drum_stop = true
+		var took: float = float(Engine.get_physics_frames() - t0) / float(Engine.physics_ticks_per_second)
+		var loaded: int = w.ammo
+		var held: int = w.ammo + w.spare
+		for i in 10:
+			await world.get_tree().physics_frame
+		print("[mgl] reload %d: %.1f s, out to %.0f deg, %d cases dropped, %d in it, %d drawn, %d mismatched, shut %s" % [
+			part, took, rad_to_deg(opened), thrown, w.ammo, live.visible_instance_count, wrong, str(absf(crane.rotation.z) < 0.01)])
+		if opened < 1.2 or absf(crane.rotation.z) > 0.01:
+			bad.append("the drum did not swing out and back")
+		# (broken off, he fires with the pull that broke it off: one gone)
+		if loaded != (6 if full else 1) or held != had - (0 if full else 1) or live.visible_instance_count != w.ammo or wrong > 2:
+			bad.append("the tubes were not filled as the rounds went in")
+		if DisplayServer.get_name() != "headless" and thrown < (4 if full else 6):
+			bad.append("the cases were not dropped")
+		await _mgl_shot(dir, "after_%d" % part)
+	print("[mgl] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --farbody
+## A man whose sculpted body was made again while he was near (a wound does
+## it) is still all there once he is far off: every part it stands in for
+## drawn again. And on a glass sight he is drawn as close as he looks.
+## --preset=cqb:foot --farbody=DIR (windowed).
+var _fbd := ""
+
+func tick_far_body() -> void:
+	if _fbd == "" or not is_instance_valid(world.walker) or not world.walker.is_inside_tree() \
+			or world.cqb.soldiers.is_empty():
+		return
+	var dir: String = _fbd
+	_fbd = ""
+	_far_body_run(dir)
+
+func _body_parts(b: Pilot) -> int:
+	var n := 0
+	for j in [b.hips, b.torso, b.leg_l, b.leg_r, b.shin_l, b.shin_r, b.foot_l, b.foot_r]:
+		for c in (j as Node3D).get_children():
+			if c is MeshInstance3D and c.has_meta("body") and (c as Node3D).visible:
+				n += 1
+	return n
+
+func _far_body_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	var w: Walker = world.walker
+	var bad: Array = []
+	world.cqb.set_process(false)
+	var sd: Node3D = null
+	for s in world.cqb.soldiers:
+		if not is_instance_valid(s):
+			continue
+		(s as Node).set_process(false)
+		(s as Node).set_physics_process(false)
+		if sd == null:
+			sd = s
+		else:
+			(s as Node3D).global_position += Vector3(0, -500, 0)
+	var sn: int = Firearm.index_of("sniper")
+	w.slots[0] = sn
+	w._rounds[sn] = 5
+	w._take_up(sn)
+	# the longest open line there is
+	var eye: Vector3 = w.global_position + Vector3(0, 1.6, 0)
+	var yaw := 0.0
+	var reach := 0.0
+	for k in 72:
+		var a: float = TAU * float(k) / 72.0
+		var r: float = Firearm.sight_range(eye, Vector3(-sin(a), 0.0, -cos(a)), 400.0)
+		if r > reach:
+			reach = r
+			yaw = a
+	var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var b: Pilot = sd.get("body")
+	var put := func(d: float) -> void:
+		var at: Vector3 = w.global_position + fwd * d
+		at.y = Sim.height_at(at.x, at.z)
+		sd.global_position = at
+	w.yaw = yaw
+	var far: float = clampf(reach - 15.0, 45.0, 180.0)
+	put.call(far)
+	for i in 60:
+		await world.get_tree().process_frame
+	var whole: int = _body_parts(b)
+	for again in 2:
+		put.call(4.0)
+		if again == 1:
+			b.resculpt()
+		var t0: int = Engine.get_process_frames()
+		while Engine.get_process_frames() - t0 < 1500 and (not b._skinned or b._resculpt or b._sc_task >= 0 \
+				or not b._hands_sculpted):
+			await world.get_tree().process_frame
+		print("[farbody] near: skinned %s, hands %s, resculpt pending %s" % [str(b._skinned), str(b._hands_sculpted), str(b._resculpt)])
+		put.call(far)
+		for i in 60:
+			await world.get_tree().process_frame
+		var now: int = _body_parts(b)
+		print("[farbody] %.0f m off, after %s: %d of %d parts drawn, skinned %s" % [far,
+			"one sculpt" if again == 0 else "another", now, whole, str(b._skinned)])
+		if not b._skinned and now < whole:
+			bad.append("parts of him not drawn far off (%d of %d)" % [now, whole])
+	w.hold_ads = true
+	for i in 240:
+		w.pitch = asin(clampf((b.hips.global_position - w.cam.global_position).normalized().y, -1.0, 1.0))
+		await world.get_tree().process_frame
+	await _mgl_shot(dir, "scope")
+	print("[farbody] on the scope: skinned %s, %d parts" % [str(b._skinned), _body_parts(b)])
+	if not b._skinned:
+		bad.append("on the scope he is drawn as if far off")
+	w.hold_ads = false
+	for i in 90:
+		await world.get_tree().process_frame
+	if b._skinned:
+		bad.append("off the scope he is still drawn as if near")
+	print("[farbody] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --scopesharp
+## The scope brought up a dozen ways -- standing, turning, looking up and
+## down, out of a run, with the weapon kicked -- and how much of the picture
+## the glass shows each time: the picture is drawn for a glass it is 1.3
+## times the size of, and any bigger it is fuzzy for as long as it stays so.
+## --preset=cqb:foot --scopesharp (windowed).
+var _ssh := false
+
+func tick_scope_sharp() -> void:
+	if not _ssh or not is_instance_valid(world.walker) or not world.walker.is_inside_tree():
+		return
+	_ssh = false
+	_scope_sharp_run()
+
+## How much fine detail there is in the middle of the screen.
+func _fine(im: Image) -> float:
+	var sum := 0.0
+	var c := Vector2i(im.get_width() >> 1, im.get_height() >> 1)
+	var last := 0.0
+	for y in range(c.y - 150, c.y + 150, 3):
+		for x in range(c.x - 150, c.x + 150):
+			var l: float = im.get_pixel(x, y).get_luminance()
+			if x > c.x - 150:
+				sum += absf(l - last)
+			last = l
+	return snappedf(sum, 0.1)
+
+func _scope_sharp_run() -> void:
+	world.cqb.set_process(false)
+	for s in world.cqb.soldiers:
+		if is_instance_valid(s):
+			(s as Node).set_process(false)
+			(s as Node3D).global_position += Vector3(0, -500, 0)
+	var w: Walker = world.walker
+	var bad: Array = []
+	for id in ["fifty"]:
+		var gi: int = Firearm.index_of(id)
+		w.slots[0] = gi
+		w._rounds[gi] = 5
+		w._take_up(gi)
+		for i in 150:
+			await world.get_tree().physics_frame
+		var sv: ScopeView = null
+		for n in world.find_children("*", "", true, false):
+			if n is ScopeView:
+				sv = n
+		for way in ["still", "turning", "turning fast", "looking up", "looking down", "flicked", "kicked", "crouched", "just drawn"]:
+			w.hold_ads = false
+			w.pitch = {"looking up": 1.1, "looking down": -1.1}.get(way, 0.0)
+			w.crouching = way == "crouched"
+			for i in 60:
+				await world.get_tree().process_frame
+			if way == "just drawn":
+				w._take_up(gi)
+			w.hold_ads = true
+			var ms0: int = Time.get_ticks_msec()
+			var worst := 0.0
+			var fuzzy := 0
+			var up_ms := -1
+			while Time.get_ticks_msec() - ms0 < 2200:
+				await world.get_tree().process_frame
+				var t: int = Time.get_ticks_msec() - ms0
+				var dt: float = world.get_process_delta_time()
+				if t < 900:
+					match way:
+						"turning":
+							w.yaw += 2.0 * dt
+						"turning fast":
+							w.yaw += 7.0 * dt
+						"flicked":
+							w.yaw += 9.0 * sin(float(t) * 0.02) * dt
+							w.pitch += 5.0 * cos(float(t) * 0.02) * dt
+						"kicked":
+							if t < 250:
+								w.body.kick(0.6)
+				if w._ads < 0.999 or not sv.showing():
+					continue
+				if up_ms < 0:
+					up_ms = t
+				var r: float = sv._half / maxf(sv._lens_r, 1.0)
+				worst = maxf(worst, r)
+				if r > 2.0:
+					fuzzy = t - up_ms
+			print("[sharp] %s %s: picture at worst %.1f times the glass once up, fuzzy for %d ms; ends %.2f" % [id, way,
+				worst, fuzzy, sv._half / maxf(sv._lens_r, 1.0)])
+			if fuzzy > 250 or up_ms < 0:
+				bad.append("%s %s: %d ms" % [id, way, fuzzy])
+	# Changed to from something else, the sights held through it or pulled at
+	# once: the picture as it is on the screen then, against the same one after
+	# lowering it and aiming again.
+	var view: ScopeView = null
+	for n in world.find_children("*", "", true, false):
+		if n is ScopeView:
+			view = n
+	for other in ["carbine", "sniper", "pistol", "gl"]:
+		for held in [true, false]:
+			var oi: int = Firearm.index_of(other)
+			var fi: int = Firearm.index_of("fifty")
+			w.crouching = false
+			w.pitch = 0.0
+			w._rounds[oi] = 5
+			w._rounds[fi] = 5
+			w._take_up(oi)
+			w.hold_ads = held
+			for i in 120:
+				await world.get_tree().process_frame
+			w._take_up(fi)
+			w.hold_ads = true
+			var got: Array = []
+			for again in 2:
+				if again == 1:
+					w.hold_ads = false
+					for i in 60:
+						await world.get_tree().process_frame
+					w.hold_ads = true
+				var m0: int = Time.get_ticks_msec()
+				while Time.get_ticks_msec() - m0 < 2000:
+					await world.get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				got.append([_fine(world.get_viewport().get_texture().get_image()), view.showing(), view._vp.size.x,
+					view._cam.fov, view._half / maxf(view._lens_r, 1.0), view._locked.size()])
+			print("[sharp] %s to fifty, sights %s: first %s, again %s" % [other, "held" if held else "pulled", str(got[0]), str(got[1])])
+			if not got[0][1] or float(got[0][0]) < float(got[1][0]) * 0.85:
+				bad.append("%s to fifty is not as sharp as aiming again" % other)
+	print("[sharp] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --ridestart
+## The weapon camera taking the screen: not until the round is a man's length
+## off the muzzle, and from its first frame with the planes it rides on and
+## the air sized to them. And a round stopped at once does not take it at all.
+## --preset=cqb:foot --ridestart=DIR (windowed).
+var _rst := ""
+
+func tick_ride_start() -> void:
+	if _rst == "" or not is_instance_valid(world.walker) or not world.walker.is_inside_tree():
+		return
+	var dir: String = _rst
+	_rst = ""
+	_ride_start_run(dir)
+
+func _ride_start_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	world.cqb.set_process(false)
+	for s in world.cqb.soldiers:
+		if is_instance_valid(s):
+			(s as Node).set_process(false)
+			(s as Node3D).global_position += Vector3(0, -500, 0)
+	var w: Walker = world.walker
+	var bad: Array = []
+	world.weapon_cam_on = true
+	for tag in ["carbine", "sniper", "sniper scoped", "fifty scoped", "gl"]:
+		var id: String = String(tag).get_slice(" ", 0)
+		for wall in [false, true]:
+			var gi: int = Firearm.index_of(id)
+			w.slots[0] = gi
+			w._rounds[gi] = 5
+			w._take_up(gi)
+			w.pitch = -1.2 if wall else 0.75
+			w.hold_ads = String(tag).ends_with("scoped")
+			for i in 150:
+				await world.get_tree().physics_frame
+			var g: Dictionary = w.gun_spec()
+			var from: Vector3 = w.body.muzzle_pos()
+			var aim: Vector3 = -w.cam.global_transform.basis.z
+			if id == "gl":
+				Firearm.grenade40(world, w, w.side, g, from, aim)
+			else:
+				Firearm.fire(world, w, w.side, g, from, aim, 0.0)
+			var drawn := 0
+			var waited := 0
+			var first := -1.0
+			var skies: Array = []
+			var t0: int = Time.get_ticks_msec()
+			while Time.get_ticks_msec() - t0 < 2500 and drawn < 8:
+				await RenderingServer.frame_post_draw
+				if not world.cam.current:
+					waited += 1
+					if waited > 60:
+						break
+					continue
+				var shot: Image = world.get_viewport().get_texture().get_image()
+				# the sky as it is drawn: the top of the picture, left of the words
+				var strip: Image = shot.get_region(Rect2i(40, 10, 500, 60))
+				strip.resize(1, 1, Image.INTERPOLATE_LANCZOS)
+				skies.append(strip.get_pixel(0, 0))
+				if drawn < 2:
+					shot.save_png("%s/%s_%s_%d.png" % [dir, String(tag).replace(" ", "_"), "down" if wall else "out", drawn])
+				var r: Node3D = world.cam.weapon_cam
+				if drawn == 0 and is_instance_valid(r):
+					first = r.global_position.distance_to(from)
+					if first < World.RIDE_CLEAR - 0.3 and not r.has_meta(&"bullet_ride"):
+						bad.append("%s: the screen taken %.2f m off the muzzle" % [id, first])
+				var air: float = world.atmo._mi.scale.x if is_instance_valid(world.atmo) else 0.0
+				if air > 0.0 and (air > world.cam.far * 0.9 or air < world.cam.near * 2.0):
+					bad.append("%s frame %d: the air sized %.0f in a view of %.2f to %.0f" % [tag, drawn, air,
+						world.cam.near, world.cam.far])
+				drawn += 1
+			print("[ridestart] %s %s: %d frames from his eyes, then the round %.2f m off; %d frames ridden" % [tag,
+				"at the ground" if wall else "away", waited, first, drawn])
+			for k in (skies.size() if not wall else 0):
+				var c: Color = skies[k]
+				var settled: Color = skies[-1]
+				if absf(c.b - settled.b) > 0.12:
+					bad.append("%s frame %d: another sky, %s where it settles to %s" % [tag, k, str(c), str(settled)])
+			if not wall and drawn == 0:
+				bad.append("%s: never ridden" % id)
+			world.cam.drop_ride()
+			for i in 60:
+				await world.get_tree().process_frame
+			if not w.cam.current:
+				bad.append("%s: the view not given back" % id)
+	w.hold_ads = false
+	print("[ridestart] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --pronescope
+## Lying down behind each scoped rifle: the eyepiece has to come to the eye,
+## the eye has to be where his head is drawn, and the scope has to be up
+## whichever way he looks. --preset=cqb:foot --pronescope=DIR (windowed).
+var _psc := ""
+
+func tick_prone_scope() -> void:
+	if _psc == "" or not is_instance_valid(world.walker) or not world.walker.is_inside_tree():
+		return
+	var dir: String = _psc
+	_psc = ""
+	_prone_scope_run(dir)
+
+func _prone_scope_run(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	world.cqb.set_process(false)
+	for s in world.cqb.soldiers:
+		if is_instance_valid(s):
+			(s as Node).set_process(false)
+			(s as Node3D).global_position += Vector3(0, -500, 0)
+	var w: Walker = world.walker
+	var side := Camera3D.new()
+	side.near = 0.02
+	side.far = 3000.0
+	side.fov = 45.0
+	side.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	world.add_child(side)
+	var bad: Array = []
+	for gi in Firearm.KIT.size():
+		if not (Firearm.KIT[gi] as Dictionary).get("scope", false):
+			continue
+		var id: String = String(Firearm.KIT[gi]["id"])
+		w.slots[0] = gi
+		w._rounds[gi] = 5
+		w._take_up(gi)
+		w.hold_ads = true
+		for st in [0, 2]:
+			w.stance = st
+			for p in ([0.0] if st == 0 else [-0.15, 0.0, 0.2, 0.45]):
+				w.pitch = p
+				for i in 180:
+					await world.get_tree().physics_frame
+				await world.get_tree().process_frame
+				var b: Pilot = w.body
+				var g: Dictionary = w.gun_spec()
+				var rel: Transform3D = w.view_local.affine_inverse() * b.transform \
+					* b.weapon_mount.transform * b.gun_node.transform
+				var gl: Vector3 = rel * Vector3(0.0, float(g["sight"]), float(GunModel.eyepiece(g)["z"]))
+				var he: Vector3 = b.global_transform.affine_inverse() * (b.head.global_transform * Pilot.EYE_AT)
+				var up: float = w.scope_view._alpha
+				var tag := "%s %s pitch %+.2f" % [id, "prone" if st == 2 else "standing", p]
+				print("[pronescope] %s: ads %.2f block %.2f scope %.2f; eyepiece (%.3f %.3f %.3f) from the eye; eye %s, head's own %s; grip err %s" % [
+					tag, w._ads, w._block, up, gl.x, gl.y, gl.z, str(b._eye_s.snapped(Vector3.ONE * 0.01)),
+					str(he.snapped(Vector3.ONE * 0.01)), str(b.grip_error())])
+				if up < 0.9 or not w.scope_view._lens.visible:
+					bad.append("%s: no scope picture" % tag)
+				if absf(gl.x) > 0.01 or absf(gl.y) > 0.01 or absf(-gl.z - ScopeView.EYE_RELIEF) > 0.02:
+					bad.append("%s: eyepiece off the eye" % tag)
+				if st == 2 and he.distance_to(b._eye_s) > 0.07:
+					bad.append("%s: the eye is %.2f m from his head" % [tag, he.distance_to(b._eye_s)])
+				await RenderingServer.frame_post_draw
+				world.get_viewport().get_texture().get_image().save_png("%s/%s_%d_%+.2f_eye.png" % [dir, id, st, p])
+				if p != 0.0 and p != 0.45:
+					continue
+				var rt := Vector3(cos(w.yaw), 0.0, -sin(w.yaw))
+				var mid: Vector3 = w.global_position + Vector3(0.0, 0.35 if st == 2 else 1.2, 0.0)
+				b.set_head_visible(true)
+				b.visible = true
+				side.global_position = mid + rt * 2.4 + Vector3(0.0, 0.25, 0.0)
+				side.look_at(mid)
+				side.current = true
+				w.set_physics_process(false)
+				for i in 4:
+					await world.get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				world.get_viewport().get_texture().get_image().save_png("%s/%s_%d_%+.2f_side.png" % [dir, id, st, p])
+				w.cam.current = true
+				w.set_physics_process(true)
+	for b2 in bad:
+		print("[pronescope] %s" % b2)
+	print("[pronescope] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED"))
+	world.get_tree().quit()
+#endregion
+
+#region --rideend
+## The weapon camera giving the screen back, on foot: every frame from the shot
+## until he has his own eyes again is drawn from the round, from where it went
+## off, or from him -- never from the aeroplane. --preset=cqb:foot --rideend.
+var _ren := false
+
+func tick_ride_end() -> void:
+	if not _ren or not is_instance_valid(world.walker) or not world.walker.is_inside_tree():
+		return
+	_ren = false
+	_ride_end_run()
+
+func _ride_end_run() -> void:
+	world.cqb.set_process(false)
+	for s in world.cqb.soldiers:
+		if is_instance_valid(s):
+			(s as Node).set_process(false)
+			(s as Node3D).global_position += Vector3(0, -500, 0)
+	var w: Walker = world.walker
+	var bad: Array = []
+	world.weapon_cam_on = true
+	for id in ["carbine", "sniper", "gl"]:
+		var gi: int = Firearm.index_of(id)
+		w.slots[0] = gi
+		w._rounds[gi] = 5
+		w._take_up(gi)
+		w.pitch = 0.05
+		for i in 150:
+			await world.get_tree().physics_frame
+		var g: Dictionary = w.gun_spec()
+		var aim: Vector3 = -w.cam.global_transform.basis.z
+		if id == "gl":
+			Firearm.grenade40(world, w, w.side, g, w.body.muzzle_pos(), aim)
+		else:
+			Firearm.fire(world, w, w.side, g, w.body.muzzle_pos(), aim, 0.0)
+		var last: Vector3 = w.cam.global_position
+		var rode := 0
+		var held := 0
+		var lost := 0
+		var off := 0.0
+		var t0: int = Time.get_ticks_msec()
+		while Time.get_ticks_msec() - t0 < 20000:
+			await RenderingServer.frame_post_draw
+			var vc: Camera3D = world.get_viewport().get_camera_3d()
+			if vc == w.cam:
+				if rode > 0:
+					break
+				continue
+			var r: Node3D = world.cam.weapon_cam
+			if is_instance_valid(r):
+				rode += 1
+				last = vc.global_position
+			else:
+				held += 1
+				var d: float = vc.global_position.distance_to(last)
+				off = maxf(off, d)
+				if d > 60.0:
+					lost += 1
+		print("[rideend] %s: %d frames on the round, %d held where it ended (moved %.1f m), %d somewhere else; back in his eyes %s" % [
+			id, rode, held, off, lost, str(world.get_viewport().get_camera_3d() == w.cam)])
+		if rode == 0:
+			bad.append("%s: never ridden" % id)
+		if lost > 0:
+			bad.append("%s: %d frames from %.0f m away" % [id, lost, off])
+		if world.get_viewport().get_camera_3d() != w.cam:
+			bad.append("%s: never given back" % id)
+	print("[rideend] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
 	world.get_tree().quit()
 #endregion

@@ -320,6 +320,15 @@ func display_name() -> String:
 func is_alive() -> bool:
 	return alive
 
+## Somebody is in it, flying it or not: the view, the space clock and the
+## chart go with it while they are.
+func crewed() -> bool:
+	return occupied
+
+## Where it is on the chart, which is not always where it is drawn.
+func chart_pos() -> Vector3:
+	return Sim.space_to_world(Orbit.pos_of(_s))
+
 func get_velocity() -> Vector3:
 	return vel
 
@@ -572,7 +581,7 @@ func _physics_process(delta: float) -> void:
 	met += flown if _lifted else 0.0
 	# The space clock goes with the ship: the moon has to be where the flight
 	# says it is, not where an hour of wall clock would have left it.
-	if occupied:
+	if crewed():
 		Sim.space_time += flown - delta
 		Sim.space_rate = flown / maxf(delta, 1e-6)
 	_place()
@@ -1256,7 +1265,7 @@ func _place() -> void:
 	var b := Basis(Sim.planet_to_world_dir(_att.x), Sim.planet_to_world_dir(_att.y),
 		Sim.planet_to_world_dir(_att.z))
 	global_transform = Transform3D(b.orthonormalized(), at)
-	if occupied:
+	if crewed():
 		Sim.view_scale = shown / r
 		Sim.view_moon = Vector3(Orbit.mx - _s[0], Orbit.my - _s[1], Orbit.mz - _s[2])
 
@@ -1317,7 +1326,7 @@ func _process(_delta: float) -> void:
 	var off: Vector3 = (flat * cos(_cam_pitch) + up * sin(_cam_pitch)) * _cam_dist
 	var eye: Vector3 = mid + off
 	# not under the ground while it is on the pad
-	if xf.origin.y < 30000.0 and Sim.view_scale > 0.999:
+	if xf.origin.y < 30000.0 and Sim.view_scale > 0.999 and not Sim.space_frame:
 		eye.y = maxf(eye.y, maxf(Sim.height_at(eye.x, eye.z), Sim.sea_at(eye.x, eye.z)) + 2.0)
 	# the shudder of coming in, a few centimetres of it at the worst
 	if heat > 0.05:
@@ -1332,6 +1341,10 @@ func _cam_up(at: Vector3) -> Vector3:
 	return Sim.up_at(at)
 
 # -------------------------------------------------------------------- readout
+## The keys, along the foot of the page.
+func keys_line() -> String:
+	return "SHIFT/CTRL throttle  X cut  W/S pitch  Q/E yaw  A/D roll  T attitude hold  SPACE stage  H autopilot  , . warp  M map  U out"
+
 ## What the page shows, top to bottom.
 func readout() -> PackedStringArray:
 	var out := PackedStringArray()

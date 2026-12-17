@@ -63,7 +63,10 @@ func rechart(dir: Vector3) -> void:
 	# from under it.
 	for g in ["hittable", "vehicles", "ships", "satellites", "walkers", "zones"]:
 		for n in world.get_tree().get_nodes_in_group(g):
-			if n is Node3D and not movers.has(n):
+			# what is aboard the rocket is carried by it, and it is put where it
+			# belongs outright, below
+			if n is Node3D and not movers.has(n) and not (is_instance_valid(world.rocket)
+					and world.rocket.is_ancestor_of(n)):
 				movers.append(n)
 	if is_instance_valid(world.player) and not movers.has(world.player):
 		movers.append(world.player)
@@ -125,6 +128,9 @@ func rechart(dir: Vector3) -> void:
 			rb.linear_velocity = turn * rb.linear_velocity
 			rb.angular_velocity = turn * rb.angular_velocity
 			world._reset_interp.call_deferred(m2)
+	if is_instance_valid(world.rocket) and world.rocket.is_inside_tree():
+		world.rocket._place()
+		world.rocket.reset_physics_interpolation()
 	# From above the air there is no ground to rebuild and no chart sheet
 	# anybody can be looking at the country on: the planet is one sphere with a
 	# picture on it. Something in orbit moves the chart every minute or so, and
@@ -240,7 +246,8 @@ func follow_chart() -> void:
 	var who: Node3D = _chart_subject()
 	if who == null:
 		return
-	var p: Vector3 = who.global_position
+	# (a spacecraft by where it is, which above the air is not where it is drawn)
+	var p: Vector3 = (who as LaunchVehicle).chart_pos() if who is LaunchVehicle else who.global_position
 	# Above the air the ground is one sphere with a picture on it and there is
 	# nothing to line up against, so the chart can be let run further before
 	# it is moved -- which matters, because something in orbit covers the
@@ -298,7 +305,7 @@ func _chart_subject() -> Node3D:
 	# is looking, not where the player was left
 	if is_instance_valid(world.sat_view) and world.sat_view.active():
 		return world.sat_view
-	if is_instance_valid(world.rocket) and world.rocket.occupied:
+	if is_instance_valid(world.rocket) and world.rocket.crewed():
 		return world.rocket
 	if is_instance_valid(world.cam):
 		var ridden: Variant = (world.cam as Node).get("weapon_cam")

@@ -747,7 +747,8 @@ func enter_frame(hold: Node3D, jet: Node) -> void:
 	yaw = local_yaw
 	# riding something that is itself interpolated
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
-	Sim.report("aboard — walk aft off the ramp to jump", Sim.Ev.INFO)
+	Sim.report("aboard — the bridge is forward, up the stairs" if jet is Starship \
+		else "aboard — walk aft off the ramp to jump", Sim.Ev.INFO)
 
 ## How far an open ramp comes down: see `JetFactory` and `Aircraft._animate`.
 const RAMP_ANGLE := deg_to_rad(22.0)
@@ -787,7 +788,8 @@ func _ramp_floor(feet: Vector3) -> float:
 		if not is_instance_valid(n) or not n.has_method("has_hold") or not n.has_hold() \
 				or not n.get("ramp_open"):
 			continue
-		if (n as Node3D).global_position.distance_squared_to(feet) > 1600.0:
+		var reach: float = float(n.get("board_reach")) if "board_reach" in n else 40.0
+		if (n as Node3D).global_position.distance_squared_to(feet) > reach * reach:
 			continue
 		var hold: Node3D = n.hold_node()
 		if hold == null:
@@ -1283,7 +1285,7 @@ var _ride_face := 0.0
 ## reach of getting on, for the prompt.
 var post: GunPost = null
 var _post_near: GunPost = null
-## 0 to 1: the view closing in down the gun, on the right button.
+## 0 to 1: down onto its sights, on the right button.
 var _post_zoom := 0.0
 
 ## Onto a heavy machine gun: the rifle goes on his back, and he stands behind
@@ -1297,6 +1299,7 @@ func man_post(p: GunPost) -> void:
 	ads_latched = false
 	post = p
 	p.gunner = self
+	p.steady(true)
 	yaw = p.clamp_yaw(p._yaw)
 	pitch = clampf(pitch, GunPost.PITCH_MIN, GunPost.PITCH_MAX)
 	stance = 0
@@ -1310,6 +1313,7 @@ func man_post(p: GunPost) -> void:
 func leave_post() -> void:
 	if is_instance_valid(post) and post.gunner == self:
 		post.gunner = null
+		post.steady(false)
 	post = null
 	_post_zoom = 0.0
 	if is_instance_valid(body) and is_instance_valid(body.gun_node):
@@ -1348,15 +1352,22 @@ func _tick_post(delta: float) -> void:
 	body.in_aim_yaw = 0.0
 	body.floor_fn = Callable()
 	_animate(delta, Vector3.ZERO, true)
-	# no sights to come up to: the right button closes the view in a little
+	# the sights are the gun's, not his rifle's: see below
 	_ads = 0.0
 	body.in_ads = 0.0
 	_post_zoom = move_toward(_post_zoom, 1.0 if Sim.held(&"ads") else 0.0, delta * 6.0)
-	look_fov = lerpf(BASE_FOV, 40.0, _post_zoom * _post_zoom * (3.0 - 2.0 * _post_zoom))
+	look_fov = lerpf(BASE_FOV, 44.0, _post_zoom * _post_zoom * (3.0 - 2.0 * _post_zoom))
 	if is_instance_valid(cam):
 		cam.fov = look_fov
 		cam.set_meta(&"look_fov", look_fov)
 	_view(delta, Basis.IDENTITY)
+	# In first person his eye comes down behind the gun's own sights, and stays
+	# there as it traverses and kicks. Over his shoulder it only closes in.
+	if not third and _post_zoom > 0.0 and is_instance_valid(cam):
+		p.lay(self)
+		var up_k: float = _post_zoom * _post_zoom * (3.0 - 2.0 * _post_zoom)
+		cam.global_transform = cam.global_transform.interpolate_with(p.sight_view(), up_k)
+		_aim_xf = cam.global_transform
 	_fight_idle(delta)
 	if regen and _since_hit > 5.0 and suppression < 0.25 and health < 100.0:
 		health = minf(health + delta * 22.0, 100.0)
@@ -1422,6 +1433,11 @@ func _near_door() -> bool:
 	var half: Vector3 = frame.get_meta("half", Vector3.ONE)
 	var at := Vector3(-half.x + 0.45, position.y, (float(ex["z0"]) + float(ex["z1"])) * 0.5)
 	return position.distance_to(at) < 1.1
+
+## By the switch that works the ramp, on a ship that has one inside.
+func _near_switch() -> bool:
+	return frame != null and frame.has_meta("ramp_switch") and is_instance_valid(frame_owner) \
+		and position.distance_to(frame.get_meta("ramp_switch") as Vector3) < 2.2
 
 ## What a step costs: how high a floor can be stepped up onto, and how wide
 ## he is against what stands in his way.
@@ -1524,8 +1540,11 @@ func _step_in_frame(delta: float) -> void:
 		and position.distance_to(frame.get_meta("helm") as Vector3) < 1.3
 	var at_door: bool = _near_door() and is_instance_valid(frame_owner) \
 		and frame_owner.has_method("toggle_cabin_door")
-	if (at_helm or at_door) and Sim.tapped(&"interact"):
-		if at_helm:
+	var at_switch: bool = _near_switch()
+	if (at_helm or at_door or at_switch) and Sim.tapped(&"interact"):
+		if at_switch:
+			frame_owner.toggle_ramp()
+		elif at_helm:
 			seat_requested.emit(frame_owner)
 		else:
 			frame_owner.toggle_cabin_door()
@@ -1796,6 +1815,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		_canopy.rotation = Vector3(0.0, 0.0, -_chute_turn * 0.28)
 	body.in_reload = (1.0 - clampf(reloading / _reload_span, 0.0, 1.0)) if reloading > 0.0 else -1.0
 	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
+	body.in_drum = arms.drum_stage if reloading > 0.0 else ""
 	body.in_spent = bool(g.get("warhead", false)) and ammo <= 0
 	body.in_pump = _pump_t
 	body.in_rounds = ammo
@@ -1831,6 +1851,10 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	_yaw_was = yaw
 	_pitch_was = pitch
 	body.position = Vector3.ZERO
+	# chest and head with mass, on his own two feet in the open: not in the
+	# belly of something doing Mach 1, where the world's boxes are not his
+	body.in_physical = frame == null and not is_instance_valid(ride) and not chute and not dead \
+		and not swimming
 	body.animate(delta)
 	_rig_lines()
 	# the view goes down with the body: see `Pilot._prone_s`
@@ -2166,7 +2190,8 @@ var _lift_here: Array = []
 
 func prompt() -> String:
 	if is_instance_valid(post):
-		return "U   off the gun        RMB   closer"
+		# (not across the sights while he is on them)
+		return "" if _post_zoom > 0.1 and not third else "U   off the gun        RMB   sights"
 	if frame == null and is_instance_valid(_post_near) and _lift_here.is_empty():
 		return "U   get on the %s" % String(_post_near.gun_spec()["name"])
 	if frame == null and not _lift_here.is_empty():
@@ -2188,6 +2213,8 @@ func prompt() -> String:
 	if frame != null and frame.has_meta("helm") \
 			and position.distance_to(frame.get_meta("helm") as Vector3) < 1.3:
 		return "U   take the controls"
+	if _near_switch():
+		return "U   %s the cargo ramp" % ("shut" if bool(frame_owner.get("ramp_open")) else "lower")
 	if frame != null and _near_door() and is_instance_valid(frame_owner):
 		return "U   %s the door" % ("shut" if bool(frame_owner.get("cabin_door_open")) else "open")
 	if frame != null and is_instance_valid(target_jet):
@@ -2197,6 +2224,8 @@ func prompt() -> String:
 		return "U   take the conn of the %s" % String(target_jet.display_name()).to_lower()
 	if target_jet is LandingCraft:
 		return "U   take the %s" % String(target_jet.display_name()).to_lower()
+	if frame != null and frame_owner is Starship:
+		return (frame_owner as Starship).way(position)
 	# up on a flight deck, the way down to the hold: only by the stairs,
 	# through a doorway in the bulkhead to one side, which is easy to miss
 	if frame != null and frame.has_meta("treads") and not frame.has_meta("exit") \

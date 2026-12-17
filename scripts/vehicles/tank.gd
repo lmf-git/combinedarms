@@ -2842,7 +2842,8 @@ func _try_hold() -> void:
 	for n in get_tree().get_nodes_in_group("holds"):
 		if not is_instance_valid(n) or not n.get("ramp_open") or float(n.get("ramp_anim")) < 0.95:
 			continue
-		if (n as Node3D).global_position.distance_squared_to(global_position) > 900.0:
+		var reach: float = float(n.get("board_reach")) if "board_reach" in n else 30.0
+		if (n as Node3D).global_position.distance_squared_to(global_position) > reach * reach:
 			continue
 		var h: Node3D = n.hold_node()
 		if h == null:
@@ -2963,7 +2964,7 @@ func _tick_in_hold(delta: float) -> void:
 		lim = minf(lim, _ramp_room(hold, half) - sz.x * 0.5)
 	p.x = clampf(p.x, -maxf(lim, 0.0), maxf(lim, 0.0))
 	# the front bulkhead, and the ramp door if it has been shut on it
-	var z_min: float = -half.z + sz.z * 0.5
+	var z_min: float = maxf(-half.z, float(hold.get_meta("drive_z0", -INF))) + sz.z * 0.5
 	var z_max: float = (half.z + run + sz.z) if ramp_open else (half.z - sz.z * 0.5)
 	if p.z < z_min or p.z > z_max:
 		p.z = clampf(p.z, z_min, z_max)
