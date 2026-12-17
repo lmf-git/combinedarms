@@ -7,6 +7,17 @@ extends TestSuite
 
 ## Claims the command-line flags this group owns; false if `a` is not one.
 func parse_arg(a: String) -> bool:
+	if a.begins_with("--adshot="):
+		# windowed, with --preset=free:ID --at=0,4000,0: the rings round air
+		# defence on the radar, the minimap and the map, photographed into DIR
+		_ad_dir = a.substr(9)
+		return true
+	if a == "--aartest" or a.begins_with("--aartest="):
+		# with --preset=free:ID --at=0,4000,0: refuelled from the TAB menu, start
+		# to finish; =DIR (windowed) photographs each stage into it
+		_aar_on = true
+		_aar_dir = a.substr(10)
+		return true
 	if a == "--shapetest":
 		_shape_test = true
 		return true
@@ -2148,4 +2159,184 @@ func tick_overlap(delta: float) -> void:
 						print("[overlap]  %s overlaps %s by %.1f x %.1f m" % [
 							items[i][0], items[j][0], ov.size.x, ov.size.y])
 			print("[overlap] %d overlapping pairs" % bad)
+#endregion
+
+
+#region --aartest
+## Air-to-air refuelling, the way a player has it: TAB, "Autopilot: refuel",
+## with no tanker up. It has to call the right one, join it, plug in with the
+## boom or the basket touching the aeroplane, fill it, come off and fly on.
+var _aar_on := false
+var _aar_dir := ""
+var _aar_t := 0.0
+var _aar_step := 0
+var _aar_was := ""
+var _aar_fuel := 0.0
+var _aar_gap := 0.0              # worst seen between the nozzle and the port
+var _aar_drift := 0.0            # and from the middle of the box
+var _aar_breaks := 0
+var _aar_in := 0.0
+var _aar_top := 0.0              # the most it had in it: it burns some backing off
+var _aar_on_was := false
+var _aar_shot_t := 0.0
+var _aar_cam: Camera3D = null
+var _aar_shots := {}
+var _aar_hull := -1.0
+
+func tick_aar(delta: float) -> bool:
+	if not _aar_on or not world.running or not is_instance_valid(world.player):
+		return false
+	var p: Aircraft = world.player
+	var rf: AirRefuel = p.refuel
+	_aar_t += delta
+	if _aar_step == 0:
+		# held at a speed it can keep until the menu is opened: the air start is
+		# at a fighter's, which is over the limit for a transport
+		p.health = 100.0
+		p.linear_velocity = -p.global_transform.basis.z * minf(170.0, rf._tas(float(p.spec["vne"]) * 0.8 / 1.94384))
+		p.throttle = 0.3
+		p.power = 0.3
+		if _aar_t < 1.0:
+			return true
+		_aar_hull = p.health
+		world.actions.open_for(p)
+		var ids: Array = world.actions.items.map(func(it: Dictionary) -> String: return String(it["id"]))
+		if not rf.can_receive():
+			_aar_finish("ok -- no receptacle, not offered" if not ids.has("apfuel")
+				else "FAILED -- offered on an aircraft that cannot")
+			return true
+		if not ids.has("apfuel"):
+			_aar_finish("FAILED -- not on the TAB menu")
+			return true
+		var cap: float = float(p.spec["fuel"])
+		# enough gone to be worth a tanker: it is refused over 97 % full
+		p.fuel = cap - minf(cap * 0.5, maxf(1500.0, cap * 0.05))
+		_aar_fuel = p.fuel
+		world.actions.chose.emit("apfuel")
+		world.actions.close()
+		if p.ap_mode != "fuel":
+			_aar_finish("FAILED -- picked on the menu and the autopilot did not take it")
+			return true
+		_aar_step = 1
+		_aar_t = 0.0
+		return true
+	if not p.alive or p.health < _aar_hull - 0.1:
+		_aar_finish("FAILED -- damaged: health %.0f" % p.health)
+		return true
+	if rf.phase != _aar_was:
+		_aar_was = rf.phase
+		print("[aar] %6.1f s  %-8s %s" % [_aar_t, rf.phase if rf.phase != "" else p.ap_mode,
+			("%s, %.0f m off" % [rf.tanker.display_name(), p.global_position.distance_to(rf.tanker.global_position)])
+			if is_instance_valid(rf.tanker) else ""])
+	if p.refuelling:
+		_aar_in += delta
+		_aar_top = maxf(_aar_top, p.fuel)
+		var tip: Vector3 = rf.tanker.global_transform * rf.tanker.refuel.tip_of(rf.station)
+		_aar_gap = maxf(_aar_gap, tip.distance_to(rf.port()))
+		_aar_drift = maxf(_aar_drift, rf.error.length())
+	if _aar_on_was and not p.refuelling and p.fuel < float(p.spec["fuel"]) - 1.0:
+		_aar_breaks += 1
+		print("[aar] %6.1f s  came off at %s" % [_aar_t, str(rf.error)])
+	_aar_on_was = p.refuelling
+	if _aar_dir != "":
+		_aar_photos()
+	if int(_aar_t / 20.0) != int((_aar_t - delta) / 20.0) and is_instance_valid(rf.tanker):
+		print("[aar] %6.1f s  %s err %s v %.1f thr %.2f alt %.0f / %.0f tanker %.1f m/s" % [_aar_t, rf.phase,
+			str(rf.error.snapped(Vector3.ONE * 0.1)), p.linear_velocity.length(), p.throttle,
+			p.global_position.y, rf.tanker.global_position.y, rf.tanker.linear_velocity.length()])
+	if p.ap_mode == "hold" and _aar_step == 1:
+		_aar_step = 2
+		_aar_shot_t = _aar_t
+	if _aar_step == 2 and _aar_t - _aar_shot_t > 8.0:
+		var full: bool = _aar_top > float(p.spec["fuel"]) - 120.0
+		var ok: bool = full and _aar_gap < 0.4 and _aar_breaks == 0 and not rf.ready and rf.open <= 0.0
+		_aar_finish("%s -- %.0f -> %.0f kg in %.0f s of contact, nozzle to port %.2f m at worst, %.1f m off the middle, %d disconnect(s), closed up after=%s" % [
+			"ok" if ok else "FAILED", _aar_fuel, _aar_top, _aar_in, _aar_gap, _aar_drift, _aar_breaks, str(not rf.ready)])
+		return true
+	if _aar_t > 600.0:
+		_aar_finish("FAILED -- still %s after %.0f s, error %s" % [rf.phase, _aar_t, str(rf.error)])
+	return true
+
+func _aar_finish(what: String) -> void:
+	_aar_on = false
+	print("[aar] %s RESULT: %s" % [world.player.display_name(), what])
+	world.get_tree().quit()
+
+## One picture from outside and one through the player's own view at each stage.
+func _aar_photos() -> void:
+	var rf: AirRefuel = world.player.refuel
+	if not is_instance_valid(rf.tanker):
+		return
+	var key := rf.phase + ("_on" if world.player.refuelling else "")
+	if not key in ["join", "pre", "contact_on", "back"]:
+		return
+	if not _aar_shots.has(key):
+		_aar_shots[key] = _aar_t
+	var since: float = _aar_t - float(_aar_shots[key])
+	var at := {"join": 4.0, "pre": 2.0, "contact_on": 4.0, "back": 1.5}
+	var go: float = at[key]
+	var t: Aircraft = rf.tanker
+	if _aar_cam == null:
+		_aar_cam = Camera3D.new()
+		_aar_cam.fov = 48.0
+		_aar_cam.far = 60000.0
+		_aar_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		world.add_child(_aar_cam)
+	var mid: Vector3 = t.global_transform * t.refuel.rest_of(maxi(rf.station, 0))
+	# views in turn: the whole of it, close on the join, and what the pilot has
+	var views := [[Vector3(26, 5, 10), 48.0, "side"], [Vector3(5.5, 2.6, 2.5), 48.0, "close"], [Vector3.ZERO, 0.0, "hud"]]
+	for i in views.size():
+		var t0: float = go + float(i) * 0.6
+		if since > t0 and since < t0 + 0.5:
+			if i < 2:
+				_aar_cam.current = true
+				var sx: float = -1.0 if mid.x < t.global_position.x else 1.0
+				var o: Vector3 = views[i][0]
+				_aar_cam.global_position = mid + t.global_transform.basis * Vector3(o.x * sx, o.y, o.z)
+				_aar_cam.look_at(mid + t.global_transform.basis * Vector3(0, 0, -5.0 if i == 0 else 0.5), Vector3.UP)
+			else:
+				world.cam.current = true
+			var nm := "%s_%s" % [key, views[i][2]]
+			if since > t0 + 0.35 and not _aar_shots.has(nm):
+				_aar_shots[nm] = 0.0
+				world.get_viewport().get_texture().get_image().save_png("%s/%s_%s.png" % [_aar_dir, world.player.spec["id"], nm])
+#endregion
+
+
+#region --adshot
+var _ad_dir := ""
+
+func tick_adshot() -> void:
+	if _ad_dir == "" or not world.running or not is_instance_valid(world.player):
+		return
+	var dir := _ad_dir
+	_ad_dir = ""
+	var p: Aircraft = world.player
+	Sim.no_air_threat = true         # they are there to be drawn
+	p.set_autopilot("hold")
+	Sim.panel_left = 3
+	Sim.panel_right = 2
+	var ahead: Vector3 = -p.global_transform.basis.z
+	for e in [["sam", 9000.0, 2500.0], ["manpads", 5000.0, -3000.0]]:
+		var g := GroundTarget.new()
+		g.team = 1
+		g.setup(e[0])
+		world.add_child(g)
+		var at: Vector3 = p.global_position + ahead * float(e[1]) + p.global_transform.basis.x * float(e[2])
+		g.global_position = Vector3(at.x, Sim.height_at(at.x, at.z), at.z)
+	for e2 in [["s400", 1, 38000.0, -9000.0], ["shilka", 1, 11000.0, -4000.0], ["patriot", 0, -6000.0, 4000.0]]:
+		var q: Vector3 = p.global_position + ahead * float(e2[2]) + p.global_transform.basis.x * float(e2[3])
+		world._spawn_tank(Vector3(q.x, Sim.height_at(q.x, q.z), q.z), 0.0, e2[1], e2[0])
+	await world.get_tree().create_timer(3.0).timeout
+	for e3 in AirDefence.around(p, 0, 1.0e6):
+		print("[adshot] %-22s hits %5.1f km  radar %5.1f km  %s  known=%s" % [e3["name"], float(e3["hit"]) * 0.001,
+			float(e3["radar"]) * 0.001, "hostile" if e3["hostile"] else "ours", str(world.hud._known_ad.has(e3["n"]))])
+	world.get_viewport().get_texture().get_image().save_png(dir + "/ad_panels.png")
+	world.map.toggle()
+	if world.map.globe:
+		world.map.globe_zoom = 45.0
+	await world.get_tree().create_timer(2.5).timeout
+	world.get_viewport().get_texture().get_image().save_png(dir + "/ad_map.png")
+	print("[adshot] done")
+	world.get_tree().quit()
 #endregion

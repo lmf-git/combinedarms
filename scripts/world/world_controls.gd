@@ -193,6 +193,8 @@ func do_aircraft_action(id: String) -> void:
 			world.player.set_autopilot("loiter")
 		"apgoto":
 			world.player.set_autopilot("goto")
+		"apfuel":
+			world.player.set_autopilot("fuel")
 		"apturn":
 			world.player.toggle_orbit_direction()
 		"jammer":

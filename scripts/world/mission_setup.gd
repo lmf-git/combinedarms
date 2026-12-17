@@ -103,6 +103,45 @@ func _spawn_allies() -> void:
 	Sim.report("friendlies up: %d fighters and a pair of gunships on our side" % ALLY_WINGS,
 		Sim.Ev.INFO)
 
+## A tanker for `who`, of the sort that fits it, out in front and going its
+## way: the KC-135 for a boom, or for a probe on that side, and the Il-78 for the
+## other side's. The host's to put up; a client asks for it (`NetLink`).
+const TANKER_AHEAD := 4500.0
+
+func call_tanker(who: Aircraft) -> void:
+	if world.net != null and world.net.active and not world.net.is_host:
+		world.net.ask_tanker()
+		return
+	if who.refuel.nearest_tanker() != null:
+		return
+	var id := "kc135"
+	if who.refuel.kind() != "boom" and JetSpec.bloc_of(String(who.spec.get("id", ""))) == "opfor":
+		id = "il78"
+	var v := AirRefuel.velocity_of(who)
+	var dir := Vector3(v.x, 0, v.z).normalized() if Vector2(v.x, v.z).length() > 20.0 \
+		else -who.global_transform.basis.z
+	var at: Vector3 = who.global_position + dir * TANKER_AHEAD
+	# clear of every hill on the way out
+	var high := 0.0
+	for k in 12:
+		var q: Vector3 = at + dir * float(k) * 2500.0
+		high = maxf(high, Sim.height_at(q.x, q.z))
+	at.y = maxf(AirRefuel.TANKER_ALT, high + 1500.0)
+	var t := AIPlane.new()
+	t.setup(id)
+	t.role = "tanker"
+	t.team = who.team
+	t.name = "Texaco" if id == "kc135" else "Midas"
+	t.home = at
+	world.add_child(t)
+	t.global_transform = Transform3D(Basis(Vector3.UP, atan2(-dir.x, -dir.z)), at)
+	t.linear_velocity = dir * AirRefuel.TANKER_SPEED
+	t.throttle = 0.4
+	t.power = 0.4
+	t.died.connect(func(_w): Sim.report("the tanker is down", Sim.Ev.BAD))
+	world._reset_interp.call_deferred(t)
+	Sim.report("%s on station: %s, %.0f m" % [t.name, t.display_name(), at.y], Sim.Ev.INFO)
+
 func _on_ally_down(who: Node) -> void:
 	if world.mode and world.mode.running:
 		world.mode.register_kill(0)

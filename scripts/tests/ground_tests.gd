@@ -1322,6 +1322,13 @@ var _svc_fuel0 := 0.0
 var _svc_ammo0 := 0
 var _svc_tanker: Aircraft = null
 
+## Where the aeroplane sits with its receptacle on the end of the boom.
+func _svc_box() -> Transform3D:
+	var b := _svc_tanker.global_transform.basis
+	var at: Vector3 = _svc_tanker.global_transform * _svc_tanker.refuel.rest_of(
+		world.player.refuel._pick_station(_svc_tanker))
+	return Transform3D(b, at - b * (world.player._model["aar"]["tip"] as Vector3))
+
 func tick_svc(delta: float) -> bool:
 	if _svc_test and is_instance_valid(world.player):
 		_svc_t += delta
@@ -1381,10 +1388,7 @@ func tick_svc(delta: float) -> bool:
 					# fuel off first so there is room to put any in
 					world.player.fuel = float(world.player.spec["fuel"]) * 0.4
 					_svc_fuel0 = world.player.fuel
-					var boom: Vector3 = _svc_tanker.global_transform \
-						* (_svc_tanker.spec.get("boom", Vector3(0, -2, 24)) as Vector3)
-					world.player.global_transform = Transform3D(
-						_svc_tanker.global_transform.basis, boom + Vector3(0, -2.0, 6.0))
+					world.player.global_transform = _svc_box()
 					world.player.linear_velocity = _svc_tanker.linear_velocity
 					world._reset_interp.call_deferred(world.player)
 					_svc_step = 3
@@ -1392,14 +1396,12 @@ func tick_svc(delta: float) -> bool:
 			3:
 				# hold station: the harness flies formation the crude way
 				if is_instance_valid(_svc_tanker):
-					var boom2: Vector3 = _svc_tanker.global_transform \
-						* (_svc_tanker.spec.get("boom", Vector3(0, -2, 24)) as Vector3)
-					world.player.global_transform = Transform3D(
-						_svc_tanker.global_transform.basis, boom2 + Vector3(0, -2.0, 6.0))
+					world.player.global_transform = _svc_box()
 					world.player.linear_velocity = _svc_tanker.linear_velocity
 					world.player.update_refuel(delta)
-				if _svc_t > 6.0:
-					_svc_note.append("refuelling: %.0f kg -> %.0f kg in 6 s (contact=%s)" % [
+				# the door has to open and the boom come down first
+				if _svc_t > 14.0:
+					_svc_note.append("refuelling: %.0f kg -> %.0f kg in 14 s (contact=%s)" % [
 						_svc_fuel0, world.player.fuel, str(world.player.refuelling)])
 					_svc_step = 4
 					_svc_t = 0.0

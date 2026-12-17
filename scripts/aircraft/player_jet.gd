@@ -53,6 +53,7 @@ func _pilot(delta: float) -> void:
 		# somebody sits down again.
 		if ap_mode == "":
 			set_autopilot("hold")
+		update_refuel(delta)
 		fly_autopilot(delta)
 		if ap_mode != "land":
 			wheel_brake = false
@@ -102,9 +103,8 @@ func _pilot(delta: float) -> void:
 			set_autopilot("")
 		else:
 			fly_autopilot(delta)
-	# Fuel goes in whenever you are in the box behind a tanker: there is no
-	# switch, the same way there is no switch on the real thing once the boom
-	# is flying. Sitting still on the ground gets you rearmed instead.
+	# Fuel goes in whenever the boom or the basket can reach you: there is no
+	# switch, the receptacle opens by itself in trail. Sitting still on the ground gets you rearmed instead.
 	update_refuel(delta)
 	update_ground_service(delta)
 	# The autoland works the brakes itself, down the slope and on the rollout.

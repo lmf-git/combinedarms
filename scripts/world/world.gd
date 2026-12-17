@@ -1608,6 +1608,10 @@ var deploy_ui: DeployMenu = null
 var cqb_parked_at: Array = []
 
 
+## A tanker for `who`: see `MissionSetup.call_tanker`.
+func call_tanker(who: Aircraft) -> void:
+	missions.call_tanker(who)
+
 ## Airborne starts should not fling a helicopter in at fighter speed.
 func _entry_speed(want: float) -> float:
 	var cap: float = float(player.spec.get("vne", 600.0)) * 0.62

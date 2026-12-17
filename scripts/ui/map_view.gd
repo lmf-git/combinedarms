@@ -1437,6 +1437,62 @@ func _draw() -> void:
 		na + Vector2(6, -10)]), Color(0.9, 0.95, 1.0))
 	_label(na + Vector2(-5, 36), "N", Color(0.9, 0.95, 1.0))
 
+## What each known air defence can reach, round it on the ground, and how far
+## the radar you have looks. Solid is what it can hit, faint is what it sees;
+## theirs only once the map has them (`_refresh_contacts`). Drawn as ground
+## distances, so they lie on the ball as they would on it.
+func draw_defences(proj: Callable, vp: Vector2) -> void:
+	var me: Node3D = _me()
+	for c in _contacts:
+		var nv: Variant = c["n"]
+		if not is_instance_valid(nv) or bool(c.get("neutral", false)):
+			continue
+		var n: Node3D = nv
+		var r := AirDefence.reach_of(n, me if me is Aircraft else null)
+		if r.x <= 0.0:
+			continue
+		var hostile: bool = bool(c["hostile"])
+		var col := Color(1.0, 0.36, 0.30, 0.9) if hostile else Color(0.42, 0.80, 1.0, 0.45)
+		_ground_ring(proj, vp, n.global_position, r.x, col, 1.6,
+			"%s  %d km" % [AirDefence.label(n), roundi(r.x * 0.001)])
+		if r.y > r.x * AirDefence.RADAR_MARGIN:
+			_ground_ring(proj, vp, n.global_position, r.y, Color(1.0, 0.78, 0.22, 0.45) if hostile
+				else Color(0.42, 0.80, 1.0, 0.22), 1.0, "RADAR  %d km" % roundi(r.y * 0.001))
+	if me == null:
+		return
+	var own := 0.0
+	if me is Aircraft:
+		own = Sim.radar_range()
+	elif me.has_method("radar_range"):
+		own = float(me.call("radar_range"))
+	if own > 0.0:
+		_ground_ring(proj, vp, where_is(me), own, Color(0.45, 1.0, 0.6, 0.5), 1.2,
+			"YOUR RADAR  %d km" % roundi(own * 0.001))
+
+## A circle of `r` metres on the ground, named at the top of it. Nothing at all
+## when it is too small to read.
+func _ground_ring(proj: Callable, vp: Vector2, at: Vector3, r: float, col: Color, w: float, what: String) -> void:
+	var run := PackedVector2Array()
+	var box := Rect2(Vector2.ZERO, vp).grow(40.0)
+	var mid: Vector3 = proj.call(Vector2(at.x, at.z))
+	var top: Vector3 = proj.call(Vector2(at.x, at.z - r))
+	var px: float = Vector2(mid.x - top.x, mid.y - top.y).length()
+	if px < 7.0:
+		return
+	for i in 97:
+		var a: float = TAU * float(i) / 96.0
+		var q: Vector3 = proj.call(Vector2(at.x + sin(a) * r, at.z - cos(a) * r))
+		if q.z > 0.0:
+			run.append(Vector2(q.x, q.y))
+			continue
+		if run.size() > 1:
+			draw_polyline(run, col, w, true)
+		run = PackedVector2Array()
+	if run.size() > 1:
+		draw_polyline(run, col, w, true)
+	if px > 40.0 and top.z > 0.0 and box.has_point(Vector2(top.x, top.y)):
+		_label(Vector2(top.x + 4.0, top.y - 4.0), what, Color(col.r, col.g, col.b, maxf(col.a, 0.75)), 12)
+
 ## The autoland's approach: the runway it is going to, the extended centreline
 ## out to the fix, and the way it means to get there from where it is, with
 ## the leg it is flying drawn solid and the rest dashed. `proj` takes a ground
@@ -1444,6 +1500,7 @@ func _draw() -> void:
 ## and the globe both draw it. A leg can run to a field on the far side of the
 ## world, so each is drawn in pieces, which follow the ball round.
 func draw_autoland(proj: Callable, vp: Vector2) -> void:
+	draw_defences(proj, vp)
 	if world == null or not is_instance_valid(world):
 		return
 	var pl: Variant = world.get("player")

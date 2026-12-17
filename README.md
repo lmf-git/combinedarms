@@ -360,11 +360,28 @@ opposed to how far one aeroplane's own set reaches.
 Which is what makes the ASAT worth firing: shoot the recon satellite down and
 that side drops back to what it can see for itself.
 
-**Aerial refuelling** is a formation problem, not a button. You have to get into
-the box behind the boom — within thirty metres, inside a 26° cone off the
-tanker's tail, and matched to within 26 m/s — and stay there. Drift out and the
-boom disconnects. There is no switch: fuel goes in whenever you are in the box,
-the same way it does on the real thing once the boom is flying.
+**Aerial refuelling** comes in two kinds that do not mix, as on the real
+aircraft. A *boom* is flown by the tanker into a receptacle on the receiver's
+back (F-22, F-16, F-15E, A-10, B-2, C-17, E-3, AC-130); a *drogue* is a basket on
+a hose that the receiver flies a probe into (F-35B, F/A-18, Typhoon, Rafale, and
+everything Russian or Chinese). The KC-135 has its boom and a hose pod under each
+wing; the Il-78 has three hoses. Drones, helicopters, airliners and a stock C-130
+have no plumbing for it.
+
+**TAB, "Autopilot: refuel"** does the whole of it: calls the right tanker up if
+there is none, joins it, plugs in, fills, backs off and goes to altitude hold.
+Touching the stick takes it back. By hand, get in trail — the door or the probe
+opens by itself — and fly the dot on the refuelling panel into the middle; the
+boom reaches about three metres either way, the basket has to be met within a
+metre and a half, at under 3.5 m/s of closure. Contact is the nozzle actually
+reaching the receptacle: drift out and it comes off. The tanker holds its track
+while anybody is on it or coming in, and slows for a receiver that needs it to.
+
+**Air defence rings** are drawn on the radar, the minimap and the map (`M`): solid
+for what a battery can hit, faint for how far its radar sees. They are the
+distances it really fires at, against the aircraft you are in — a B-2 gets in to
+under half of what an airliner does — and on the two panels they are cut to the
+height you are flying. Theirs appear once your side has found them.
 
 **Ground servicing** closes the sortie loop, which was open: you could land and
 there was nothing you could do about being empty. `rearm` and `restock` appeared
@@ -2277,7 +2294,9 @@ godot --headless --path . --quit-after 9000 -- --preset=landing --auto=land --du
 | `--maptest` | what the map has to draw and what it can resolve: land by distance, texels across the opening view, and how big a piece of ground one nation holds |
 | `--hoverhold` | throw a helicopter sideways at 18 m/s with 20 degrees of bank on, engage the hover, and measure where it ends up |
 | `--slopetest` | park a tracked vehicle across a side slope with the brakes on and see whether it stays there |
-| `--svctest` | the support systems: what the side can see with its own radar, with a satellite and with an E-3; taking fuel from a tanker; and being rearmed on the ground |
+| `--svctest` | with `--preset=free:f16`: the support systems: what the side can see with its own radar, with a satellite and with an E-3; taking fuel from a tanker; and being rearmed on the ground |
+| `--aartest`, `--aartest=DIR` | with `--preset=free:ID --at=0,4000,0`: refuelled from the TAB menu start to finish, with whatever tanker fits it; with DIR (windowed), photographed at each stage |
+| `--adshot=DIR` | with `--preset=free:ID --at=0,4000,0`, windowed: the air defence rings on the radar, the minimap and the map |
 | `--wingtest` | every pylon, wingtip rail and navigation lamp measured against the wing planform it is bolted to |
 | `--lighttest` | the lighting controls: are they in the TAB menu, and do the lamps actually go out |
 | `--gtest=STRAIN` | pin the grey-out veil at that strain, for looking at it |

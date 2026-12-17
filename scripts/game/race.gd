@@ -1103,7 +1103,7 @@ func _fly(delta: float) -> void:
 	var dir: Vector3 = _dir_at(ahead)
 	var id: String = FLYERS[randi() % FLYERS.size()]
 	var rotary: bool = JetSpec.is_rotary(id)
-	var heavy: bool = id in ["c130", "c17", "a320", "kc135"]
+	var heavy: bool = id in ["c130", "c17", "a320", "kc135", "il78"]
 	var speed: float = 55.0 if rotary else (110.0 if heavy else 210.0)
 	var alt: float = 45.0 if rotary else (160.0 if heavy else randf_range(70.0, 120.0))
 	# fast jets come down the road towards you; the rest cross it

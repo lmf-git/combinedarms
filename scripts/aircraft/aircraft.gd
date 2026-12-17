@@ -266,6 +266,7 @@ func setup(id: String) -> void:
 		add_to_group("awacs")
 	if float(spec.get("tanker", 0.0)) > 0.0:
 		add_to_group("tankers")
+	refuel.setup()
 
 	mass = spec["mass"]
 	inertia = spec["inertia"]
@@ -603,6 +604,7 @@ func _physics_process(delta: float) -> void:
 func _tick_physics(delta: float) -> void:
 	if ghost:
 		# remote aircraft still animate their moving parts, they just do not fly
+		refuel.tick(delta)
 		_animate_paced(delta)
 		_ghost_gun(delta)
 		return
@@ -619,6 +621,7 @@ func _tick_physics(delta: float) -> void:
 	if not alive:
 		return
 	_life_t += delta
+	refuel.tick(delta)
 	_rest_on_ramp(delta)
 	var _pp := Sim.prof_at()
 	if crew_dead:
@@ -826,6 +829,7 @@ func _animate(delta: float) -> void:
 		else:
 			tail.rotation.x = sd * clampf(_vis_pitch + _vis_roll * 0.45 * float(pair[1]), -1.0, 1.0)
 	_aim_chin(delta)
+	refuel.draw(delta)
 	if not _rotors.is_empty():
 		_rotor_spin += delta * (6.0 + power * 26.0)
 		for r in _rotors:
@@ -1110,73 +1114,14 @@ func update_ground_service(delta: float) -> bool:
 var _svc_accum := 0.0
 
 # --------------------------------------------------------------------------
-## Aerial refuelling.
-##
-## The KC-135 was added as an airframe whose entire stated role is refuelling,
-## and there was no refuelling: no boom, no envelope, no transfer. This is it.
-##
-## Taking fuel is a formation problem, not a button. You have to get into the
-## box behind the boom — close, roughly astern, and matched in speed — and stay
-## there. Drift out of it and the boom disconnects, which is what actually
-## happens and is the whole difficulty of the thing.
-const AAR_RANGE := 32.0           # how far back the boom will reach
-const AAR_CONE := deg_to_rad(26.0)  # how far off the tanker's tail you may sit
-const AAR_CLOSURE := 26.0         # m/s of speed mismatch the boom tolerates
-
+## Aerial refuelling: see `AirRefuel`, which has both ends of it.
+var refuel := AirRefuel.new(self)
 var refuelling := false
-var _aar_tanker: Aircraft = null
-## Seconds in contact, so the HUD can say something and so a momentary brush
-## with the envelope does not read as a hookup.
-var _aar_t := 0.0
-
-func tanker_in_reach() -> Aircraft:
-	for n in get_tree().get_nodes_in_group("tankers"):
-		if not is_instance_valid(n) or n == self:
-			continue
-		var t := n as Aircraft
-		if t == null or not t.alive or t.team != team:
-			continue
-		var boom: Vector3 = t.global_transform * (t.spec.get("boom",
-			Vector3(0, -2.0, 24.0)) as Vector3)
-		if global_position.distance_to(boom) > AAR_RANGE:
-			continue
-		# behind it, not alongside: the receiver sits in the tanker's own
-		# six o'clock, which is +Z in its frame
-		var rel: Vector3 = t.global_transform.basis.inverse() \
-			* (global_position - t.global_position)
-		if rel.z <= 0.0:
-			continue
-		if Vector2(rel.x, rel.y).length() > rel.z * tan(AAR_CONE):
-			continue
-		# and flying the same speed. A closure of thirty metres a second is not
-		# a hookup, it is a collision waiting to happen.
-		if (linear_velocity - t.linear_velocity).length() > AAR_CLOSURE:
-			continue
-		return t
-	return null
 
 ## Called every physics tick by whoever is flying. Returns true while fuel is
 ## actually going in.
 func update_refuel(delta: float) -> bool:
-	var t := tanker_in_reach()
-	_aar_tanker = t
-	if t == null or fuel >= float(spec["fuel"]) - 0.5:
-		if refuelling:
-			refuelling = false
-			_aar_t = 0.0
-			_ap_say("boom disconnect")
-		return false
-	if not refuelling:
-		refuelling = true
-		_aar_t = 0.0
-		_ap_say("contact — taking fuel from %s" % t.display_name())
-	_aar_t += delta
-	var rate: float = float(t.spec.get("tanker", 40.0))
-	fuel = minf(fuel + rate * delta, float(spec["fuel"]))
-	_refresh_mass()
-	if fuel >= float(spec["fuel"]) - 0.5:
-		_ap_say("full — %d kg" % int(fuel))
-	return true
+	return refuel.receive(delta)
 
 func display_name() -> String:
 	return String(spec.get("name", "aircraft"))
@@ -1241,6 +1186,7 @@ func set_autopilot(mode: String) -> void:
 	if mode == ap_mode:
 		mode = ""
 	ap_mode = mode
+	refuel.stop()
 	if ap_mode != "":
 		ap_alt = global_position.y
 	match ap_mode:
@@ -1251,6 +1197,15 @@ func set_autopilot(mode: String) -> void:
 			else:
 				var d: float = global_position.distance_to(Sim.objective)
 				_ap_say("autopilot: to the objective, %.1f km" % (d * 0.001))
+		"fuel":
+			var why := refuel.begin()
+			if why != "":
+				ap_mode = ""
+				_ap_say(why)
+			elif refuel.phase == "call":
+				_ap_say("autopilot: refuelling — tanker called")
+			else:
+				_ap_say("autopilot: joining %s" % refuel.tanker.display_name())
 		"hold":
 			_ap_say("autopilot: holding %d ft" % int(ap_alt * 3.28084))
 		"loiter":
@@ -1286,6 +1241,9 @@ func toggle_orbit_direction() -> void:
 ## downstream — the flight model, the fly-by-wire, the g limiter — is untouched.
 func fly_autopilot(_delta: float) -> void:
 	if ap_mode == "" or not alive:
+		return
+	if ap_mode == "fuel":
+		refuel.fly(_delta)
 		return
 	# Height: how far off, turned into a climb rate, turned into a pitch demand.
 	# Going straight from altitude error to stick is what makes an autopilot
@@ -1440,6 +1398,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	if ghost or not alive:
 		return
 	var _pf := Sim.prof_at()
+	refuel.keep_fine(state)
 	_forces(state)
 	if cat_state != "":
 		_catapult(state)

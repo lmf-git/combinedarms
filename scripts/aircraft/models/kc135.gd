@@ -15,10 +15,15 @@ static func spec() -> Dictionary:
 		"faction": "usa",
 		"name": "KC-135R Stratotanker",
 		"role": "Aerial refuelling",
-		# Kilograms a second down the boom, and where the boom's contact point
-		# sits relative to the tanker.
+		# Kilograms a second down the boom, and what it is passed through: the
+		# boom's gimbal under the tail, and a hose pod under each wing for
+		# what has a probe (`AirRefuel`).
 		"tanker": 42.0,
-		"boom": Vector3(0.0, -2.2, 26.0),
+		"aar_stations": [
+			{"kind": "boom", "at": Vector3(0.0, -1.20, 13.6)},
+			{"kind": "drogue", "at": Vector3(15.4, -1.55, 4.6), "hose": 15.0, "pylon": 0.45},
+			{"kind": "drogue", "at": Vector3(-15.4, -1.55, 4.6), "hose": 15.0, "pylon": 0.45},
+		],
 		"blurb": "Four engines and a very large amount of fuel. It is not armed,\nit is not quick, and everything else in the sky is glad it is there.",
 		"mass": 44700.0,
 		"inertia": Vector3(1_950_000.0, 2_300_000.0, 620_000.0),

@@ -265,6 +265,9 @@ func tick_main(delta: float) -> bool:
 		return true
 	if ground_tests.tick_slope(delta):
 		return true
+	flight_tests.tick_adshot()
+	if flight_tests.tick_aar(delta):
+		return true
 	if ground_tests.tick_svc(delta):
 		return true
 	if flight_tests.tick_ad(delta):

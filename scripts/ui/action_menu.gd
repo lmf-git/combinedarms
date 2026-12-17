@@ -236,6 +236,12 @@ func _build() -> Array:
 	if aircraft.ap_mode == "loiter":
 		out.append({"id": "apturn", "label": "Orbit direction",
 			"note": "RIGHT" if aircraft.ap_turn > 0.0 else "LEFT"})
+	# Only on what has a receptacle or a probe. With no tanker up of the kind it
+	# needs, picking it calls one.
+	if aircraft.refuel.can_receive() and aircraft is PlayerJet and not aircraft.on_ground:
+		out.append({"id": "apfuel",
+			"label": "Autopilot: refuel" + ("  ON" if aircraft.ap_mode == "fuel" else ""),
+			"note": aircraft.refuel.menu_note()})
 	# Autoland: the field it goes to is the note, and LEFT/RIGHT step through
 	# every runway end in the world, nearest first. ENTER engages it.
 	if aircraft.can_autoland() and (not aircraft.on_ground or aircraft.ap_mode == "land"):

@@ -1335,6 +1335,7 @@ void fragment() {
 		(f as Node3D).visible = false
 		root.add_child(f)
 	out["crew"] = crew
+	RefuelGear.build(root, out, spec, {"paint": mat_paint, "dark": mat_dark, "glass": mat_glass})
 	_hang_on_wings(root, out, sh)
 	_add_chin_gun(root, sh, mat_dark, out)
 	# what only this airframe has, drawn by its own model file

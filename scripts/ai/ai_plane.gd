@@ -69,6 +69,12 @@ func _pilot(delta: float) -> void:
 		"transport":
 			_transport(delta)
 			return
+		"tanker":
+			# holds its track whatever happens, with somebody on the end of it
+			if missile_warn > 0.0:
+				dispense_all()
+			refuel.fly_tanker(delta)
+			return
 	var player := _find_enemy()
 	target = player
 	# its radar on what it is chasing, once it is close enough to hold it

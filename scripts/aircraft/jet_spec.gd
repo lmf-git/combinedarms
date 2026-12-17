@@ -24,7 +24,7 @@ static func has_reheat(id: String) -> bool:
 static func ids() -> PackedStringArray:
 	return PackedStringArray(["f22", "f35", "f16", "f15", "a10", "su57", "su35", "mig29",
 		"j20", "typhoon", "rafale", "b2", "h20", "ac130", "c130",
-		"fa18", "kc135", "e3",
+		"fa18", "kc135", "il78", "e3",
 		"mq9", "wingloong", "shahed129", "orion",
 		"ah64", "mi28", "z10", "tiger", "a320", "dash8", "c172", "bell206", "c17"])
 
@@ -72,12 +72,14 @@ static func get_spec(id: String) -> Dictionary:
 	if _table.is_empty():
 		_table = _db()
 		_table["ac130"] = _ac130(_table["c130"])
+		_table["il78"] = _il78(_table["c17"])
 		_table["ah64g"] = _door_gunship(_table["ah64"])
 		for k in _table:
 			# which model file it came from, for `JetFactory` to ask for its details
 			(_table[k] as Dictionary)["id"] = k
 			(_table[k] as Dictionary)["hook"] = HOOKED.has(k)
 			(_table[k] as Dictionary)["carrier"] = String(CARRIER.get(k, ""))
+			(_table[k] as Dictionary)["aar"] = AAR.get(k, {})
 	return _table.get(id, _table["f22"])
 
 ## Who carries an arresting hook: the fighters, for a runway's cable in an
@@ -86,6 +88,54 @@ static func get_spec(id: String) -> Dictionary:
 const HOOKED := ["f22", "f16", "f15", "su57", "su35", "mig29", "j20", "typhoon", "rafale", "fa18"]
 ## Who can land on the carrier, and how: on the wires, or straight down.
 const CARRIER := {"fa18": "hook", "f35": "vertical"}
+
+## Who can take fuel in the air, and through what: a receptacle the tanker's
+## boom is flown into, or a probe flown into a basket. `at` is where on the
+## airframe, across and along it; how high the skin is there is measured. What
+## is not here -- the drones, the helicopters, the airliners, a stock C-130 --
+## has no plumbing for it.
+const AAR := {
+	"f22": {"kind": "boom", "at": Vector2(0.0, -1.3)},
+	"f16": {"kind": "boom", "at": Vector2(0.0, 0.2)},
+	"f15": {"kind": "boom", "at": Vector2(-1.45, -1.6)},
+	"a10": {"kind": "boom", "at": Vector2(0.0, -7.1)},
+	"b2": {"kind": "boom", "at": Vector2(0.0, -3.2)},
+	"c17": {"kind": "boom", "at": Vector2(0.0, -20.0)},
+	"e3": {"kind": "boom", "at": Vector2(0.0, -13.5)},
+	"ac130": {"kind": "boom", "at": Vector2(0.0, -10.5)},
+	"f35": {"kind": "probe", "at": Vector2(0.62, -5.5)},
+	"fa18": {"kind": "probe", "at": Vector2(0.42, -6.9)},
+	"typhoon": {"kind": "probe", "at": Vector2(0.42, -6.1)},
+	"rafale": {"kind": "probe", "at": Vector2(0.34, -6.1), "fixed": true},
+	"su35": {"kind": "probe", "at": Vector2(-0.50, -8.3)},
+	"su57": {"kind": "probe", "at": Vector2(-0.48, -7.8)},
+	"mig29": {"kind": "probe", "at": Vector2(-0.45, -6.6)},
+	"j20": {"kind": "probe", "at": Vector2(0.45, -8.0)},
+	"h20": {"kind": "probe", "at": Vector2(0.50, -7.6)},
+}
+
+## The other side's tanker: the Midas, a big four-jet with a T-tail and a hose
+## under each wing and one off the tail. Drawn on the Globemaster's airframe,
+## which is the same layout, with the hold faired over -- it is full of tanks.
+static func _il78(base: Dictionary) -> Dictionary:
+	var s: Dictionary = base.duplicate(true)
+	s["faction"] = "russia"
+	s["name"] = "Il-78M Midas"
+	s["role"] = "Aerial refuelling"
+	s["blurb"] = "Three hoses and a great deal of kerosene. It fills anything with a\nprobe, three at a time, and has no boom for anything without one."
+	s["tanker"] = 44.0
+	s["aar_stations"] = [
+		{"kind": "drogue", "at": Vector3(17.0, 1.35, 7.4), "hose": 15.0, "pylon": 0.55},
+		{"kind": "drogue", "at": Vector3(-17.0, 1.35, 7.4), "hose": 15.0, "pylon": 0.55},
+		{"kind": "drogue", "at": Vector3(-3.1, -0.6, 14.6), "hose": 17.0, "pylon": 0.0},
+	]
+	var shape: Dictionary = s["shape"]
+	shape["paint"] = Color(0.66, 0.69, 0.71)
+	# no hold to walk about in, but the flight deck still ends where it began
+	if shape.has("hold") and shape.has("flight_deck"):
+		shape["flight_deck"] = FlightDeck.deck_of(s)
+	shape.erase("hold")
+	return s
 
 ## The four attack helicopters are one airframe as far as the flight model and
 ## the drawing go: the same fuselage sections, stub wings, gear and pylons,

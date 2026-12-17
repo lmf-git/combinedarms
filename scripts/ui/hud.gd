@@ -120,6 +120,78 @@ func _refresh_seen(delta: float) -> void:
 		_seen_what[k] = (SEEN_MORTAL if n.has_method("is_alive") else 0) \
 			| (SEEN_NO_LOCK if n.is_in_group("no_lock") else 0)
 	_refresh_masking()
+	_refresh_defences()
+
+## Air defence in reach of the panels, and which of it our side knows about. A
+## battery once found stays on the picture: it was seen, or it lit us up, and
+## it has not gone anywhere by going behind a ridge.
+var _defences: Array = []
+var _known_ad := {}
+
+func _refresh_defences() -> void:
+	_defences = []
+	var who: Node3D = _scope_src if is_instance_valid(_scope_src) else aircraft
+	if who == null or not is_instance_valid(who):
+		return
+	for k in _known_ad.keys():
+		if not is_instance_valid(k):
+			_known_ad.erase(k)
+	var spikes: Array = who.spiking_nodes() if who.has_method("spiking_nodes") else []
+	var reach: float = maxf(_scope_reach(), Sim.coverage(_scope_team()))
+	for e in AirDefence.around(who, _scope_team(), _scope_reach()):
+		var n: Node3D = e["n"]
+		if bool(e["hostile"]) and not _known_ad.has(n):
+			var k: int = _seen.find(n)
+			var found: bool = spikes.has(n) or n.has_meta("strike") or (k >= 0 and k < _seen_clear.size()
+				and _seen_clear[k] != 0 and who.global_position.distance_to(n.global_position) < reach)
+			if not found:
+				continue
+			_known_ad[n] = true
+		_defences.append(e)
+		if _defences.size() >= 16:
+			break
+
+## The reach of each of those round it, on a panel: solid, what it can hit at
+## the height you are flying; faint, how far its radar sees. `to_screen` takes
+## a place on the ground, `ppm` is pixels a metre and `edge` the panel's shape.
+## Returns whose reach you are inside.
+func _draw_defences(to_screen: Callable, ppm: float, edge: PackedVector2Array) -> String:
+	var inside := ""
+	var me: Vector3 = _scope_origin()
+	for e in _defences:
+		var n: Variant = e["n"]
+		if not is_instance_valid(n):
+			continue
+		var at: Vector3 = (n as Node3D).global_position
+		var p: Vector2 = to_screen.call(Vector2(at.x, at.z))
+		var hostile: bool = e["hostile"]
+		var col := RED if hostile else Color(0.4, 0.8, 1.0, 0.55)
+		var hit: float = AirDefence.at_height(float(e["hit"]), me.y - at.y)
+		if hit > 0.0:
+			_ring(p, hit * ppm, edge, col, 1.5)
+			if hostile and inside == "" and at.distance_to(me) < float(e["hit"]):
+				inside = String(e["name"])
+			# how far that is, on the side of it nearest the middle
+			var mid: Vector2 = to_screen.call(Vector2(me.x, me.z))
+			var to: Vector2 = mid - p
+			var q: Vector2 = p + to.normalized() * hit * ppm
+			if hostile and Geometry2D.is_point_in_polygon(q, edge) and to.length() > 4.0:
+				_txt(q + Vector2(3, -3), "%d" % roundi(float(e["hit"]) * 0.001), 11, col)
+		if hostile and float(e["radar"]) > float(e["hit"]) * AirDefence.RADAR_MARGIN:
+			_ring(p, AirDefence.at_height(float(e["radar"]), me.y - at.y) * ppm, edge,
+				Color(AMBER.r, AMBER.g, AMBER.b, 0.45), 1.0)
+	return inside
+
+## A circle, cut to a panel.
+func _ring(p: Vector2, r: float, edge: PackedVector2Array, col: Color, w: float) -> void:
+	if r < 3.0:
+		return
+	var pts := PackedVector2Array()
+	for i in 73:
+		pts.append(p + Vector2.from_angle(TAU * float(i) / 72.0) * r)
+	for run in Geometry2D.intersect_polyline_with_polygon(pts, edge):
+		if (run as PackedVector2Array).size() > 1:
+			draw_polyline(run, col, w)
 
 ## Whether the terrain is in the way of each contact.
 ##
@@ -254,6 +326,7 @@ func _draw_all() -> void:
 		# the corner panels as well: the sensor, the scope and the map are
 		# the aircraft's, not the cockpit's, and are wanted from outside too
 		_draw_panels(vpo)
+		_draw_refuel(vpo)
 		_draw_log(vpo)
 		if ("msg_t" in aircraft) and aircraft.msg_t > 0.0:
 			_txt(Vector2(0, vpo.y - 176.0), String(aircraft.msg).to_upper(), 19, WHITE,
@@ -301,6 +374,7 @@ func _draw_all() -> void:
 	var _p9 := Sim.prof_at()
 	_draw_landing(vp)
 	_draw_service(vp)
+	_draw_refuel(vp)
 	Sim.prof_end(&"hud.landing", _p9)
 	var _p10 := Sim.prof_at()
 	_draw_warnings(vp, c)
@@ -1410,6 +1484,14 @@ func _draw_minimap_at(c: Vector2, r: float, who: Node3D = null, rng_in := -1.0,
 			to_screen.call(at + along), box.grow(-1.5))
 		if seg.size() == 2:
 			draw_line(seg[0], seg[1], Color(0.85, 0.9, 0.95, 0.9), 2.4)
+	if contacts:
+		# halfway out, and what can reach you
+		draw_arc(c, r * 0.5, 0, TAU, 36, Color(DIM.r, DIM.g, DIM.b, 0.28), 1.0)
+		_txt(c + Vector2(4, -r * 0.5 - 2), "%.*f" % [0 if rng >= 10000.0 else 1, rng * 0.0005], 11, DIM)
+		var under := _draw_defences(to_screen, r / rng, PackedVector2Array([box.position,
+			box.position + Vector2(box.size.x, 0), box.end, box.position + Vector2(0, box.size.y)]))
+		if under != "":
+			_txt(box.position + Vector2(4, 14), "IN RANGE: %s" % under.left(22), 12, RED)
 	if who == aircraft:
 		_minimap_autoland(box, to_screen)
 	for z in _seen_zones:
@@ -1646,6 +1728,14 @@ func _draw_radar_at(c: Vector2, r: float) -> void:
 	var my_target := _scope_target()
 	var fwd := -b.z
 	var hdg := atan2(fwd.x, -fwd.z)
+	_txt(c + Vector2(4, -r * 0.5 - 2), "%d" % int(reach * 0.0005), 11, DIM)
+	var rim := PackedVector2Array()
+	for i in 40:
+		rim.append(c + Vector2.from_angle(TAU * float(i) / 40.0) * r)
+	var under := _draw_defences(func(w: Vector2) -> Vector2:
+		return c + (w - Vector2(origin.x, origin.z)).rotated(-hdg) * r / reach, r / reach, rim)
+	if under != "":
+		_txt(c + Vector2(-r, -r - 6), "IN RANGE: %s" % under.left(22), 12, RED)
 	for k in _seen.size():
 		var seen_k: Variant = _seen[k]
 		if not is_instance_valid(seen_k):
@@ -1761,6 +1851,72 @@ func _draw_service(vp: Vector2) -> void:
 	elif aircraft.linear_velocity.length() > 1.5:
 		_txt(Vector2(0, y), "STOP TO REARM AND REFUEL", 16, AMBER,
 			HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+
+# ----------------------------------------------------------- refuelling in air
+## Behind a tanker: where the boom or the basket is, which way to go to it, and
+## what is going in. From any camera -- it is flown from outside as often as not.
+func _draw_refuel(vp: Vector2) -> void:
+	var rf: AirRefuel = aircraft.refuel
+	if not aircraft.alive or not rf.can_receive() or (rf.phase == "" and not rf.ready):
+		return
+	var cx := vp.x * 0.5
+	var w := 330.0
+	var y := vp.y * 0.5 + 138.0
+	var on: bool = aircraft.refuelling
+	var col := GREEN if on else AMBER
+	draw_rect(Rect2(cx - w * 0.5, y, w, 92.0), Color(0.02, 0.05, 0.06, 0.55), true)
+	_box(Rect2(cx - w * 0.5, y, w, 92.0), col, 1.4)
+	var has_t: bool = is_instance_valid(rf.tanker)
+	var who: String = rf.tanker.display_name().to_upper() if has_t else "TANKER CALLED"
+	_txt(Vector2(cx - w * 0.5 + 10, y + 18), who, 13, DIM)
+	var st := rf.status()
+	if st == "":
+		st = "CONTACT" if on else "FLY TO THE %s" % ("BOOM" if rf.kind() == "boom" else "BASKET")
+	_txt(Vector2(cx - w * 0.5 + 10, y + 40), st, 18, col)
+	var cap: float = maxf(float(aircraft.spec["fuel"]), 1.0)
+	var fr: float = clampf(aircraft.fuel / cap, 0.0, 1.0)
+	var bar := Rect2(cx - w * 0.5 + 10, y + 50, w - 100.0, 10.0)
+	_box(bar, DIM, 1.0)
+	draw_rect(Rect2(bar.position + Vector2(2, 2), Vector2((bar.size.x - 4.0) * fr, 6.0)), col)
+	var line := "FUEL %d%%   %d / %d KG" % [int(fr * 100.0), int(aircraft.fuel), int(cap)]
+	if on and rf.flow > 0.0:
+		var left := int((cap - aircraft.fuel) / rf.flow)
+		line = "FUEL %d%%   +%d KG/S   %d:%02d TO FULL" % [int(fr * 100.0), int(rf.flow),
+			int(left / 60.0), left % 60]
+	_txt(Vector2(cx - w * 0.5 + 10, y + 80), line, 13, col)
+	if not has_t:
+		return
+	var tp: Vector3 = rf.tanker.global_position
+	var d: float = aircraft.global_position.distance_to(tp)
+	if rf.station < 0 or d > 500.0:
+		# still getting there: how far, and how fast it is coming
+		var to: Vector3 = (tp - aircraft.global_position).normalized()
+		var closing: float = (AirRefuel.velocity_of(aircraft) - AirRefuel.velocity_of(rf.tanker)).dot(to)
+		_txt(Vector2(cx - w * 0.5 + 10, y + 18), "%.1f KM   %+d KT" % [d * 0.001, int(closing * 1.94384)],
+			13, col, HORIZONTAL_ALIGNMENT_RIGHT, w - 20.0)
+		return
+	# the place to be, as a box with a dot in it: up and down and side to side
+	# on the dot, fore and aft on the bar beside it
+	var c := Vector2(cx + w * 0.5 - 50.0, y + 46.0)
+	var h := 34.0
+	_box(Rect2(c - Vector2(h, h), Vector2(h, h) * 2.0), DIM, 1.0)
+	draw_line(c - Vector2(6, 0), c + Vector2(6, 0), DIM, 1.0)
+	draw_line(c - Vector2(0, 6), c + Vector2(0, 6), DIM, 1.0)
+	var span: float = 12.0
+	var e: Vector3 = rf.error
+	draw_circle(c + Vector2(clampf(e.x / span, -1.0, 1.0), clampf(-e.y / span, -1.0, 1.0)) * (h - 5.0), 4.0, col)
+	var bx := c.x + h + 7.0
+	draw_line(Vector2(bx, c.y - h), Vector2(bx, c.y + h), DIM, 1.0)
+	draw_line(Vector2(bx - 3, c.y), Vector2(bx + 3, c.y), DIM, 1.0)
+	var by: float = c.y + clampf(e.z / (span * 2.0), -1.0, 1.0) * h
+	draw_line(Vector2(bx - 5, by), Vector2(bx + 5, by), col, 3.0)
+	if not on:
+		# and the thing itself, ringed in the world
+		var mark: Vector3 = rf.tanker.global_transform * (rf.tanker.refuel.tip_of(rf.station))
+		if _visible_pt(mark):
+			var s := _project(mark)
+			draw_arc(s, 13.0, 0, TAU, 24, col, 1.6)
+			_txt(s + Vector2(18, 5), "%.0f M" % e.length(), 13, col)
 
 # ---------------------------------------------------------------- landing aid
 func _draw_landing(vp: Vector2) -> void:

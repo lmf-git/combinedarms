@@ -622,6 +622,7 @@ func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float,
 		g.set_bays(true)
 	else:
 		g.set_bays(false)
+	g.refuel.net_apply(flags)
 	if is_host:
 		rpc("net_state", id, pos, rot, vel, thr, flags, aim)
 
@@ -1129,6 +1130,18 @@ func net_hit(target_id: int, amount: float) -> void:
 	if is_host:
 		rpc_id(target_id, "net_hit", target_id, amount)
 
+## A client wants a tanker: the host's to put up, where his aircraft is.
+func ask_tanker() -> void:
+	rpc_id(1, "net_tanker")
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_tanker() -> void:
+	if not is_host or world == null:
+		return
+	var g := live(ghosts, multiplayer.get_remote_sender_id()) as Aircraft
+	if g != null and g.alive and g.refuel.can_receive():
+		world.call("call_tanker", g)
+
 ## A client scored a hit on an AI the host is simulating.
 @rpc("any_peer", "call_remote", "reliable")
 func net_ai_hit(key: int, amount: float) -> void:
@@ -1317,6 +1330,7 @@ func _tick_net(delta: float) -> void:
 		_ease_ghost(ai_ghosts[id], delta, 30.0)
 	for id in ghosts:
 		_ease_ghost(ghosts[id], delta, 10.0)
+		(ghosts[id] as Aircraft).refuel.net_hold(delta)
 	Sim.prof_end(&"net.ghosts", _pg)
 	_acc += delta
 	if _acc < RATE:
@@ -1495,6 +1509,8 @@ func _send(_delta: float) -> void:
 		flags |= 256
 	# which of a gunship's guns is up, so its copy lays that gun's solution
 	flags |= (clampi(p.selected, 0, 15)) << 9
+	# open for fuel, and on the boom (`AirRefuel`)
+	flags |= p.refuel.flags()
 	tx += 1
 	rpc("net_state", my_id, p.global_position,
 		p.global_transform.basis.get_rotation_quaternion(), p.linear_velocity,
