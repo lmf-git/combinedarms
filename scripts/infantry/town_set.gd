@@ -705,12 +705,31 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 		"truck":
 			# a delivery lorry, its box a firm's colour
 			var tones: Array = CAR_TONES.get(faction, CAR_TONES["usa"])
-			var boxc: Color = [Color(0.86, 0.86, 0.84), Color(0.80, 0.78, 0.70), Color(0.30, 0.42, 0.62),
-				Color(0.62, 0.20, 0.14)][_rng.randi() % 4]
-			_place_mesh(at, yaw, StreetCars.lorry(tones[_rng.randi() % tones.size()], boxc, faction))
-			_glaze_prop(_last_mesh, StreetCars.lorry_glazing(), "lorry")
+			# (the box's colour used to be drawn here; it is the paint's now,
+			# `StreetCars.lorry_box`, but the draw stays so every town after
+			# this one is laid out as it was)
+			_rng.randi()
+			var lp: Color = tones[_rng.randi() % tones.size()]
+			_place_mesh(at, yaw, StreetCars.lorry(lp, StreetCars.lorry_box(lp), faction))
+			CarLids.attach(_last_mesh, "lorry", lp)
+			_glaze_prop(_last_mesh, StreetCars.prop_glazing("lorry"), "lorry|prop")
+			var lids_l: CarLids = _last_mesh.get_node_or_null("Lids") as CarLids if is_instance_valid(_last_mesh) else null
+			var lids_ids := PackedInt32Array()
 			for sb in StreetCars.lorry_solids():
 				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
+				var lid_id: int = _boxes[_boxes.size() - 1]
+				lids_ids.append(lid_id)
+				match String(sb[2]):
+					"open":
+						Obstacles.set_open(lid_id)
+					"gate":
+						if lids_l != null:
+							lids_l.gate = lid_id
+			if is_instance_valid(_last_mesh):
+				StreetCars.lorry_slots(_last_mesh)
+				# and, as a car is, it can be got into and driven away
+				_last_mesh.set_meta("street_car", ["lorry", lp, faction, lids_ids])
+				_cars.append(_last_mesh)
 		"army":
 			# one of the army's own, left where it stopped
 			var kinds: Array = StreetCars.army_kinds(faction)

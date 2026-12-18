@@ -22,6 +22,20 @@ static var all: Array = []
 var lids: Array = []
 ## A car someone drives: it keeps watching its own motion for knocks.
 var driven := false
+## The box in the street (`Obstacles`) that the "boot" lid shuts: a parked
+## lorry's shutter (`StreetCars.lorry_solids`). Opened, it is lifted up out of
+## the doorway, so a man can climb into the back; shut, it is put back. -1
+## for none.
+var gate := -1
+var _gate_up := false
+## How far it is lifted: from across the doorway to up under the roof.
+const GATE_LIFT := 2.3
+
+func _gate_to(up: bool) -> void:
+	if gate < 0 or up == _gate_up or Obstacles.gone(gate):
+		return
+	_gate_up = up
+	Obstacles.move_y(gate, GATE_LIFT if up else -GATE_LIFT)
 var _last := Vector3.INF
 var _last_vel := Vector3.ZERO
 var _still := 0.0
@@ -132,6 +146,8 @@ func toggle(kind: String) -> bool:
 	var l: Array = lid(kind)
 	if l.is_empty():
 		return false
+	if kind == "boot":
+		_gate_to(not is_open(kind))
 	if is_open(kind):
 		l[5] = 0.0
 		l[9] = true
@@ -152,6 +168,9 @@ func _tear_off(l: Array, push: Vector3) -> void:
 	if not is_instance_valid(l[0]):
 		return
 	var piv: Node3D = l[0]
+	# nothing across the doorway now
+	if String(l[7]) == "boot":
+		_gate_to(true)
 	var world: Node = get_tree().current_scene
 	var xf: Transform3D = piv.global_transform
 	var d := Effects.Debris.new()

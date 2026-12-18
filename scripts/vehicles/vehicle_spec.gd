@@ -68,6 +68,7 @@ const MODELS := {
 	"car_van": preload("res://scripts/vehicles/models/car_van.gd"),
 	"car_police": preload("res://scripts/vehicles/models/car_police.gd"),
 	"car_taxi": preload("res://scripts/vehicles/models/car_taxi.gd"),
+	"car_lorry": preload("res://scripts/vehicles/models/car_lorry.gd"),
 }
 
 ## Every ground vehicle by id, gathered from `MODELS`. Read-only.

@@ -102,6 +102,13 @@ static func dims(style: String) -> Dictionary:
 				"lean": 0.06, "cargo": true}, true)
 		"taxi":
 			d.merge({"roof": 1.48}, true)
+		"lorry":
+			# a cab-over box lorry (`lorry`): the cab is short, its screen
+			# nearly upright, and everything behind the cab is the box
+			d.merge({"len": LORRY_L, "w": LORRY_HW * 2.0, "r": 0.48, "wb": 4.7, "clear": 0.55,
+				"belt": LORRY_BELT, "roof": LORRY_ROOF, "ws0": -LORRY_L * 0.5 + 0.02,
+				"ws1": -LORRY_L * 0.5 + 0.16, "rs1": LORRY_CAB_B, "rs0": LORRY_CAB_B,
+				"tail": LORRY_L * 0.5, "lean": 0.10, "cargo": true, "lamp_y": 0.92}, true)
 	# Stretched from the numbers above, which were a size short of the cars
 	# they are: the bonnet a little longer, the wheels further apart, the
 	# tail and the glass over it carried back with the back of the car.
@@ -595,6 +602,9 @@ static func quarter_z(style: String) -> float:
 ## screen, the back window (unless the hatch carries it), and the quarter
 ## lights behind the back doors.
 static func fixed_glazing(style: String) -> Array:
+	if style == "lorry":
+		# the screen; the side windows are in the doors
+		return [lorry_glazing()[0]]
 	var d := dims("saloon" if style == "police" else style)
 	var all: Array = glazing(style)
 	var out: Array = [all[0]]
@@ -614,6 +624,8 @@ static func fixed_glazing(style: String) -> Array:
 ## A parked car's panes: all of them, but for a hatch's back window, which is
 ## in the hatch (`lids`).
 static func prop_glazing(style: String) -> Array:
+	if style == "lorry":
+		return lorry_glazing()
 	var all: Array = glazing(style)
 	if hatchback(style):
 		all = all.duplicate()
@@ -626,6 +638,8 @@ static func prop_glazing(style: String) -> Array:
 ## its front edge from the A pillar, the back one from the B pillar; between
 ## them, where the two meet, is `bz`.
 static func door_geom(style: String) -> Array:
+	if style == "lorry":
+		return _lorry_doors()
 	if style == "police":
 		style = "saloon"
 	var d := dims(style)
@@ -705,6 +719,9 @@ static func lids(style: String, paint: Color) -> Array:
 	var key := "%s|%s" % [style, paint.to_html(false)]
 	if _lid_cache.has(key):
 		return _lid_cache[key]
+	if style == "lorry":
+		_lid_cache[key] = _lorry_lids(paint)
+		return _lid_cache[key]
 	var d := dims("saloon" if style == "police" else style)
 	var hw: float = float(d["w"]) * 0.5
 	var out: Array = []
@@ -748,61 +765,355 @@ static func lids(style: String, paint: Color) -> Array:
 	_lid_cache[key] = out
 	return out
 
+# ------------------------------------------------------------------ lorry
 ## A box lorry: a cab over the front wheels, a box body behind it, six wheels.
-static func lorry(paint: Color, box: Color, faction := "") -> ArrayMesh:
-	var key := "lorry|%s|%s|%s" % [paint.to_html(false), box.to_html(false), faction]
+##
+## Built as the cars are, not as a block: the cab is hollow -- a dashboard, a
+## wheel and two seats behind the glass, a door each side on its hinges
+## (`door_geom`) -- and the engine sits under the cab's floor behind a hatch
+## in the front of it, hinged along its top (the "bonnet" of `lids`). The box
+## is hollow too, floored and lined, with a shutter across its back (the
+## "boot"): open, there is room in it to climb up into and stand. Every panel
+## of the shell is cut small (`_slab`), so a knock crumples it (`CarDamage`)
+## rather than moving a corner of a box.
+##
+## `wheels` false leaves its wheels off, `doors` false its doors, and
+## `loose` its bumpers and mirrors: a lorry that is driven has its own
+## (`TankModel._build_lorry`, `CarPanels`, `CarParts`).
+const LORRY_L := 7.6
+const LORRY_HW := 1.22
+const LORRY_BELT := 1.90
+const LORRY_ROOF := 2.92
+## The back of the cab, and the front of the box just behind it.
+const LORRY_CAB_B := -1.90
+const LORRY_BOX_F := -1.80
+## The box: its floor and its roof.
+const LORRY_BED := 1.0
+const LORRY_TOP := 3.5
+## The door's bottom edge: over the front wheel, which sits under the cab.
+const LORRY_SILL := 1.05
+## The front wheel's centre, and the two at the back.
+const LORRY_AXLES := [-2.85, 1.85, 2.85]
+## The hatch over the engine, in the front of the cab: its half width, and
+## its bottom and top (the hinge).
+const LORRY_HATCH := Vector3(0.80, 0.66, 1.42)
+## The firms' colours a box is painted in, chosen by the cab's paint so the
+## same lorry is the same colours on every machine and once it is driven off.
+const LORRY_BOXES := [Color(0.86, 0.86, 0.84), Color(0.80, 0.78, 0.70), Color(0.30, 0.42, 0.62),
+	Color(0.62, 0.20, 0.14)]
+const LORRY_LINING := Color(0.60, 0.50, 0.36)
+
+static func lorry_box(paint: Color) -> Color:
+	return LORRY_BOXES[absi(hash(paint.to_html(false))) % LORRY_BOXES.size()]
+
+## A box `size` across at `at`, every face of it cut into squares no wider
+## than `step`: what a dent can bend (`CarDamage`).
+static func _slab(st: SurfaceTool, size: Vector3, at: Vector3, step := 0.3) -> void:
+	var h: Vector3 = size * 0.5
+	for ax in 3:
+		var ua: int = (ax + 1) % 3
+		var va: int = (ax + 2) % 3
+		var nu: int = maxi(1, ceili(size[ua] / step))
+		var nv: int = maxi(1, ceili(size[va] / step))
+		for sgn in [-1.0, 1.0]:
+			var n := Vector3.ZERO
+			n[ax] = sgn
+			for i in nu:
+				for j in nv:
+					var q: Array = []
+					for c in [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]]:
+						var v: Vector3 = at
+						v[ax] += h[ax] * sgn
+						v[ua] += -h[ua] + size[ua] * float(c[0]) / float(nu)
+						v[va] += -h[va] + size[va] * float(c[1]) / float(nv)
+						q.append(v)
+					MeshKit.quad_n(st, q[0], q[1], q[2], q[3], n)
+
+static func lorry(paint: Color, box: Color, faction := "", wheels := true, doors := true,
+		loose := false) -> ArrayMesh:
+	var key := "lorry|%s|%s|%s%s%s%s" % [paint.to_html(false), box.to_html(false), faction,
+		"" if wheels else "|bare", "" if doors else "|nodoor", "|loose" if loose else ""]
 	if _cache.has(key):
 		return _cache[key]
+	var d := dims("lorry")
 	var st := MeshKit.begin()
-	var L := 7.6
-	var hw := 1.22
-	var r := 0.48
+	var inn := MeshKit.begin()
+	var L := LORRY_L
+	var hw := LORRY_HW
+	var r: float = d["r"]
 	var front: float = -L * 0.5
-	var cab_back: float = front + 1.9
-	# chassis rails, dark, the length of it
+	var back: float = L * 0.5
+	var cab_b := LORRY_CAB_B
+	var belt := LORRY_BELT
+	var roof := LORRY_ROOF
+	var t := 0.05
+	var hx: float = LORRY_HATCH.x
+	var h_lo: float = LORRY_HATCH.y
+	var h_hi: float = LORRY_HATCH.z
+	# ---- the chassis: two rails the length of it, and the cross members
 	st.set_color(TRIM)
-	MeshKit.box(st, Vector3(1.0, 0.28, L - 0.4), Vector3(0, 0.78, 0.1))
-	MeshKit.box(st, Vector3(hw * 2.0 + 0.02, 0.26, 0.16), Vector3(0, 0.52, front + 0.02))
-	# the cab: a box with a raked screen
-	st.set_color(paint)
-	var cab := PackedVector2Array([Vector2(front, 0.62), Vector2(front, 1.80), Vector2(front + 0.18, 2.92),
-		Vector2(cab_back, 2.98), Vector2(cab_back, 0.62)])
-	_extrude(st, cab, hw, hw)
-	st.set_color(GLASS)
-	var scr := PackedVector2Array([Vector2(front - 0.012, 1.86), Vector2(front + 0.148, 2.80),
-		Vector2(front + 0.25, 2.80), Vector2(front + 0.07, 1.86)])
-	_extrude(st, scr, hw - 0.12, hw - 0.12)
 	for sx in [-1.0, 1.0]:
-		MeshKit.box(st, Vector3(0.02, 0.80, 0.95), Vector3(sx * (hw + 0.005), 2.30, front + 0.85))
-	# the box behind it
-	st.set_color(box)
-	MeshKit.box(st, Vector3(hw * 2.0 + 0.04, 2.55, L - 2.1), Vector3(0, 0.95 + 1.275, cab_back + 0.1 + (L - 2.1) * 0.5))
+		MeshKit.box(st, Vector3(0.16, 0.26, L - 0.5), Vector3(sx * 0.45, 0.78, 0.15))
+	for zc in [-3.3, -1.85, 0.0, 1.4, 3.3]:
+		MeshKit.box(st, Vector3(0.9, 0.14, 0.10), Vector3(0, 0.78, float(zc)))
+	# ---- the cab's shell ----
+	st.set_color(paint)
+	# the front: either side of the engine hatch, and over it up to the screen
+	for sx in [-1.0, 1.0]:
+		var w0: float = hw - hx
+		_slab(st, Vector3(w0, belt - 0.62, t), Vector3(sx * (hx + w0 * 0.5), (belt + 0.62) * 0.5, front + t * 0.5))
+	_slab(st, Vector3(hx * 2.0, belt - h_hi, t), Vector3(0, (belt + h_hi) * 0.5, front + t * 0.5))
+	_slab(st, Vector3(hx * 2.0, h_lo - 0.62, t), Vector3(0, (h_lo + 0.62) * 0.5, front + t * 0.5))
+	# the pillars up the sides of the screen, the rail over it, the roof
+	var ws0: float = d["ws0"]
+	var ws1: float = d["ws1"]
+	for sx in [-1.0, 1.0]:
+		var pa := Vector3(sx * (hw - 0.05), belt, ws0 + 0.02)
+		var pb := Vector3(sx * (hw - 0.05), roof - 0.04, ws1 + 0.02)
+		MeshKit.box(st, Vector3(0.10, pa.distance_to(pb), 0.10), (pa + pb) * 0.5)
+	_slab(st, Vector3(hw * 2.0, 0.08, 0.10), Vector3(0, roof - 0.06, ws1 + 0.03))
+	_slab(st, Vector3(hw * 2.0, t, cab_b - ws1), Vector3(0, roof - t * 0.5, (ws1 + cab_b) * 0.5))
+	# the back of the cab
+	_slab(st, Vector3(hw * 2.0, roof - 0.62, t), Vector3(0, (roof + 0.62) * 0.5, cab_b - t * 0.5))
+	# the sides round the doors: the corner ahead of the door, the post
+	# behind it, and under it, either side of the front wheel's arch
+	var dz0: float = front + 0.22
+	var dz1: float = cab_b - 0.12
+	var arch: float = r + 0.08
+	var wf: float = LORRY_AXLES[0]
+	for sx in [-1.0, 1.0]:
+		var x: float = sx * (hw - t * 0.5)
+		_slab(st, Vector3(t, roof - LORRY_SILL, dz0 - front), Vector3(x, (roof + LORRY_SILL) * 0.5, (front + dz0) * 0.5))
+		_slab(st, Vector3(t, roof - LORRY_SILL, cab_b - dz1), Vector3(x, (roof + LORRY_SILL) * 0.5, (dz1 + cab_b) * 0.5))
+		_slab(st, Vector3(t, LORRY_SILL - 0.62, wf - arch - front), Vector3(x, (LORRY_SILL + 0.62) * 0.5,
+			(front + wf - arch) * 0.5))
+		_slab(st, Vector3(t, LORRY_SILL - 0.62, cab_b - wf - arch), Vector3(x, (LORRY_SILL + 0.62) * 0.5,
+			(wf + arch + cab_b) * 0.5))
+		# the doors themselves, shut, on a lorry that stands in the street
+		if doors:
+			for g in _lorry_doors():
+				if float(g["side"]) != sx:
+					continue
+				for bx in (g["boxes"] as Array):
+					_slab(st, bx[0], bx[1], 0.3)
+				st.set_color(TRIM)
+				MeshKit.box(st, g["strip"][0], g["strip"][1])
+				MeshKit.box(st, g["handle"][0], g["handle"][1])
+				st.set_color(paint)
+	# ---- under the cab: the engine, and the bay it sits in ----
+	var bay := {"z0": front + 0.14, "z1": cab_b - 0.16, "floor": 0.66, "top": 1.20, "half": 0.80}
+	_engine(st, bay)
+	inn.set_color(Color(0.08, 0.08, 0.09))
+	for sx in [-1.0, 1.0]:
+		MeshKit.box(inn, Vector3(0.03, 1.24 - 0.62, cab_b - front - 0.2), Vector3(sx * 0.88, 0.93,
+			(front + cab_b) * 0.5))
+	# the arch over the front wheel, and the steps up behind it
 	st.set_color(TRIM)
-	MeshKit.box(st, Vector3(hw * 2.0 + 0.06, 0.08, L - 2.1), Vector3(0, 0.95, cab_back + 0.1 + (L - 2.1) * 0.5))
-	MeshKit.box(st, Vector3(0.03, 2.4, 0.03), Vector3(0, 2.25, L * 0.5 + 0.03))
-	# lamps, plates, grille
-	MeshKit.box(st, Vector3(hw * 1.3, 0.40, 0.04), Vector3(0, 1.25, front - 0.01))
+	for sx in [-1.0, 1.0]:
+		for k in 7:
+			var a0: float = PI * float(k) / 7.0
+			var a1: float = PI * float(k + 1) / 7.0
+			var p0 := Vector3(sx * (hw - 0.12), r + arch * sin(a0), wf + arch * cos(a0))
+			var p1 := Vector3(sx * (hw - 0.12), r + arch * sin(a1), wf + arch * cos(a1))
+			MeshKit.box(st, Vector3(0.26, 0.04, p0.distance_to(p1) + 0.02), (p0 + p1) * 0.5)
+		for y in [0.48, 0.80]:
+			MeshKit.box(st, Vector3(0.30, 0.04, 0.36), Vector3(sx * (hw - 0.14), float(y), wf + arch + 0.24))
+	# ---- inside the cab ----
+	var fl := 1.28
+	inn.set_color(Color(0.09, 0.09, 0.09))
+	MeshKit.box(inn, Vector3(hw * 2.0 - 0.1, 0.04, cab_b - front - 0.2), Vector3(0, fl - 0.02, (front + cab_b) * 0.5 + 0.05))
+	# the dashboard, the length of the screen
+	inn.set_color(Color(0.06, 0.06, 0.07))
+	MeshKit.box(inn, Vector3(hw * 2.0 - 0.14, belt + 0.06 - (fl + 0.3), 0.40), Vector3(0, (belt + 0.06 + fl + 0.3) * 0.5,
+		front + 0.30))
+	var trims: Array = [Color(0.13, 0.13, 0.14), Color(0.42, 0.37, 0.30), Color(0.24, 0.17, 0.12)]
+	var seat_c: Color = trims[absi(hash(paint.to_html(false) + "lorry")) % trims.size()]
+	var zf: float = cab_b - 0.62
+	var sxw := 0.55
+	_seat(inn, Vector3(-sxw, fl, zf), 0.56, belt, roof, seat_c, true)
+	_seat(inn, Vector3(sxw, fl, zf), 0.56, belt, roof, seat_c, true)
+	_seat(inn, Vector3(0, fl, zf + 0.05), 0.40, belt, roof, seat_c, true)
+	var drv: float = 1.0 if faction == "uk" else -1.0
+	# the wheel: big, and lying flatter than a car's
+	var wc := Vector3(drv * sxw, belt + 0.10, front + 0.72)
+	var wn := Vector3(0, 0.75, 0.66).normalized()
+	steering["lorry|%s" % faction] = [wc, wn, zf, Vector3(0, fl + 0.24, zf - 0.22)]
+	inn.set_color(Color(0.05, 0.05, 0.05))
+	if not loose:
+		_ring(inn, wc, 0.22, wn)
+	inn.set_color(Color(0.55, 0.53, 0.50))
+	MeshKit.box(inn, Vector3(hw * 2.0 - 0.12, 0.02, cab_b - ws1 - 0.1), Vector3(0, roof - t - 0.01, (ws1 + cab_b) * 0.5))
+	# ---- the box ----
+	var bz0 := LORRY_BOX_F
+	var bed := LORRY_BED
+	var top := LORRY_TOP
+	var blen: float = back - bz0
+	var bmid: float = (bz0 + back) * 0.5
+	st.set_color(TRIM)
+	MeshKit.box(st, Vector3(hw * 2.0 + 0.04, 0.10, blen), Vector3(0, bed - 0.05, bmid))
+	st.set_color(box)
+	for sx in [-1.0, 1.0]:
+		_slab(st, Vector3(t, top - bed, blen - 0.06), Vector3(sx * (hw - t * 0.5 + 0.02), (top + bed) * 0.5, bmid - 0.03), 0.7)
+	_slab(st, Vector3(hw * 2.0 + 0.04, top - bed, t), Vector3(0, (top + bed) * 0.5, bz0 + t * 0.5), 0.7)
+	_slab(st, Vector3(hw * 2.0 + 0.04, t, blen - 0.06), Vector3(0, top - t * 0.5, bmid - 0.03), 0.7)
+	# its lining, ply, and the floor boards
+	inn.set_color(LORRY_LINING)
+	var li: float = hw - t - 0.01
+	for sx in [-1.0, 1.0]:
+		MeshKit.quad_n(inn, Vector3(sx * li, bed, bz0 + t), Vector3(sx * li, bed, back - 0.07),
+			Vector3(sx * li, top - t, back - 0.07), Vector3(sx * li, top - t, bz0 + t), Vector3(-sx, 0, 0))
+	MeshKit.quad_n(inn, Vector3(-li, bed, bz0 + t + 0.01), Vector3(li, bed, bz0 + t + 0.01),
+		Vector3(li, top - t, bz0 + t + 0.01), Vector3(-li, top - t, bz0 + t + 0.01), Vector3.BACK)
+	MeshKit.quad_n(inn, Vector3(-li, top - t - 0.01, bz0 + t), Vector3(li, top - t - 0.01, bz0 + t),
+		Vector3(li, top - t - 0.01, back - 0.07), Vector3(-li, top - t - 0.01, back - 0.07), Vector3.DOWN)
+	inn.set_color(LORRY_LINING.darkened(0.25))
+	MeshKit.quad_n(inn, Vector3(-li, bed + 0.005, bz0 + t), Vector3(li, bed + 0.005, bz0 + t),
+		Vector3(li, bed + 0.005, back - 0.07), Vector3(-li, bed + 0.005, back - 0.07), Vector3.UP)
+	# the frame round its back, which the shutter closes in
+	st.set_color(TRIM)
+	for sx in [-1.0, 1.0]:
+		MeshKit.box(st, Vector3(0.08, top - bed, 0.08), Vector3(sx * (hw - 0.02), (top + bed) * 0.5, back - 0.04))
+	MeshKit.box(st, Vector3(hw * 2.0, 0.10, 0.08), Vector3(0, top - 0.05, back - 0.04))
+	# the under-run bar, the mudguards over the back wheels
+	MeshKit.box(st, Vector3(hw * 2.0 - 0.2, 0.10, 0.08), Vector3(0, 0.55, back - 0.05))
+	for sx in [-1.0, 1.0]:
+		MeshKit.box(st, Vector3(0.36, 0.03, 2.2), Vector3(sx * (hw - 0.22), r * 2.0 + 0.08, 2.35))
+	# ---- lamps, plates, the hatch's surround ----
 	st.set_color(HEAD)
 	for sx in [-1.0, 1.0]:
-		MeshKit.box(st, Vector3(0.30, 0.16, 0.05), Vector3(sx * (hw - 0.25), 0.95, front - 0.01))
+		MeshKit.box(st, Vector3(0.30, 0.16, 0.05), Vector3(sx * (hw - 0.26), float(d["lamp_y"]), front - 0.01))
 	st.set_color(TAIL)
 	for sx in [-1.0, 1.0]:
-		MeshKit.box(st, Vector3(0.24, 0.12, 0.05), Vector3(sx * (hw - 0.18), 0.90, L * 0.5 + 0.03))
+		MeshKit.box(st, Vector3(0.24, 0.12, 0.05), Vector3(sx * (hw - 0.18), 0.66, back + 0.0))
 	st.set_color(Color(0.92, 0.78, 0.10) if faction == "uk" else PLATE)
-	MeshKit.box(st, Vector3(0.52, 0.11, 0.02), Vector3(0, 0.70, L * 0.5 + 0.06))
-	# the mirrors out on arms
-	st.set_color(TRIM)
-	for sx in [-1.0, 1.0]:
-		MeshKit.box(st, Vector3(0.10, 0.36, 0.08), Vector3(sx * (hw + 0.22), 2.25, front + 0.25))
-	for zc in [front + 0.95, L * 0.5 - 1.95, L * 0.5 - 0.95]:
-		for sx in [-1.0, 1.0]:
-			_wheel(st, Vector3(sx * (hw - 0.22), r, float(zc)), r, 0.34, sx)
+	MeshKit.box(st, Vector3(0.52, 0.11, 0.02), Vector3(0, 0.44, back - 0.01))
+	if not loose:
+		for part in loose_parts("lorry", faction):
+			_part_into(st, part, d, paint, faction, Vector3.ZERO)
+	# ---- the wheels: one axle under the cab, two under the box ----
+	if wheels:
+		for zc in LORRY_AXLES:
+			for sx in [-1.0, 1.0]:
+				_wheel(st, Vector3(sx * (hw - 0.22), r, float(zc)), r, 0.34, sx)
 	var m: ArrayMesh = MeshKit.finish(st, material())
+	inn.commit(m)
+	m.surface_set_material(m.get_surface_count() - 1, cabin_material())
 	_cache[key] = m
 	return m
 
+## The lorry's doors, as `door_geom` has a car's: one a side, the length of
+## the cab, hung on its front edge, its window in it.
+static func _lorry_doors() -> Array:
+	var hw := LORRY_HW
+	var belt := LORRY_BELT
+	var roof := LORRY_ROOF
+	var z0: float = -LORRY_L * 0.5 + 0.22
+	var z1: float = LORRY_CAB_B - 0.12
+	var mid: float = (z0 + z1) * 0.5
+	var out: Array = []
+	for sx in [-1.0, 1.0]:
+		var x: float = sx * (hw - 0.03)
+		var top: float = roof - 0.04
+		out.append({"side": sx, "rear": false, "z0": z0, "z1": z1,
+			"hinge": Vector3(sx * hw, (LORRY_SILL + belt) * 0.5, z0),
+			"boxes": [[Vector3(0.06, belt - LORRY_SILL, z1 - z0), Vector3(x, (belt + LORRY_SILL) * 0.5, mid)],
+				[Vector3(0.06, top - belt, 0.08), Vector3(x, (top + belt) * 0.5, z0 + 0.04)],
+				[Vector3(0.06, top - belt, 0.08), Vector3(x, (top + belt) * 0.5, z1 - 0.04)],
+				[Vector3(0.06, 0.08, z1 - z0), Vector3(x, top - 0.04, mid)]],
+			"strip": [Vector3(0.03, 0.03, z1 - z0), Vector3(sx * (hw + 0.005), belt + 0.01, mid)],
+			"handle": [Vector3(0.03, 0.04, 0.16), Vector3(sx * (hw + 0.01), belt - 0.14, lerpf(z0, z1, 0.78))],
+			"pane": lorry_glazing()[1 if sx < 0.0 else 2]})
+	return out
+
+## The hatch over the engine ("bonnet": hinged along its top, it lifts out
+## from the front) and the shutter across the back of the box ("boot":
+## hinged along the top of the opening, it swings up and out), as `lids`.
+static func _lorry_lids(paint: Color) -> Array:
+	var front: float = -LORRY_L * 0.5
+	var back: float = LORRY_L * 0.5
+	var out: Array = []
+	var hx: float = LORRY_HATCH.x
+	var hh: float = LORRY_HATCH.z - LORRY_HATCH.y
+	var st := MeshKit.begin()
+	st.set_color(paint)
+	_slab(st, Vector3(hx * 2.0 - 0.02, hh - 0.01, 0.04), Vector3(0, -hh * 0.5, -0.02), 0.3)
+	st.set_color(TRIM)
+	for k in 5:
+		MeshKit.box(st, Vector3(hx * 1.7, 0.05, 0.02), Vector3(0, -0.12 - float(k) * 0.12, -0.045))
+	out.append({"kind": "bonnet", "mesh": MeshKit.finish(st, material()),
+		"pivot": Vector3(0, LORRY_HATCH.z, front), "open": 1.25, "pane": []})
+	var bc: Color = lorry_box(paint)
+	var hgt: float = LORRY_TOP - 0.10 - LORRY_BED
+	var slats := 8
+	var sh: float = hgt / float(slats)
+	var ss := MeshKit.begin()
+	for k in slats:
+		ss.set_color(bc if k % 2 == 0 else bc.darkened(0.06))
+		_slab(ss, Vector3(LORRY_HW * 2.0 - 0.16, sh - 0.01, 0.035), Vector3(0, -sh * (float(k) + 0.5), 0.0), 0.4)
+	ss.set_color(TRIM)
+	MeshKit.box(ss, Vector3(0.30, 0.05, 0.05), Vector3(0, -hgt + 0.10, 0.04))
+	out.append({"kind": "boot", "mesh": MeshKit.finish(ss, material()),
+		"pivot": Vector3(0, LORRY_TOP - 0.10, back - 0.04), "open": -1.45, "pane": []})
+	return out
+
+## A lorry's panes: its screen and the cab's two side windows (in the doors).
+static func lorry_glazing() -> Array:
+	var hw := LORRY_HW
+	var d := dims("lorry")
+	var gb: float = hw - 0.10
+	var ws0: float = d["ws0"]
+	var ws1: float = d["ws1"]
+	var z0: float = -LORRY_L * 0.5 + 0.22 + 0.08
+	var z1: float = LORRY_CAB_B - 0.12 - 0.08
+	var lo: float = LORRY_BELT + 0.03
+	var hi: float = LORRY_ROOF - 0.12
+	var out: Array = [[Vector3(-gb, LORRY_BELT, ws0 + 0.04), Vector3(gb, LORRY_BELT, ws0 + 0.04),
+		Vector3(gb, LORRY_ROOF - 0.10, ws1 + 0.04), Vector3(-gb, LORRY_ROOF - 0.10, ws1 + 0.04)]]
+	for sx in [-1.0, 1.0]:
+		var x: float = sx * (hw - 0.03)
+		out.append([Vector3(x, lo, z0), Vector3(x, lo, z1), Vector3(x, hi, z1), Vector3(x, hi, z0)])
+	return out
+
+## What a lorry standing in the street is to rounds, sight and men: [size,
+## where its foot is (its own frame), what it is] each -- "" solid, "open" the
+## cab over the doors (glass, `Obstacles.set_open`), "gate" the shutter, which
+## lifts out of the way when it is opened (`CarLids.gate`). The cab below
+## its windows; the box as a floor, two walls, a front and a roof, so a man
+## can climb up into it and stand inside.
 static func lorry_solids() -> Array:
-	return [[Vector3(2.48, 3.5, 7.6), Vector3.ZERO]]
+	var w: float = LORRY_HW * 2.0
+	var cab_z: float = (-LORRY_L * 0.5 + LORRY_CAB_B) * 0.5
+	var cab_l: float = LORRY_CAB_B + LORRY_L * 0.5
+	var blen: float = LORRY_L * 0.5 - LORRY_BOX_F
+	var bmid: float = (LORRY_BOX_F + LORRY_L * 0.5) * 0.5
+	var wall_h: float = LORRY_TOP - LORRY_BED
+	return [[Vector3(w, LORRY_BELT, cab_l), Vector3(0, 0, cab_z), ""],
+		[Vector3(w - 0.14, LORRY_ROOF - LORRY_BELT, cab_l), Vector3(0, LORRY_BELT, cab_z), "open"],
+		[Vector3(w, LORRY_BED, blen), Vector3(0, 0, bmid), ""],
+		[Vector3(0.06, wall_h, blen), Vector3(-LORRY_HW + 0.03, LORRY_BED, bmid), ""],
+		[Vector3(0.06, wall_h, blen), Vector3(LORRY_HW - 0.03, LORRY_BED, bmid), ""],
+		[Vector3(w, wall_h, 0.06), Vector3(0, LORRY_BED, LORRY_BOX_F + 0.03), ""],
+		[Vector3(w, 0.06, blen), Vector3(0, LORRY_TOP - 0.06, bmid), ""],
+		[Vector3(w - 0.16, wall_h - 0.1, 0.06), Vector3(0, LORRY_BED, LORRY_L * 0.5 - 0.04), "gate"]]
+
+## The places on a lorry things are meant to go, as markers under `parent`
+## (its body, in its frame): "EngineSlot" where the engine sits under the
+## cab, "CargoSlot" on the floor of the box. Each carries `slot` (its name)
+## and `size` (the room there is) as meta, for whatever comes to put an
+## engine in one or load the other.
+static func lorry_slots(parent: Node3D, shift := Vector3.ZERO) -> void:
+	var front: float = -LORRY_L * 0.5
+	var spots: Array = [["EngineSlot", "engine", Vector3(0, 0.66, (front + LORRY_CAB_B) * 0.5),
+			Vector3(1.6, 0.58, LORRY_CAB_B - front - 0.3)],
+		["CargoSlot", "cargo", Vector3(0, LORRY_BED, (LORRY_BOX_F + LORRY_L * 0.5) * 0.5),
+			Vector3(LORRY_HW * 2.0 - 0.14, LORRY_TOP - LORRY_BED - 0.12, LORRY_L * 0.5 - LORRY_BOX_F - 0.14)]]
+	for sp in spots:
+		var mk := Marker3D.new()
+		mk.name = String(sp[0])
+		mk.position = (sp[2] as Vector3) + shift
+		mk.set_meta("slot", String(sp[1]))
+		mk.set_meta("size", sp[3])
+		parent.add_child(mk)
 
 ## An army vehicle of `kind` (`VehicleSpec.KINDS`) as one mesh, standing on
 ## the ground at its origin: [mesh, its bounds].
@@ -1168,20 +1479,6 @@ static func glazing(style: String) -> Array:
 			Vector3(sx * gr, roof, ws1 + 0.06)])
 		out.append([Vector3(sx * gb, belt, bz), Vector3(sx * gb, belt, rs0 - 0.04),
 			Vector3(sx * gr, roof, rs1 - 0.04), Vector3(sx * gr, roof, bz)])
-	return out
-
-## A lorry's: its screen and the cab's two side windows, over the dark of the
-## cab.
-static func lorry_glazing() -> Array:
-	var hw := 1.22
-	var front := -3.8
-	var w: float = hw - 0.12
-	var out: Array = [[Vector3(-w, 1.86, front - 0.03), Vector3(w, 1.86, front - 0.03), Vector3(w, 2.80, front + 0.13),
-		Vector3(-w, 2.80, front + 0.13)]]
-	for sx in [-1.0, 1.0]:
-		var x: float = sx * (hw + 0.025)
-		out.append([Vector3(x, 1.9, front + 0.375), Vector3(x, 1.9, front + 1.325), Vector3(x, 2.7, front + 1.325),
-			Vector3(x, 2.7, front + 0.375)])
 	return out
 
 ## A bus's: four down each side on each deck, over the band of dark glass.

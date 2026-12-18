@@ -441,6 +441,9 @@ func _build_car(ch: Dictionary) -> void:
 	var kd: Dictionary = VehicleSpec.KINDS[tank.kind]
 	var style: String = String(kd.get("style", "saloon"))
 	var paint: Color = tank.paint if tank.paint.a > 0.0 else Color(kd["hull"])
+	if style == "lorry":
+		_build_lorry(paint)
+		return
 	var d: Dictionary = StreetCars.dims(style)
 	var wb: float = float(ch.get("wb", d["wb"]))
 	var tk: float = float(ch.get("track", float(d["w"]) * 0.5 - 0.11))
@@ -511,6 +514,75 @@ func _build_car(ch: Dictionary) -> void:
 	tank._turret = Node3D.new()
 	tank._turret.name = "Turret"
 	tank._turret.position = Vector3(0, float(d["roof"]), cab_z)
+	tank.add_child(tank._turret)
+	tank._mantlet = Node3D.new()
+	tank._mantlet.name = "Mantlet"
+	tank._turret.add_child(tank._mantlet)
+	tank._muzzle = Node3D.new()
+	tank._muzzle.position = Vector3(0, 0, -1.0)
+	tank._mantlet.add_child(tank._muzzle)
+
+# --------------------------------------------------------------------------
+## A box lorry (`StreetCars.lorry`): the street's, as `_build_car` makes a car
+## -- its body, which crumples, its hatch and shutter, its doors, its glass --
+## on six wheels, the front pair steering, and its driver up in the cab over
+## the engine. Its engine and its load have their places marked
+## (`StreetCars.lorry_slots`).
+func _build_lorry(paint: Color) -> void:
+	var style := "lorry"
+	var d: Dictionary = StreetCars.dims(style)
+	var bmi := MeshKit.mi(StreetCars.lorry(paint, StreetCars.lorry_box(paint), tank.faction_look,
+		false, false, true), "Chassis")
+	tank.add_child(bmi)
+	CarLids.attach(bmi, style, paint, true)
+	CarPanels.attach(bmi, tank, style, paint)
+	CarParts.attach(bmi, tank, style, paint, tank.faction_look)
+	StreetCars.lorry_slots(bmi)
+	var quads: Array = StreetCars.fixed_glazing(style)
+	for i in quads.size():
+		var g := MeshInstance3D.new()
+		g.name = "Glass"
+		g.mesh = StreetCars.pane_mesh("%s|fixed|%d" % [style, i], quads[i])
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tank.add_child(g)
+	var drv: float = 1.0 if tank.faction_look == "uk" else -1.0
+	var at: Array = StreetCars.steering.get("%s|%s" % [style, tank.faction_look], [])
+	var sxw := 0.55
+	var eye_z: float = (float(at[2]) + 0.02) if at.size() > 2 else StreetCars.LORRY_CAB_B - 0.6
+	tank.eye_local = Vector3(drv * sxw, float(d["roof"]) - 0.32, eye_z)
+	if at.size() > 3:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(tank.name) ^ hash(paint.to_html())
+		var shirt: Color = [Color(0.88, 0.89, 0.91), Color(0.20, 0.27, 0.45), Color(0.15, 0.15, 0.16),
+			Color(0.55, 0.20, 0.18), Color(0.35, 0.42, 0.30)][rng.randi() % 5]
+		var skin: Color = [Color(0.86, 0.68, 0.56), Color(0.70, 0.52, 0.40),
+			Color(0.48, 0.33, 0.24)][rng.randi() % 3]
+		tank.cockpit = CarCockpit.make(tank, at, drv, Vector3.ZERO, sxw, shirt, skin)
+		tank.add_child(tank.cockpit)
+	for side in [drv, -drv]:
+		var fig: Node3D = FlightDeck.crew_figure("airline", 1.0, hash(tank.kind) + int(side), true)
+		fig.position = Vector3(side * sxw, 1.28 - 0.08, StreetCars.LORRY_CAB_B - 0.62)
+		fig.visible = false
+		tank.add_child(fig)
+		tank.crew.append({"node": fig, "alive": true})
+	var wr: float = d["r"]
+	var tk: float = StreetCars.LORRY_HW - 0.22
+	for zz in StreetCars.LORRY_AXLES:
+		for sx in [-1.0, 1.0]:
+			var w := Node3D.new()
+			w.position = Vector3(sx * tk, wr, float(zz))
+			w.rotation_degrees = Vector3(0, 0, 90)
+			tank.add_child(w)
+			var wst := MeshKit.begin()
+			StreetCars._wheel(wst, Vector3.ZERO, wr, 0.34, sx)
+			var wm := MeshKit.mi(MeshKit.finish(wst, StreetCars.material()), "Wheel")
+			wm.rotation_degrees = Vector3(0, 0, -90)
+			w.add_child(wm)
+			tank._road_wheels.append({"node": w, "side": sx, "lat": sx * tk, "z": float(zz),
+				"rest_y": wr, "r": wr, "comp": 0.0, "steer": float(zz) < 0.0})
+	tank._turret = Node3D.new()
+	tank._turret.name = "Turret"
+	tank._turret.position = Vector3(0, float(d["roof"]), (StreetCars.LORRY_CAB_B - StreetCars.LORRY_L * 0.5) * 0.5)
 	tank.add_child(tank._turret)
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"

@@ -778,12 +778,14 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		var where := from.lerp(stop, clampf(best_t, 0.0, 1.0))
 		ended_at = where
 		var was_alive: bool = not best.has_method("is_alive") or best.is_alive()
+		var fig_hit: Pilot = null
 		# where it went in, and out, and what it took with it (`Wounds`) --
 		# before the damage: a round that kills him puts him down as a
 		# ragdoll there and then, and the holes go with the body he falls as
 		if best.has_method("bullet_hit") and not best.is_in_group("range_target"):
 			var fig_w: Pilot = best.get("body") as Pilot if "body" in best else (best as Pilot if best is Pilot else null)
 			if fig_w != null and is_instance_valid(fig_w):
+				fig_hit = fig_w
 				var near_w: float = 999.0 if _born == Vector3.INF else _born.distance_to(where)
 				var wp: float = dmg if wound_power < 0.0 else wound_power
 				Wounds.shot(fig_w, where, vel.normalized(), wp * (2.5 if heavy else 1.0), ball_d > 0.0 or wp < 15.0,
@@ -836,6 +838,14 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			# and the hole goes with whatever it is in
 			Effects.bullet_impact(world, where, not best.is_in_group("range_target"),
 				vel.normalized(), Vector3.ZERO, best as Node3D, Firearm.heft(kit))
+			# armour plate met at a slant: the round goes off it, not into it
+			if plate and best is Node3D:
+				var hf: Array = _hull_face(best as Node3D, from, stop)
+				if not hf.is_empty():
+					var po: Vector3 = _glance(vel.normalized(), hf[1], GLANCE_PLATE, hf[0])
+					if po != Vector3.ZERO:
+						_ricochet(hf[0], po, hf[1])
+						return 3
 		if is_instance_valid(shooter) and shooter.has_method("hit_confirm"):
 			var dead_now: bool = was_alive and best.has_method("is_alive") \
 				and not best.is_alive()
@@ -861,6 +871,15 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			pen -= MAN_COST
 			dmg *= 0.7
 			_struck.append(best)
+			# turned by the bones it met in him, or stopped in one
+			var bent: Array = _through_body(fig_hit, vel.normalized(), where)
+			if not bent.is_empty():
+				if bool(bent[2]):
+					queue_free()
+					return 1
+				vel = (bent[0] as Vector3) * vel.length()
+				global_position = bent[1]
+				return 3
 			_resume = where
 			return 2
 		queue_free()
@@ -874,8 +893,9 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		return 1
 	if cut < 1.0:
 		var dir: Vector3 = vel.normalized()
-		var face_n: Vector3 = Obstacles.normal_at(wall_id, stop) if wall <= dirt else Vector3.UP
-		if face_n == Vector3.ZERO:
+		var face_n: Vector3 = Obstacles.normal_at(wall_id, stop) if wall <= dirt else _ground_n(stop)
+		var faced := face_n != Vector3.ZERO
+		if not faced:
 			face_n = -dir          # a bridge deck: not an entry in the field
 		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n,
 			null, Firearm.heft(kit))
@@ -886,8 +906,20 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 					and not TownSet.prop_shot(wall_id, stop, dir, dmg * (0.5 + chip)) \
 					and Scenery.current != null and is_instance_valid(Scenery.current):
 				Scenery.current.furniture_shot(wall_id, stop, dir, dmg * (0.5 + chip))
+		var span: float = from.distance_to(to_in)
+		# Met at a slant, it skips off rather than biting. Not off the very
+		# corner of something: with a few centimetres of it in the way there
+		# is no face to skip along, and it clips through (below) instead.
+		if faced:
+			var on_wall: bool = wall <= dirt
+			var chord: float = (wall_exit - wall) * span if on_wall else 1.0
+			if not is_finite(chord) or chord > 0.06:
+				var crit: float = (GLANCE_SOFT if wall_soft else GLANCE_HARD) if on_wall else GLANCE_DIRT
+				var o: Vector3 = _glance(dir, face_n, crit, stop)
+				if o != Vector3.ZERO:
+					_ricochet(stop, o, face_n)
+					return 3
 		if wall <= dirt and pen > 0.0:
-			var span: float = from.distance_to(to_in)
 			var thick: float = (wall_exit - wall) * span * (0.3 if wall_soft else 1.0)
 			if is_finite(thick) and thick <= pen:
 				pen -= thick
@@ -895,10 +927,19 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				dmg *= 0.8
 				vel *= 0.92
 				var out: Vector3 = from.lerp(to_in, wall_exit) + dir * 0.03
+				var n_out: Vector3 = Obstacles.normal_at(wall_id, from.lerp(to_in, wall_exit)) \
+					if wall_id >= 0 else Vector3.ZERO
+				if n_out == Vector3.ZERO:
+					n_out = -face_n
 				# and a hole on the far side, where it came out
-				Effects.bullet_impact(world, out, true, dir,
-					-Obstacles.normal_at(wall_id, from.lerp(to_in, wall)) if wall_id >= 0 else dir,
-					null, Firearm.heft(kit))
+				Effects.bullet_impact(world, out, true, dir, n_out, null, Firearm.heft(kit))
+				# bent on its way out: by a slant, or by the corner it clipped
+				var turned: Vector3 = _clip_turn(dir, face_n, n_out, out)
+				if turned != dir:
+					vel = turned * vel.length()
+					global_position = out
+					look_at(out + vel, Vector3.UP if absf(turned.y) < 0.98 else Vector3.RIGHT)
+					return 3
 				if wall_exit >= 1.0:
 					# it comes out past where this tick would have left it
 					global_position = out
@@ -923,6 +964,185 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				Sfx.play_at(world, "whiz" if miss > 1.2 else "snap", c2,
 					-3.0, randf_range(0.85, 1.3), 40.0)
 	return 0
+
+# ----------------------------------------------------------------- glances
+## How many times this round has skipped off something. Twice, and it is a
+## tumbling lump of lead with little left in it: the next thing it meets has it.
+var _ricos := 0
+const RICO_MAX := 2
+## How shallow a round must meet each kind of surface to skip off it rather
+## than bite: degrees between its path and the face. Masonry throws it back at
+## steeper angles than sheet metal or a plank; earth takes all but the
+## flattest; armour plate turns a rifle round at anything but square on.
+const GLANCE_HARD := 18.0
+const GLANCE_SOFT := 11.0
+const GLANCE_DIRT := 8.0
+const GLANCE_PLATE := 40.0
+## How much of its speed the last skip left it (`_glance`).
+var _keep := 1.0
+
+## A number in [0, 1) for this round here: the same on every machine that
+## flies the same round to the same place, so a copy of somebody else's round
+## (`harmless`) skips where his did.
+func _roll(at: Vector3, salt: int) -> float:
+	var h: int = hash([roundi(at.x * 64.0), roundi(at.y * 64.0), roundi(at.z * 64.0), salt, _ricos])
+	return float(h & 0xFFFFFF) / 16777216.0
+
+## Turned from `d` toward `u` (square to it) by `ang` radians.
+static func _bend(d: Vector3, u: Vector3, ang: float) -> Vector3:
+	return (d * cos(ang) + u * sin(ang)).normalized()
+
+## A direction square to `d`, picked by `r` in [0, 1).
+static func _side_of(d: Vector3, r: float) -> Vector3:
+	var a: Vector3 = d.cross(Vector3.UP if absf(d.y) < 0.95 else Vector3.RIGHT).normalized()
+	var b: Vector3 = d.cross(a)
+	return a * cos(r * TAU) + b * sin(r * TAU)
+
+## Whether a round going `dir` into a face whose outward normal is `n` skips
+## off it -- and which way, Vector3.ZERO if it bites. `crit` is the surface's
+## angle (`GLANCE_*`); a fast, hard round bites where a pistol bullet skips.
+## It leaves flatter than it came in, scattered a little by the dent it made,
+## and the steeper it came in the more the skip cost it (`_keep`).
+func _glance(dir: Vector3, n: Vector3, crit: float, at: Vector3) -> Vector3:
+	if _ricos >= RICO_MAX or n == Vector3.ZERO:
+		return Vector3.ZERO
+	var into: float = -dir.dot(n)
+	if into <= 0.0:
+		return Vector3.ZERO
+	var graze: float = rad_to_deg(asin(clampf(into, 0.0, 1.0)))
+	var c: float = crit * lerpf(1.25, 0.7, clampf(pen, 0.0, 1.0))
+	var chance: float = 1.0 - smoothstep(c * 0.55, c, graze)
+	if chance <= 0.0 or _roll(at, 1) >= chance:
+		return Vector3.ZERO
+	var along: Vector3 = dir + n * into
+	if along.length_squared() < 1e-6:
+		return Vector3.ZERO
+	along = along.normalized()
+	var out_ang: float = deg_to_rad(graze * lerpf(0.25, 0.6, _roll(at, 2)))
+	var o: Vector3 = along * cos(out_ang) + n * sin(out_ang)
+	var sc: float = deg_to_rad((2.0 + graze * 0.4) * (_roll(at, 3) * 2.0 - 1.0))
+	o = _bend(o, n.cross(along).normalized(), sc)
+	if o.dot(n) < 0.02:
+		o = (o + n * 0.05).normalized()
+	_keep = lerpf(0.8, 0.45, clampf(graze / c, 0.0, 1.0))
+	return o
+
+## Off it from `at` along `o`: slower, deformed and tumbling, so worth less
+## and through less, and heard going.
+func _ricochet(at: Vector3, o: Vector3, n: Vector3) -> void:
+	_ricos += 1
+	vel = o * vel.length() * _keep
+	dmg *= _keep * _keep
+	pen *= 0.35
+	chip *= 0.5
+	_through()
+	global_position = at + n * 0.02
+	if vel.length_squared() > 1.0:
+		look_at(global_position + vel, Vector3.UP if absf(o.y) < 0.98 else Vector3.RIGHT)
+	Sfx.play_at(get_tree().current_scene, "ricochet", at, -5.0, randf_range(0.85, 1.2), 90.0)
+
+## The ground's slope at `p`, as its normal.
+static func _ground_n(p: Vector3) -> Vector3:
+	var e := 0.5
+	var hx: float = Sim.height_at(p.x + e, p.z) - Sim.height_at(p.x - e, p.z)
+	var hz: float = Sim.height_at(p.x, p.z + e) - Sim.height_at(p.x, p.z - e)
+	return Vector3(-hx, 2.0 * e, -hz).normalized()
+
+## Which way a round comes out of something it went through, into `n_in`'s
+## face and out of `n_out`'s. Square through a slab it goes on as it went; at
+## a slant it yaws a little coming out; through a corner -- in one face, out
+## of the one beside it -- the side with the material holds it back and it
+## comes out bent away from it. Less of all of that the more it has left.
+func _clip_turn(dir: Vector3, n_in: Vector3, n_out: Vector3, at: Vector3) -> Vector3:
+	var stiff: float = 1.0 + 2.0 * maxf(pen, 0.0)
+	var into: float = clampf(-dir.dot(n_in), 0.0, 1.0)
+	var d: Vector3 = dir
+	var away: Vector3 = n_in + n_out
+	away -= dir * dir.dot(away)
+	if n_in.dot(n_out) > -0.8 and away.length_squared() > 0.04:
+		d = _bend(d, away.normalized(), deg_to_rad(10.0 * minf(away.length(), 1.0) / stiff))
+	var yaw: float = deg_to_rad(3.0 * (1.0 - into) * _roll(at, 4) / stiff)
+	if yaw > 0.002:
+		d = _bend(d, _side_of(d, _roll(at, 5)), yaw)
+	return dir if d.dot(dir) > 0.99999 else d
+
+## What the bones in a man do to a round going through him (`fig.last_path`,
+## `Organs`): met square, gone through; met off its middle, it is turned away
+## from the middle of the bone, the more the nearer the edge and the slower
+## the round; and every bone costs it. Through only meat it still yaws a
+## degree or two. Returns [the way it goes on, where from, whether it
+## stopped in a bone], or [] for straight on from where it went in.
+func _through_body(fig: Pilot, dir: Vector3, entry: Vector3) -> Array:
+	if fig == null or not is_instance_valid(fig):
+		return []
+	var d: Vector3 = dir
+	var at: Vector3 = entry
+	var bones := 0
+	for p in fig.last_path:
+		if bones >= 3:
+			break
+		if (p as Array).size() < 17 or not bool(p[13]):
+			continue
+		bones += 1
+		var a_in: Vector3 = p[3]
+		var a_out: Vector3 = p[4]
+		var mid: Vector3 = (a_in + a_out) * 0.5
+		var xf: Transform3D = p[7]
+		var c0: Vector3 = xf * (p[8] as Vector3)
+		var centre: Vector3 = c0
+		if int(p[11]) == Organs.CAP:
+			centre = Geometry3D.get_closest_point_to_segment(mid, c0, xf * (p[9] as Vector3))
+		var off: Vector3 = mid - centre
+		off -= d * d.dot(off)
+		var half: float = a_in.distance_to(a_out) * 0.5
+		# how far off its middle: 0 dead centre, 1 its very edge
+		var e: float = off.length() / maxf(sqrt(off.length_squared() + half * half), 1e-4)
+		pen -= 0.04 + half
+		if pen < 0.0:
+			return [d, a_in, true]
+		if off.length_squared() > 1e-8:
+			d = _bend(d, off.normalized(), deg_to_rad(28.0 * e * e / (1.0 + 1.5 * pen)))
+		at = a_out
+	var yaw: float = deg_to_rad(2.0 * _roll(entry, 6) / (1.0 + pen))
+	d = _bend(d, _side_of(d, _roll(entry, 7)), yaw)
+	return [d, at, false]
+
+## Where the line `a`-`b` goes into the box `node` collides with, and that
+## face's outward normal: [point, normal], or [] if it misses it.
+static func _hull_face(node: Node3D, a: Vector3, b: Vector3) -> Array:
+	for c in node.get_children():
+		if not (c is CollisionShape3D and (c as CollisionShape3D).shape is BoxShape3D):
+			continue
+		var cs := c as CollisionShape3D
+		var xf: Transform3D = cs.global_transform
+		var inv: Transform3D = xf.affine_inverse()
+		var la: Vector3 = inv * a
+		var ld: Vector3 = inv * b - la
+		var h: Vector3 = (cs.shape as BoxShape3D).size * 0.5
+		var t0 := -INF
+		var t1 := INF
+		var ax := -1
+		for i in 3:
+			if absf(ld[i]) < 1e-9:
+				if absf(la[i]) > h[i]:
+					return []
+				continue
+			var ta: float = (-h[i] - la[i]) / ld[i]
+			var tb: float = (h[i] - la[i]) / ld[i]
+			if ta > tb:
+				var sw := ta
+				ta = tb
+				tb = sw
+			if ta > t0:
+				t0 = ta
+				ax = i
+			t1 = minf(t1, tb)
+		if t0 > t1 or t1 < 0.0 or ax < 0:
+			return []
+		var ln := Vector3.ZERO
+		ln[ax] = -signf(ld[ax])
+		return [xf * (la + ld * maxf(t0, 0.0)), (xf.basis * ln).normalized()]
+	return []
 
 ## An explosive round's burst: the real thing, or only the look of it.
 func _he(at: Vector3, size: float, d: float) -> void:

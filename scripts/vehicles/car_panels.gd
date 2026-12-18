@@ -97,7 +97,7 @@ func _build(paint: Color) -> void:
 	var belt: float = d["belt"]
 	var front: float = -float(d["len"]) * 0.5
 	for sx in [-1.0, 1.0]:
-		var at := Vector3(sx * (_hw - 0.26), belt - 0.27, front + 0.005)
+		var at := Vector3(sx * (_hw - 0.26), float(d.get("lamp_y", belt - 0.27)), front + 0.005)
 		var st := MeshKit.begin()
 		MeshKit.box(st, Vector3(0.34, 0.10, 0.012), Vector3.ZERO)
 		var lens := MeshKit.mi(MeshKit.finish(st, _lens_mat(false, false)), "Lamp")
@@ -484,21 +484,27 @@ static func prompt_for(w: Node3D, n: Node) -> String:
 	var part: Array = []
 	var lids: CarLids = null
 	var shut := true
+	var of_style := ""
 	if n is Tank:
 		var cp := of(n)
 		if cp == null:
 			return ""
 		part = cp.part_at(cp.to_local(w.global_position))
 		lids = cp._lids()
+		of_style = cp.style
 		shut = String(part[0]) == "door" and not cp.door_open(int(part[1]))
 	elif n is MeshInstance3D and n.has_meta("street_car"):
 		var mi := n as MeshInstance3D
-		part = part_for(String((mi.get_meta("street_car") as Array)[0]), mi, mi.to_local(w.global_position))
+		of_style = String((mi.get_meta("street_car") as Array)[0])
+		part = part_for(of_style, mi, mi.to_local(w.global_position))
 		lids = mi.get_node_or_null("Lids") as CarLids
 	else:
 		return ""
 	var what: String = String(part[0])
 	if what != "door":
 		var nm: String = what.replace("boot", "boot lid")
+		if of_style == "lorry":
+			# a cab-over's engine is behind a hatch, and a box has a shutter
+			nm = {"bonnet": "engine hatch", "boot": "shutter"}.get(what, nm)
 		return "U   %s the %s" % ["shut" if lids != null and lids.is_open(what) else "open", nm]
 	return "U   open the door" if shut else "U   get in"
