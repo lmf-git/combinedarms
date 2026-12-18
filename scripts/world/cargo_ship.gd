@@ -112,7 +112,7 @@ var _fid := -1
 signal moved(xf: Transform3D)
 ## What is carried with her when it is aboard: see `_move_to`.
 const RIDERS := ["walkers", "infantry", "grenades", "ragdolls", "pickups", "bullet_hole",
-	"pools", "shells"]
+	"pools", "shells", "cases"]
 var _wake: Array = []
 ## Thick walls: everything solid here, for the mission to take away (`gone`).
 var _boxes: PackedInt32Array = PackedInt32Array()

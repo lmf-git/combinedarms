@@ -2063,6 +2063,9 @@ class Case extends Node3D:
 	func _ready() -> void:
 		if frame == null:
 			top_level = true
+			# loose in the world: a ship it lands on carries it (her
+			# `RIDERS`), or it hangs where her deck was as she rolls and turns
+			add_to_group("cases")
 		reset_physics_interpolation()
 
 	func _physics_process(delta: float) -> void:

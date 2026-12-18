@@ -362,6 +362,40 @@ func setup_deck_start() -> void:
 	Sim.report("On catapult %d. Full power and hold it to launch." % (StartSpot.cat + 1), Sim.Ev.INFO)
 	Sim.report("Gear up with G once you are climbing away.", Sim.Ev.INFO)
 
+## The chart under the ship you start in now, on the way in, rather than
+## whenever the view first got far enough from the field to notice: she can
+## be a couple of hundred kilometres out, and the ground and the sea there
+## were the far edge of a chart built for the runway. One rebuild here,
+## before the satellite view comes down to her, not a stall at the end of it
+## -- for the carrier and the amphibious ship too, which came down onto a
+## ship and a sea still being built the first time.
+func _chart_onto(n: Node3D) -> void:
+	if not is_instance_valid(n) or not Sim.globe:
+		return
+	var sp: Vector3 = n.global_position
+	if Vector2(sp.x, sp.z).length() > 5000.0:
+		world.chart_follow.rechart(Sim.chart_to_dir(sp.x, sp.z))
+
+## A place on the field's flight line, `x` and `z` as the field was laid out
+## in the chart the world was built on, as it is in the chart now: nose west
+## as the line is parked, on the apron, `lift` over it. The hangar's view of
+## the planet moves the chart to whatever it is held over -- the fleet, for a
+## ship -- and the line laid at the old numbers stood a few hundred metres
+## over the sea beside her, and fell into it.
+func _on_ramp(x: float, z: float, lift: float) -> Transform3D:
+	var b := Vector3(x, 0.0, z)
+	var p: Vector3 = Sim.boot_affine(b) * b
+	var yaw: Basis = Basis(Vector3.UP, deg_to_rad(-90.0) + _ramp_turn())
+	var up: Vector3 = Sim.up_at(p) if Sim.globe else Vector3.UP
+	return Transform3D(Basis(Quaternion(Vector3.UP, up)) * yaw,
+		Vector3(p.x, world._apron_y(p.x, p.z) + lift, p.z))
+
+## How far the field's axes are turned in the chart now from the chart it was
+## laid out in: nothing, while the chart is that one.
+func _ramp_turn() -> float:
+	var bx: Vector3 = Sim.boot_affine(Vector3(150.0, 0.0, -300.0)).basis.x
+	return atan2(-bx.z, bx.x)
+
 ## `quiet` is the race: the flight line and the car, and nothing else -- no
 ## vehicle park (whose ASAT launcher put a constellation up) and nobody's kit
 ## abroad (which stood a hostile SAM site in range of the course).
@@ -372,9 +406,7 @@ func setup_ramp(quiet := false) -> void:
 		if row[i][0] == Sim.selected_jet:
 			idx = i
 	var slot: Array = row[idx]
-	world.player.global_transform = Transform3D(Basis(Vector3.UP, deg_to_rad(-90.0)),
-		Vector3(150.0, world._apron_y(150.0, float(slot[1])) + world._stance(world.player.spec),
-			float(slot[1])))
+	world.player.global_transform = _on_ramp(150.0, float(slot[1]), world._stance(world.player.spec))
 	world.player.gear_down = true
 	world.player.gear_anim = 1.0
 	world.player.throttle = 0.0
@@ -394,9 +426,7 @@ func setup_ramp(quiet := false) -> void:
 		j.name = "Parked %s" % row[i][0]
 		j.active = false
 		world.add_child(j)
-		j.global_transform = Transform3D(Basis(Vector3.UP, deg_to_rad(-90.0)),
-			Vector3(150.0, world._apron_y(150.0, float(row[i][1])) + world._stance(j.spec),
-				float(row[i][1])))
+		j.global_transform = _on_ramp(150.0, float(row[i][1]), world._stance(j.spec))
 		j.gear_down = true
 		j.gear_anim = 1.0
 		j.set_canopy(true, true)
@@ -429,8 +459,9 @@ func setup_ramp(quiet := false) -> void:
 		# Twenty-four metres apart, not fifteen: an ASAT launcher is over
 		# fourteen metres long and a Patriot not much less, so at the old
 		# spacing the long vehicles sat almost nose to tail.
-		lot.append(world._spawn_tank(Vector3(196.0, 0, -424.0 - i * 24.0),
-			deg_to_rad(-90.0), 0, garage[i]))
+		var lt: Transform3D = _on_ramp(196.0, -424.0 - i * 24.0, 0.0)
+		lot.append(world._spawn_tank(lt.origin,
+			deg_to_rad(-90.0) + _ramp_turn(), 0, garage[i]))
 	_apron_count = garage.size()
 	if not abroad.is_empty():
 		deploy_abroad(abroad)
@@ -441,10 +472,12 @@ func setup_ramp(quiet := false) -> void:
 	if world._ship_kind == "carrier":
 		world._ship_kind = ""
 		world.crew.enter_carrier()
+		_chart_onto(world.carrier)
 		return
 	if world._ship_kind == "amphib":
 		world._ship_kind = ""
 		world.crew.enter_carrier(world.amphib)
+		_chart_onto(world.amphib)
 		return
 	if world._ship_kind != "":
 		# put the captain on a ship of the chosen type rather than on the ramp
@@ -467,9 +500,7 @@ func setup_ramp(quiet := false) -> void:
 		# were the far edge of a chart built for the runway. One rebuild here,
 		# before the satellite view comes down to her, not a stall at the end
 		# of it.
-		var sp: Vector3 = pick.global_position
-		if Sim.globe and Vector2(sp.x, sp.z).length() > 5000.0:
-			world.chart_follow.rechart(Sim.chart_to_dir(sp.x, sp.z))
+		_chart_onto(pick)
 		return
 	if world.arty_test != "" and world._drive_kind == "":
 		world._drive_kind = world.arty_test

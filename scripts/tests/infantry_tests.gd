@@ -71,6 +71,8 @@ func parse_arg(a: String) -> bool:
 		_ladder_fall = true
 	elif a == "--ruintest":
 		_wreck_test = true
+	elif a == "--hangtest":
+		_hang_test = true
 	elif a == "--mortartest":
 		_mortar_test = true
 	elif a == "--rigtest":
@@ -9604,5 +9606,48 @@ func _ride_end_run() -> void:
 		if world.get_viewport().get_camera_3d() != w.cam:
 			bad.append("%s: never given back" % id)
 	print("[rideend] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --hangtest
+## A hole blown in the foot of a ruin's wall: what was over it comes down,
+## with nothing above a ruin's walls to hang from. --preset=ground:foot --hangtest
+var _hang_test := false
+
+func tick_hang_test() -> void:
+	if not _hang_test or not is_instance_valid(world.cqb):
+		return
+	_hang_test = false
+	var ts: TownSet = world.cqb.dressing
+	if ts.ruin_shells.is_empty():
+		print("[hang] RESULT: FAILED -- no ruin in town")
+		world.get_tree().quit()
+		return
+	var sh: BuildingShell = ts.ruin_shells[0]
+	# its longest full-height wall
+	var wall: Array = []
+	for p in (sh.storeys[0] as Dictionary)["parts"]:
+		var ps: Vector3 = p[0]
+		if ps.y > 3.0 and (wall.is_empty() or maxf(ps.x, ps.z) > maxf((wall[0] as Vector3).x, (wall[0] as Vector3).z)):
+			wall = p
+	var mid: Vector3 = wall[1]
+	var sz: Vector3 = wall[0]
+	var along := Vector3(1, 0, 0) if sz.x >= sz.z else Vector3(0, 0, 1)
+	var L: float = maxf(sz.x, sz.z)
+	# its foot cut through, end to end, a small charge at a time
+	var u: float = -L * 0.5 + 0.3
+	while u < L * 0.5:
+		sh.blast(sh.frame * (Vector3(mid.x, 0.35, mid.z) + along * u), 0.6)
+		u += 0.8
+	await world.get_tree().physics_frame
+	var f: Dictionary = BuildingShell._frac_of(wall)
+	var up := 0
+	if not f.is_empty():
+		for c in f["ch"]:
+			if bool(c[0]):
+				up += 1
+	print("[hang] ruin wall %.1f m cut through at the foot: broken up %s, %d pieces still up" % [
+		L, str(not f.is_empty()), up])
+	print("[hang] RESULT: %s" % ("ok" if not f.is_empty() and up == 0 else "FAILED"))
 	world.get_tree().quit()
 #endregion

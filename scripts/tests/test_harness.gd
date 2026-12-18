@@ -257,6 +257,10 @@ func tick_main(delta: float) -> bool:
 		return true
 	if weapon_tests.tick_wave(delta):
 		return true
+	if naval_tests.tick_stairshot(delta):
+		return true
+	if naval_tests.tick_retake(delta):
+		return true
 	if naval_tests.tick_conn(delta):
 		return true
 	if weapon_tests.tick_mp(delta):
@@ -401,6 +405,7 @@ func tick_after_street(delta: float) -> void:
 	streak_tests.tick_heli_streak(delta)
 	infantry_tests.tick_ladder_fall()
 	infantry_tests.tick_wreck_test()
+	infantry_tests.tick_hang_test()
 	infantry_tests.tick_mortar_test()
 	infantry_tests.tick_rig_test()
 	infantry_tests.tick_facade_test()

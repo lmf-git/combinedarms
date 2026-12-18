@@ -1131,6 +1131,16 @@ func tick_spawn(delta: float) -> bool:
 		world.get_tree().quit()
 		return false
 	var id: String = SPAWN_TRY[_spawn_i]
+	# A ship is put in deep water in front of him, and refused inland -- which
+	# the ramp is: down on the nearest shore first, looking out to sea, and
+	# a turn later for the ship.
+	if id.begins_with("sea:") and not _spawn_ashore:
+		_spawn_ashore = true
+		_spawn_t -= 3.0
+		if not _to_shore():
+			print("[spawn] %s: FAILED — no shore found to stand on" % id)
+			_spawn_i += 1
+		return false
 	_spawn_i += 1
 	var before := {}
 	for n in world.get_tree().get_nodes_in_group("boardable"):
@@ -1151,6 +1161,33 @@ func tick_spawn(delta: float) -> bool:
 	var gy: float = Sim.height_at(got.global_position.x, got.global_position.z)
 	print("[spawn] %s: %s, %.0f m off, %.0f m ahead, %.1f m over the ground" % [
 		id, got.name, d, ahead, got.global_position.y - gy])
+	return false
+
+var _spawn_ashore := false
+
+## Him on the shore nearest the field, facing the deep water off it: from the
+## nearest deep water back toward where he was, to the first dry ground.
+func _to_shore() -> bool:
+	var me: Vector3 = world.walker.global_position
+	var deep: Vector3 = world.fleet_yard.deep_water(me)
+	if deep.x == INF or Sim.height_at(deep.x, deep.z) > Sim.sea_at(deep.x, deep.z) - 40.0:
+		return false
+	var back := Vector3(me.x - deep.x, 0.0, me.z - deep.z)
+	var run: float = back.length()
+	back = back / maxf(run, 1.0)
+	var p: Vector3 = deep
+	var s := 0.0
+	while s < run:
+		var q: Vector3 = p + back * 25.0
+		if Sim.height_at(q.x, q.z) > Sim.sea_at(q.x, q.z) + 0.5:
+			# a step back inland off the water's edge, facing out over it
+			world.crew.spawn_walker(Vector3(q.x, Sim.height_at(q.x, q.z) + 0.1, q.z))
+			world.walker.yaw = atan2(back.x, back.z)
+			print("[spawn] on the shore, %.0f km from the ramp" % [
+				Vector2(q.x - me.x, q.z - me.z).length() * 0.001])
+			return true
+		p = q
+		s += 25.0
 	return false
 #endregion
 

@@ -322,11 +322,30 @@ func _flight_deck() -> void:
 	for v in DECK_POLY:
 		poly.append(v)
 	var st := MeshKit.begin()
-	var th := PackedFloat32Array()
-	th.resize(poly.size())
-	th.fill((DECK_Y - DECK_UNDER) * 0.5)
-	MeshKit.prism(st, poly, Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0), th,
-		Vector3(0.0, (DECK_Y + DECK_UNDER) * 0.5, 0.0))
+	# Drawn in four pieces round the hole the island's stair comes up through,
+	# as its solid is: drawn whole, the stair from the hangar climbed into a
+	# deck with no way through it to be seen, the hole there only to walk.
+	var wind: float = _wound(poly)
+	var far := 200.0
+	var hx0: float = HOLE_DECK[0]
+	var hz0: float = HOLE_DECK[1]
+	var hx1: float = HOLE_DECK[2]
+	var hz1: float = HOLE_DECK[3]
+	for r in [Rect2(-far, -far, hx0 + far, far * 2.0), Rect2(hx1, -far, far, far * 2.0),
+			Rect2(hx0, -far, hx1 - hx0, hz0 + far), Rect2(hx0, hz1, hx1 - hx0, far)]:
+		var rp := PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end,
+			Vector2(r.position.x, r.end.y)])
+		for piece in Geometry2D.intersect_polygons(poly, rp):
+			var pc: PackedVector2Array = piece
+			if pc.size() < 3:
+				continue
+			if _wound(pc) * wind < 0.0:
+				pc.reverse()
+			var th := PackedFloat32Array()
+			th.resize(pc.size())
+			th.fill((DECK_Y - DECK_UNDER) * 0.5)
+			MeshKit.prism(st, pc, Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0), th,
+				Vector3(0.0, (DECK_Y + DECK_UNDER) * 0.5, 0.0))
 	add_child(MeshKit.mi(MeshKit.finish(st, kit.mats["flight"]), "Deck"))
 	# solid under the surface, round the island stair's hole
 	var z := -HALF_LEN
@@ -371,6 +390,14 @@ func _flight_deck() -> void:
 	spots["bow"] = Vector3(0.0, DECK_Y, -105.0)
 	spots["deck_aft"] = Vector3(0.0, DECK_Y, 110.0)
 
+## Which way an outline is wound: the sign of its area.
+static func _wound(p: PackedVector2Array) -> float:
+	var a := 0.0
+	for i in p.size():
+		var j: int = (i + 1) % p.size()
+		a += p[i].x * p[j].y - p[j].x * p[i].y
+	return a
+
 ## A painted ring on the deck.
 func _paint_ring(c: Vector3, r: float, w: float) -> void:
 	for k in 24:
@@ -404,7 +431,12 @@ func _hangar() -> void:
 	kit.solid("inside", -x - 0.4, fy, z1, x + 0.4, DECK_UNDER, z1 + 0.4)
 	var fz: float = z0 + 2.0
 	while fz < z1:
-		kit.vis("deckhead", -x, DECK_UNDER - 0.6, fz - 0.2, x, DECK_UNDER, fz + 0.2)
+		if fz + 0.2 > HOLE_DECK[1] and fz - 0.2 < HOLE_DECK[3]:
+			# not across the stair's way up through the deck
+			kit.vis("deckhead", -x, DECK_UNDER - 0.6, fz - 0.2, HOLE_DECK[0], DECK_UNDER, fz + 0.2)
+			kit.vis("deckhead", HOLE_DECK[2], DECK_UNDER - 0.6, fz - 0.2, x, DECK_UNDER, fz + 0.2)
+		else:
+			kit.vis("deckhead", -x, DECK_UNDER - 0.6, fz - 0.2, x, DECK_UNDER, fz + 0.2)
 		fz += 5.0
 	for lx in [-7.0, 0.0, 7.0]:
 		var lz: float = z0 + 5.0
@@ -444,6 +476,15 @@ func _vehicle_deck() -> void:
 		_rail_x(z1 + 0.05, minf(sx * (RAMP_W + 0.2), sx * WELL_X), maxf(sx * (RAMP_W + 0.2), sx * WELL_X), fy)
 	# its ends: forward, and aft the well, which it looks down into
 	kit.solid("inside", -x - 0.4, fy, z0 - 0.4, x + 0.4, WELL_TOP, z0)
+	# Its sides, and its deckhead where the hangar's floor is not over it.
+	# The hull round it is solid but was never drawn, and the hull's own
+	# skin is not seen from inside: the deck was open to the sea both sides.
+	for sx in [-1.0, 1.0]:
+		kit.solid("inside", sx * x, fy - 0.4, z0 - 0.4, sx * (x + 0.4), WELL_TOP, WELL_Z.x)
+		# and aft, across from it to the well's wing wall, where the well begins
+		kit.vis("inside", sx * (WING_X + 0.3), fy, WELL_Z.x, sx * (x + 0.4), WELL_TOP, WELL_Z.x + 0.3)
+	kit.vis("inside", -x - 0.4, WELL_TOP, z0 - 0.4, x + 0.4, WELL_TOP + 0.4, HANGAR_Z.x)
+	kit.vis("inside", -x - 0.4, WELL_TOP, HANGAR_Z.y, x + 0.4, WELL_TOP + 0.4, WELL_Z.x + 0.3)
 	# vehicles parked in rows: trucks and light armour, boxes their size
 	var rows := [[-8.0, -66.0], [-8.0, -54.0], [-8.0, -42.0], [0.0, -66.0], [0.0, -54.0],
 		[8.0, -66.0], [8.0, -54.0], [8.0, -30.0], [-8.0, -18.0]]
@@ -491,6 +532,10 @@ func _well() -> void:
 			fz += 9.0
 		plan.floor_rect(minf(sx * (x + 0.35), sx * (WING_X - 0.2)), z0 - 0.2,
 			maxf(sx * (x + 0.35), sx * (WING_X - 0.2)), z1 - 3.2, VEH_Y)
+	# The deckhead itself, over the dock and the walkways: the hull over it
+	# is solid to walk into but was never drawn, and from the dock floor the
+	# sky showed over the wing walls.
+	kit.vis("deckhead", -WING_X - 0.3, WELL_TOP, z0 - 2.0, WING_X + 0.3, WELL_TOP + 0.3, z1)
 	# the deckhead over the dock, its frames and its lights
 	var fz2: float = z0 + 2.0
 	while fz2 < z1:
@@ -577,7 +622,11 @@ func _island() -> void:
 	# its base on the flight deck: the door out to port, the stair up
 	# through the deck from the hangar coming up inside it, against the
 	# port wall
-	kit.vis("tile", x0, DECK_Y, z0, x1, DECK_Y + 0.04, z1)
+	# (its floor round the stair's hole, not over it)
+	kit.vis("tile", x0, DECK_Y, z0, x1, DECK_Y + 0.04, HOLE_DECK[1])
+	kit.vis("tile", x0, DECK_Y, HOLE_DECK[3], x1, DECK_Y + 0.04, z1)
+	kit.vis("tile", x0, DECK_Y, HOLE_DECK[1], HOLE_DECK[0], DECK_Y + 0.04, HOLE_DECK[3])
+	kit.vis("tile", HOLE_DECK[2], DECK_Y, HOLE_DECK[1], x1, DECK_Y + 0.04, HOLE_DECK[3])
 	kit.wall_z("haze", x0, z0, z1, DECK_Y, L1 - 0.3, [_door(8.5), _win(-1.0)], t)
 	kit.wall_z("haze", x1, z0, z1, DECK_Y, L1 - 0.3, [_win(0.0), _win(10.0)], t)
 	kit.wall_x("haze", z0, x0, x1, DECK_Y, L1 - 0.3, [_win(13.0)], t)
@@ -694,6 +743,9 @@ func _place_craft(c: LandingCraft, k: String, at: Vector3) -> void:
 	if not is_inside_tree():
 		c.free()
 		return
+	# her frame as she is now: the chart may have moved her since she was
+	# built (`ChartFollow.rechart`), and her own tick has not read it back yet
+	resync()
 	get_parent().add_child(c)
 	# turned to face her stern: its heading is measured as hers is
 	c.setup(k, frame * at, wrapf(heading + PI, -PI, PI), self)

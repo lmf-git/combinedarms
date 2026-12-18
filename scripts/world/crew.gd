@@ -487,8 +487,18 @@ func leave_carrier() -> void:
 	world.hud.carrier = null
 	world.stow_pod()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	# put the captain down on his own flight deck
-	spawn_walker(v.spot("deck_island") + Vector3(0.0, 0.3, 0.0))
+	# The captain stands back from the helm on his own bridge, where U gives
+	# her back to him: put down on the flight deck, the helm was two decks up
+	# the island's stairs and nothing anywhere said so -- the conn handed over
+	# looked like a conn that could not be had again. The stairs down to the
+	# deck are behind him.
+	Sim.block_until_released([&"interact"])
+	if v.has_spot("helm") and v.has_spot("bridge"):
+		var helm: Vector3 = v.spot("helm")
+		var back: Vector3 = v.spot("bridge") - helm
+		spawn_walker(helm + back.normalized() * 1.0 + v.frame.basis.y * 0.1)
+	else:
+		spawn_walker(v.spot("deck_island") + Vector3(0.0, 0.3, 0.0))
 
 ## Into a landing craft (`LandingCraft`): out of the amphibious ship's well,
 ## or wherever it has been left. Driven from a camera behind it; U gets out

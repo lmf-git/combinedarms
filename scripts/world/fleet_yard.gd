@@ -47,15 +47,17 @@ func _init(w: World) -> void:
 
 ## The same search, but only a little way out: for a berth inside a formation
 ## that has already been anchored in deep water.
-func deep_water_near(at: Vector3, rings: int) -> Vector3:
-	if Sim.height_at(at.x, at.z) < Sim.sea_at(at.x, at.z) - 40.0:
+## `depth` is how much water is wanted under the surface: forty metres unless
+## the caller knows what it is floating.
+func deep_water_near(at: Vector3, rings: int, depth := 40.0) -> Vector3:
+	if Sim.height_at(at.x, at.z) < Sim.sea_at(at.x, at.z) - depth:
 		return at
 	for ring in range(1, rings + 1):
 		var r: float = float(ring) * 600.0
 		for bi in 10:
 			var a: float = TAU * (float(bi) / 10.0 + float(ring) * 0.17)
 			var p := Vector3(at.x + cos(a) * r, at.y, at.z + sin(a) * r)
-			if Sim.height_at(p.x, p.z) < Sim.sea_at(p.x, p.z) - 40.0:
+			if Sim.height_at(p.x, p.z) < Sim.sea_at(p.x, p.z) - depth:
 				return p
 	return at
 

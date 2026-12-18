@@ -2761,7 +2761,7 @@ var _air_held := false
 const AIR_REST_AFTER := 2.0
 
 func _rest_on_ramp(delta: float) -> void:
-	var may: bool = get("active") == false and not bool(get("unattended")) and on_ground \
+	var may: bool = get("active") == false and get("unattended") != true and on_ground \
 		and throttle <= 0.0 and cat_state == "" and not ghost
 	if may and not _air_held:
 		var p: Vector3 = global_position

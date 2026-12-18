@@ -32,7 +32,7 @@ var rough := 0.6
 var _jolt := Vector2(-100.0, 0.0)
 var _cloud: MeshInstance3D = null
 const RIDERS := ["walkers", "infantry", "grenades", "ragdolls", "pickups", "bullet_hole",
-	"pools", "shells"]
+	"pools", "shells", "cases"]
 const TAS := 230.0
 
 const HALF_W := 2.6

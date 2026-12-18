@@ -368,8 +368,10 @@ func blast(at: Vector3, r: float) -> int:
 		for p in s["parts"]:
 			if bool(p[3]) and String(p[4]) == "stair" and _dist(lp, p[0], p[1]) < r * 0.7:
 				stairs_hit = true
+			# (a ruin has no block: its id is -1, which is also the id of
+			# every wall of it once broken up, and those were passed over)
 			if not bool(p[3]) or not (String(p[4]) in ["wall", "inner", "roof", "slab", "furn"]) \
-					or int(p[2]) == block_id:
+					or (block_id >= 0 and int(p[2]) == block_id):
 				continue
 			var dd: float = _dist(lp, p[0], p[1])
 			var walling: bool = String(p[4]) in ["wall", "inner"]
@@ -396,6 +398,9 @@ func blast(at: Vector3, r: float) -> int:
 			_draw(k)
 			if k > 0:
 				_unglaze(k, lp, r + 3.0)
+	if gone > 0:
+		# what the blast took out from under or over the walls round it
+		_unhang(lp, r, world)
 	_lumps_left = 1 << 20
 	if stairs_hit:
 		_break_core()
@@ -1129,18 +1134,29 @@ func _knock_out(p: Array, f: Dictionary, ci: int, world: Node, push: Vector3, lu
 	Effects.dust(world, at, 0.8)
 	Sfx.play_at(world, "impact_hard", at, 2.0, randf_range(0.5, 0.7), 120.0)
 
-## Pieces with nothing joining them, through the pieces round them, to the
-## floor or the ceiling -- the bottom row stands on the one, the top row is
-## built into the other -- fall out.
+## Pieces with nothing joining them, through the pieces round them, to
+## something standing under them or built in over them fall out. The bottom
+## row stands on whatever is under it -- the ground, a slab, the wall below --
+## and the top row is held by whatever is over it: a slab, the roof, the
+## block. A ruin has nothing over its walls, so a wall eaten away at the foot
+## comes down; it used to hang from a ceiling that was never there.
 func _crumble(p: Array, f: Dictionary, world: Node) -> int:
 	var ch: Array = f["ch"]
 	var nu: int = f["nu"]
 	var nv: int = f["nv"]
+	var size: Vector3 = p[0]
+	var mid: Vector3 = p[1]
+	var lo: float = mid.y - size.y * 0.5
+	var hi: float = mid.y + size.y * 0.5
+	var near: Array = _near_parts(p, mid, size)
 	var held := {}
 	var todo: Array = []
 	for ci in ch.size():
 		var j: int = int(ch[ci][5])
-		if bool(ch[ci][0]) and (j == 0 or j == nv - 1):
+		if not bool(ch[ci][0]) or (j != 0 and j != nv - 1):
+			continue
+		var r: Rect2 = _piece_rect(p, f, ci)
+		if (j == 0 and _bears(lo, r, false, near)) or (j == nv - 1 and _bears(hi, r, true, near)):
 			held[ci] = true
 			todo.append(ci)
 	while not todo.is_empty():
@@ -1157,6 +1173,122 @@ func _crumble(p: Array, f: Dictionary, world: Node) -> int:
 	if nu > 0 and n > 0:
 		Effects.dust(world, frame * (p[1] as Vector3), 1.2)
 	return n
+
+## How near, up or down, a face has to be to rest on or hold another.
+const BEAR_GAP := 0.3
+
+## A part's footprint across the ground, in the building's frame.
+static func _rect_xz(size: Vector3, mid: Vector3) -> Rect2:
+	return Rect2(mid.x - size.x * 0.5, mid.z - size.z * 0.5, size.x, size.z)
+
+## Piece `ci`'s footprint across the ground.
+static func _piece_rect(p: Array, f: Dictionary, ci: int) -> Rect2:
+	var m: Vector3 = _piece_mid(p, f, ci)
+	var t: float = float(f["T"])
+	var du: float = float(f["du"])
+	return _rect_xz(Vector3(du, 0.0, t) if bool(f["is_x"]) else Vector3(t, 0.0, du), m)
+
+## What might hold up or stand on `p`: every standing box -- a part, or each
+## standing piece of one broken up -- that reaches its foot or its top and
+## is over or under it. [lo, hi, footprint] each. Found once, for every
+## piece of `p` to be tried against.
+func _near_parts(p: Array, mid: Vector3, size: Vector3) -> Array:
+	var lo: float = mid.y - size.y * 0.5
+	var hi: float = mid.y + size.y * 0.5
+	var foot: Rect2 = _rect_xz(size, mid).grow(0.05)
+	var out: Array = []
+	for s in storeys:
+		for q in (s as Dictionary)["parts"]:
+			if q == p or not bool(q[3]) or String(q[4]) == "furn":
+				continue
+			var qs: Vector3 = q[0]
+			var qm: Vector3 = q[1]
+			var qlo: float = qm.y - qs.y * 0.5
+			var qhi: float = qm.y + qs.y * 0.5
+			# reaching neither the foot nor the top
+			if not ((qlo < lo + BEAR_GAP and qhi > lo - BEAR_GAP)
+					or (qlo < hi + BEAR_GAP and qhi > hi - BEAR_GAP)):
+				continue
+			if not _rect_xz(qs, qm).intersects(foot):
+				continue
+			var qf: Dictionary = _frac_of(q)
+			if qf.is_empty():
+				out.append([qlo, qhi, _rect_xz(qs, qm)])
+				continue
+			var dv: float = float(qf["dv"])
+			for ci in (qf["ch"] as Array).size():
+				if not bool(qf["ch"][ci][0]):
+					continue
+				var pm: Vector3 = _piece_mid(q, qf, ci)
+				out.append([pm.y - dv * 0.5, pm.y + dv * 0.5, _piece_rect(q, qf, ci)])
+	return out
+
+## Does anything bear on a face at height `y` over `r` (the building's
+## frame): with `up`, something over it holding it; else something under it
+## for it to stand on. Boxes beside it, sharing only an edge, are neither.
+func _bears(y: float, r: Rect2, up: bool, near: Array) -> bool:
+	if up:
+		# the block, over what has been built of it
+		if not is_ruin and not upper and not Obstacles.gone(block_id) and y >= _built_top - BEAR_GAP:
+			return true
+	elif y <= _gfy + BEAR_GAP:
+		# the ground
+		return true
+	for b in near:
+		var blo: float = b[0]
+		var bhi: float = b[1]
+		if up:
+			if blo > y + BEAR_GAP or bhi < y + 0.05:
+				continue
+		elif bhi < y - BEAR_GAP or blo > y - 0.05:
+			continue
+		var x: Rect2 = r.intersection(b[2])
+		if x.size.x > 0.05 and x.size.y > 0.05:
+			return true
+	return false
+
+## Is whole part `p` neither standing on anything nor held from over it?
+func _hangs(p: Array) -> bool:
+	var size: Vector3 = p[0]
+	var mid: Vector3 = p[1]
+	var near: Array = _near_parts(p, mid, size)
+	var r: Rect2 = _rect_xz(size, mid)
+	return not _bears(mid.y - size.y * 0.5, r, false, near) \
+		and not _bears(mid.y + size.y * 0.5, r, true, near)
+
+## After a blast: any wall near it left with nothing under it and nothing
+## over it -- a bay, or the pieces of a broken-up one -- comes down, and
+## whatever that leaves hanging after it. Only near the blast: nothing far
+## from it has lost what it stood on.
+func _unhang(lp: Vector3, r: float, world: Node) -> void:
+	var reach: float = r + 4.0
+	for _pass in 4:
+		var any := false
+		for k in storeys.size():
+			var s: Dictionary = storeys[k]
+			var changed := false
+			for p in s["parts"]:
+				if not bool(p[3]) or not (String(p[4]) in ["wall", "inner"]):
+					continue
+				if _dist(lp, p[0], p[1]) > reach:
+					continue
+				var f: Dictionary = _frac_of(p)
+				if not f.is_empty():
+					if _crumble(p, f, world) > 0:
+						changed = true
+						if _frac_up(p) <= 0.0:
+							p[3] = false
+					continue
+				if _hangs(p):
+					_kill_part(p)
+					_rubble(world, p[0], p[1], lp)
+					changed = true
+			if changed:
+				any = true
+				_grids.erase(k)
+				_draw(k)
+		if not any:
+			return
 
 ## After pieces have gone out of storey `k`'s part `p`: the part is down if
 ## none of it is left, the storey is drawn again, its routes are worked out

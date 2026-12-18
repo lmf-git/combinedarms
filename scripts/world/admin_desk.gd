@@ -222,8 +222,14 @@ func spawn_ahead(id: String) -> void:
 		return
 	if id.begins_with("sea:"):
 		var want: Vector3 = me + fwd * 400.0
-		var sea: Vector3 = world.fleet_yard.deep_water_near(want, 4)
-		if Sim.height_at(sea.x, sea.z) > Sim.sea_at(sea.x, sea.z) - 40.0:
+		# Water enough for her own keel, and some under it: forty metres for
+		# everything, as the fleet's anchorage asks, was four kilometres out
+		# off an ordinary shelving shore, and no ship could be put in front of
+		# anybody standing on a beach.
+		var kd: Dictionary = Ship.KINDS.get(id.substr(4), {})
+		var need: float = maxf(float(kd.get("draught", 10.0)) * 2.0 + 4.0, 12.0)
+		var sea: Vector3 = world.fleet_yard.deep_water_near(want, 6, need)
+		if Sim.height_at(sea.x, sea.z) > Sim.sea_at(sea.x, sea.z) - need:
 			# no sea within a few kilometres: a ship two hundred kilometres off
 			# is not in front of anybody
 			Sim.report("no deep water near enough for a ship — stand on a shore or a quay",

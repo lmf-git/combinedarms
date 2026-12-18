@@ -31,6 +31,10 @@ func parse_arg(a: String) -> bool:
 		_carrier_test = true
 	elif a == "--amphibtest":
 		_amphib_test = true
+	elif a.begins_with("--stairshot="):
+		_stair_dir = a.substr(12)
+	elif a == "--retaketest":
+		_retake_test = true
 	elif a == "--conntest":
 		_conn_test = true
 	elif a == "--fleetfire":
@@ -1152,6 +1156,120 @@ func _run_amphib_test() -> void:
 		_am("  FAIL: %s" % b)
 	_am("RESULT: %s" % ("ok" if bad.is_empty() else "FAILED"))
 	world.get_tree().quit()
+#endregion
+
+
+#region --stairshot
+## Pictures inside the amphibious ship: up her stairs, through the holes they
+## climb through, and along her hangar and vehicle deck to their sides.
+## --jet=sea:amphib --preset=free --stairshot=DIR (windowed)
+var _stair_dir := ""
+var _stair_t := 0.0
+var _stair_i := 0
+var _stair_cam: Camera3D = null
+## [name, eye, looking at], in her frame
+const STAIR_VIEWS := [
+	["climb_mid", Vector3(11.3, 18.9, 0.0), Vector3(11.3, 19.6, 8.0)],
+	["climb_top", Vector3(11.3, 21.5, 3.8), Vector3(11.3, 21.8, 10.0)],
+	["island_down", Vector3(13.8, 22.8, 9.0), Vector3(11.3, 20.0, 1.0)],
+	["veh_climb", Vector3(11.3, 10.5, 19.0), Vector3(11.3, 13.3, 11.0)],
+	["veh_aft", Vector3(0.0, 9.5, 10.0), Vector3(0.0, 8.0, 40.0)],
+	["veh_stbd", Vector3(0.0, 9.0, -10.0), Vector3(12.5, 9.0, -30.0)],
+	["well_side", Vector3(0.0, 5.0, 60.0), Vector3(-9.0, 6.0, 80.0)],
+]
+
+func tick_stairshot(delta: float) -> bool:
+	if _stair_dir == "":
+		return false
+	var v: Vessel = world.amphib
+	if not is_instance_valid(v):
+		return false
+	_stair_t += delta
+	if _stair_t < 4.0:
+		return false
+	if _stair_cam == null:
+		DirAccess.make_dir_recursive_absolute(_stair_dir)
+		_stair_cam = Camera3D.new()
+		_stair_cam.fov = 75.0
+		_stair_cam.near = 0.05
+		world.add_child(_stair_cam)
+		if is_instance_valid(world.hud):
+			world.hud.visible = false
+	if _stair_i >= STAIR_VIEWS.size():
+		print("[stairshot] done")
+		world.get_tree().quit()
+		return true
+	var e: Array = STAIR_VIEWS[_stair_i]
+	var eye: Vector3 = v.frame * (e[1] as Vector3)
+	var at: Vector3 = v.frame * (e[2] as Vector3)
+	_stair_cam.global_transform = Transform3D(Basis.looking_at(at - eye, v.frame.basis.y), eye)
+	_stair_cam.current = true
+	# held there long enough to have been drawn from, then taken
+	if _stair_t > 4.6:
+		var p: String = "%s/%s.png" % [_stair_dir, e[0]]
+		world.get_viewport().get_texture().get_image().save_png(p)
+		print("[stairshot] %s" % p)
+		_stair_i += 1
+		_stair_t = 4.0
+	return false
+#endregion
+
+
+#region --retaketest
+## The conn handed over with U, and taken back: he is put down where he can
+## walk back to the helm, and at the helm U is offered and gives her back.
+## --jet=sea:amphib --retaketest (or sea:carrier)
+var _retake_test := false
+var _retake_t := 0.0
+var _retake_step := 0
+var _retake_v: Vessel = null
+
+func tick_retake(delta: float) -> bool:
+	if not _retake_test:
+		return false
+	_retake_t += delta
+	if _retake_step == 0 and _retake_t > 3.0:
+		_retake_v = world.conn
+		if not is_instance_valid(_retake_v) or not _retake_v.occupied:
+			print("[retake] RESULT: FAILED — not at a ship's conn to start with")
+			world.get_tree().quit()
+			return true
+		world.crew.leave_carrier()
+		_retake_step = 1
+		_retake_t = 0.0
+	elif _retake_step == 1 and _retake_t > 1.5:
+		var w: Walker = world.walker
+		var helm: Vector3 = _retake_v.frame * (_retake_v.spots["helm"] as Vector3)
+		print("[retake] %s: on foot %s, %.1f m from the helm, helm in a solid %s, offered %s, prompt \"%s\"" % [
+			_retake_v.display_name(), str(world.on_foot), w.global_position.distance_to(helm),
+			str(Obstacles.hit(helm + Vector3(0, 0.9, 0), 0.3) >= 0),
+			str(w.target_jet == _retake_v), w.prompt()])
+		if w.target_jet == _retake_v:
+			world.crew.board(_retake_v)
+			_retake_step = 3
+		else:
+			# walked up to it: put at the helm itself
+			world.crew.spawn_walker(helm + Vector3(0, 0.2, 0))
+			_retake_step = 2
+		_retake_t = 0.0
+	elif _retake_step == 2 and _retake_t > 1.0:
+		var w2: Walker = world.walker
+		var helm2: Vector3 = _retake_v.frame * (_retake_v.spots["helm"] as Vector3)
+		print("[retake] at the helm: %.1f m from it, %.1f m over its floor, offered %s, prompt \"%s\", hull distance %.1f, frame %s" % [
+			w2.global_position.distance_to(helm2), w2.global_position.y - helm2.y,
+			str(w2.target_jet == _retake_v), w2.prompt(), _retake_v.hull_distance(w2.global_position),
+			str(w2.frame)])
+		if w2.target_jet == _retake_v:
+			world.crew.board(_retake_v)
+		_retake_step = 3
+		_retake_t = 0.0
+	elif _retake_step == 3 and _retake_t > 1.0:
+		var ok: bool = _retake_v.occupied and world.conn == _retake_v and not world.on_foot
+		print("[retake] back at the conn: %s" % str(ok))
+		print("[retake] RESULT: %s" % ("ok" if ok else "FAILED"))
+		_retake_test = false
+		world.get_tree().quit()
+	return true
 #endregion
 
 

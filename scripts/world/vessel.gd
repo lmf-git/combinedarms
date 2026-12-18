@@ -384,6 +384,13 @@ func _stair(lo: Vector3, hi: Vector3, half_w: float) -> void:
 	var head := Vector3(hi.x, hi.y, hi.z) - dir * 0.6
 	kit.stair(lo, head, half_w, "steel")
 	kit.ramp(head, hi + dir * 0.3, half_w)
+	# the landing at its head, drawn: walked and never seen, the last metre
+	# of the flight was a black pit between the top step and the floor
+	var end: Vector3 = hi + dir * 0.3
+	if absf(dir.x) > absf(dir.z):
+		kit.vis("steel", head.x, hi.y - 0.3, hi.z - half_w, end.x, hi.y, hi.z + half_w)
+	else:
+		kit.vis("steel", hi.x - half_w, hi.y - 0.3, head.z, hi.x + half_w, hi.y, end.z)
 	var along_x: bool = absf(dir.x) > absf(dir.z)
 	const PIECES := 8
 	for k in PIECES:
@@ -632,7 +639,7 @@ var plan := DeckPlan.new()
 var spots := {}
 
 const RIDERS := ["walkers", "infantry", "grenades", "ragdolls", "pickups", "bullet_hole",
-	"pools", "shells"]
+	"pools", "shells", "cases"]
 
 var _radars: Array = []
 
