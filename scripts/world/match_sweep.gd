@@ -108,6 +108,10 @@ func clear_mission() -> void:
 		world.zombie_land.shut()
 		world.zombie_land.queue_free()
 	world.zombie_land = null
+	if is_instance_valid(world.refuel_practice):
+		world.refuel_practice.shut()
+		world.refuel_practice.queue_free()
+	world.refuel_practice = null
 	CqbMatch.scripted = false
 	CqbMatch.campaign_kit = []
 	CqbMatch.campaign_quiet = false

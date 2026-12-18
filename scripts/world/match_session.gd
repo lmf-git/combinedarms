@@ -169,6 +169,9 @@ func place_at_start(mission: String) -> void:
 		world.player.flap_anim = 1.0
 		world.player.set_canopy(false, true)
 		world.player.seat_on_catapult(world.carrier, StartSpot.cat)
+	elif mission == "refuel" and is_instance_valid(world.refuel_practice):
+		world.refuel_practice.place(world.player)
+		return
 	elif mission == "landing":
 		var z := Airbase.AIM_Z + 12000.0
 		world.player.global_transform = Transform3D(Basis(), Vector3(140.0, world._apron_y(140.0, z) + 640.0, z))

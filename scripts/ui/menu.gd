@@ -44,6 +44,7 @@ const MISSIONS := [
 	["starship", "STARSHIP", "No threats. On the pad in a starship: a gravity field to hover on, an engine that never runs dry, and a warp drive. Lift off, climb above the air, and jump -- to a low orbit round the planet, round the moon, or out to the other planets and back."],
 	["race", "RACE", "No threats. You and three others in cars, along the road out of the field: through every ring to the finish, against the clock and against them. Take any car, or anything else with wheels or tracks."],
 	["police", "POLICE ESCAPE", "Hostile. The race's road, and the police after you on it: a patrol car on your tail with a man leaning out shooting, roadblocks to thread and stingers that take your tyres. Shoot back out of your window. Reach the last ring, and don't get stopped with them on you."],
+	["refuel", "AIR REFUEL", "No threats. A mile and a half behind a tanker with the tanks a third full. Fly in under the boom or onto the basket yourself, or just close on its tail and the autopilot takes over and plugs you in. Back off past a mile and a half when you are full, and the tanks are drained for another go. Anything with a receptacle or a probe."],
 	["carrier", "CARRIER TRAP", "No threats. Three miles behind the boat with the hook down."],
 	["range", "FIRING RANGE", "No threats. On foot at a range on the edge of town: boards at 10 to 300 metres, every weapon on the rack behind the line and ammunition that does not run out. Each board shows its hits and where the last one went."],
 	["strike", "STRIKE", "No air threat. Armour columns, shipping and helicopters to hunt, wave after wave — nothing down there can shoot back at an aeroplane."],
@@ -602,7 +603,7 @@ func _rebuild_cards() -> void:
 	# A national tab shows that country's ground fleet as well as its aircraft:
 	# the vehicles carry a faction now, and hiding a Humvee from the UNITED
 	# STATES page only to list it under GROUND was the wrong way round.
-	var ground_ids := _ground_for(faction)
+	var ground_ids := _ground_for(faction) if takes != "aar" else []
 	if takes == "race":
 		# the cars first, then everything else that drives
 		ground_ids.sort_custom(func(x: String, y: String) -> bool:
@@ -620,10 +621,12 @@ func _rebuild_cards() -> void:
 			_cards["veh:" + k] = vb
 		if faction == "ground":
 			return
-	if takes == "race":
+	if takes == "race" or (takes == "aar" and faction in ["ground", "sea"]):
 		return
 	for id in JetSpec.ids_for(faction):
 		var spec := JetSpec.get_spec(id)
+		if takes == "aar" and (spec.get("aar", {}) as Dictionary).is_empty():
+			continue
 		var b := Button.new()
 		b.custom_minimum_size = Vector2(152, 62)
 		b.text = "%s\n%s" % [str(spec["name"]), str(spec["role"])]
@@ -650,6 +653,9 @@ func mode_takes(id: String) -> String:
 	# a race takes something to drive, and nothing else
 	if id == "race" or id == "police":
 		return "race"
+	# AIR REFUEL: only what has a receptacle or a probe (`JetSpec.AAR`)
+	if id == "refuel":
+		return "aar"
 	return "air"
 
 ## Make the list of things to take agree with the mode that was picked.
@@ -667,7 +673,7 @@ func _apply_mode() -> void:
 			sync_campaign()
 	if _frow == null:
 		return
-	_frow.visible = takes == "air" or takes == "any"
+	_frow.visible = takes == "air" or takes == "any" or takes == "aar"
 	_grid.visible = takes != "none"
 	_veh_head.text = "2   WHAT YOU TAKE" if takes != "none" \
 		else "2   WHAT YOU TAKE — chosen on the deploy screen when the match starts: class, gunsmith, vehicle"
@@ -685,6 +691,8 @@ func _apply_mode() -> void:
 		faction = "ground"
 	elif faction == "ground" and takes == "air":
 		faction = ""
+	elif takes == "aar" and faction in ["ground", "sea", "space"]:
+		faction = ""
 	_rebuild_cards()
 	_fill_start()
 	for k in _faction_btns:
@@ -694,6 +702,9 @@ func _apply_mode() -> void:
 		_select("foot")
 	elif takes == "race" and not jet_id.begins_with("veh:"):
 		_select("veh:car_saloon")
+	elif takes == "aar" and (jet_id.contains(":") or jet_id == "foot" \
+			or (JetSpec.get_spec(jet_id).get("aar", {}) as Dictionary).is_empty()):
+		_select("f16")
 	elif takes == "any" and jet_id.begins_with("sea:"):
 		_select("foot")
 

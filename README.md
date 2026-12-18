@@ -377,6 +377,13 @@ metre and a half, at under 3.5 m/s of closure. Contact is the nozzle actually
 reaching the receptacle: drift out and it comes off. The tanker holds its track
 while anybody is on it or coming in, and slows for a receiver that needs it to.
 
+**AIR REFUEL** is a mode to practise it in: a mile and a half behind a tanker
+with the tanks a third full, in anything the hangar offers for it — only what
+has a receptacle or a probe. Fly it in by hand, or close within about 350 m of
+its tail and the refuelling autopilot takes over and plugs you in (touch the
+stick to take it back). Full, go out past a mile and a half and the tanks are
+drained for another go.
+
 **Air defence rings** are drawn on the radar, the minimap and the map (`M`): solid
 for what a battery can hit, faint for how far its radar sees. They are the
 distances it really fires at, against the aircraft you are in — a B-2 gets in to

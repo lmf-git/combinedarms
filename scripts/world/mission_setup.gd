@@ -108,19 +108,19 @@ func _spawn_allies() -> void:
 ## other side's. The host's to put up; a client asks for it (`NetLink`).
 const TANKER_AHEAD := 4500.0
 
-func call_tanker(who: Aircraft) -> void:
+func call_tanker(who: Aircraft, ahead: float = TANKER_AHEAD) -> Aircraft:
 	if world.net != null and world.net.active and not world.net.is_host:
 		world.net.ask_tanker()
-		return
+		return null
 	if who.refuel.nearest_tanker() != null:
-		return
+		return null
 	var id := "kc135"
 	if who.refuel.kind() != "boom" and JetSpec.bloc_of(String(who.spec.get("id", ""))) == "opfor":
 		id = "il78"
 	var v := AirRefuel.velocity_of(who)
 	var dir := Vector3(v.x, 0, v.z).normalized() if Vector2(v.x, v.z).length() > 20.0 \
 		else -who.global_transform.basis.z
-	var at: Vector3 = who.global_position + dir * TANKER_AHEAD
+	var at: Vector3 = who.global_position + dir * ahead
 	# clear of every hill on the way out
 	var high := 0.0
 	for k in 12:
@@ -141,6 +141,7 @@ func call_tanker(who: Aircraft) -> void:
 	t.died.connect(func(_w): Sim.report("the tanker is down", Sim.Ev.BAD))
 	world._reset_interp.call_deferred(t)
 	Sim.report("%s on station: %s, %.0f m" % [t.name, t.display_name(), at.y], Sim.Ev.INFO)
+	return t
 
 func _on_ally_down(who: Node) -> void:
 	if world.mode and world.mode.running:

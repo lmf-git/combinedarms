@@ -1264,6 +1264,11 @@ func _start(id: String, mission: String) -> void:
 		drive_kind = id.substr(4)
 		id = "f16"
 		mission = kept_mission if keep else "ramp"
+	# AIR REFUEL wants something with a boom receptacle or a probe
+	if mission == "refuel" and JetSpec.get_spec(id).get("aar", {}).is_empty():
+		Sim.report("%s cannot take fuel in the air — you are in an F-16" % JetSpec.get_spec(id)["name"],
+			Sim.Ev.INFO)
+		id = "f16"
 	_drive_kind = drive_kind
 	_ship_kind = ship_kind
 	Sim.selected_jet = id
@@ -1404,6 +1409,11 @@ func _start(id: String, mission: String) -> void:
 			campaign.begin(self, Campaign.pick)
 		"carrier":
 			missions.setup_carrier_approach()
+		"refuel":
+			refuel_practice = RefuelPractice.new()
+			refuel_practice.name = "RefuelPractice"
+			add_child(refuel_practice)
+			refuel_practice.begin(self)
 		"deck":
 			# set up the free-flight air start first, so a missing carrier
 			# still leaves the aeroplane somewhere sensible
@@ -1583,6 +1593,8 @@ var campaign: Campaign = null
 var race: Race = null
 ## ZOMBIE SURVIVAL's country and the dead in it, while it is being played.
 var zombie_land: ZombieLand = null
+## AIR REFUEL's tanker and its assist.
+var refuel_practice: RefuelPractice = null
 var called_gunship: Aircraft = null
 var cqb_gun_t := 0.0
 var cqb_parked: Aircraft = null
