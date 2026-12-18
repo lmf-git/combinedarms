@@ -39,6 +39,9 @@ static func take() -> Array:
 
 ## A building's name within its town: where it stands from the middle.
 static func building_key(ts: TownSet, sh: BuildingShell) -> Vector2i:
+	# a built piece goes by its number (`BuildSet`)
+	if sh.has_meta("build_key"):
+		return sh.get_meta("build_key")
 	return Vector2i(roundi((sh.block_at.x - ts.centre.x) * 2.0), roundi((sh.block_at.z - ts.centre.y) * 2.0))
 
 static func find_building(town: String, b: Vector2i) -> BuildingShell:

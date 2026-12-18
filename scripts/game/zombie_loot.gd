@@ -30,6 +30,15 @@ const TABLES := {
 const ODDS := {"house": [0.5, 1], "shop": [0.8, 2], "police": [1.0, 3], "military": [1.0, 3]}
 
 var land: ZombieLand
+## Every thing there is to find, by its number: {"what", "at", "rounds",
+## "town" key, "node" -- or null where its town is not standing}. Kept while
+## the town is taken down and built again, so what was taken stays taken and
+## what was left is where it was; and kept between sessions (`save_state`).
+var items: Dictionary = {}
+var next_id := 1
+## Town key -> {"t" when it was stocked (unix seconds), "c" its middle, "seen"
+## {building key: true}, "ids" [its items' numbers]}.
+var towns: Dictionary = {}
 ## TownSet -> the things put in it.
 var _stocked: Dictionary = {}
 ## TownSet -> {block id: true} for each of its buildings stocked.
@@ -49,9 +58,25 @@ func clear() -> void:
 				(n as Node).queue_free()
 	_stocked.clear()
 	_seen.clear()
+	for id in items:
+		var n: Variant = items[id].get("node")
+		if is_instance_valid(n):
+			(n as Node).queue_free()
+		items[id]["node"] = null
+
+## Nothing found anywhere, and nothing remembered: the saves were cleared.
+func reset() -> void:
+	clear()
+	items.clear()
+	towns.clear()
 
 func tick() -> void:
-	# the things in a town that has been taken down go with it
+	# On a client in a session the loot is the host's, and comes over the
+	# wire (`NetSurvival`): nothing is stocked here.
+	if NetLink.mirroring():
+		return
+	# the things in a town that has been taken down go with it -- but are
+	# remembered, to be put back as they were when it is built again
 	for ts in _stocked.keys():
 		if not is_instance_valid(ts):
 			for n in _stocked[ts]:
@@ -60,12 +85,101 @@ func tick() -> void:
 			_stocked.erase(ts)
 			_seen.erase(ts)
 	for t in TownSet.live:
-		if not is_instance_valid(t) or (t as TownSet).building:
+		if not is_instance_valid(t) or (t as TownSet).building or t is BuildSet:
 			continue
 		if not _stocked.has(t):
 			_stock(t)
 		elif (_seen[t] as Dictionary).size() < (t as TownSet)._hollowed.size():
 			_stock_new(t)
+
+# ------------------------------------------------------------- keeping it
+static func _bkey(c: Vector3) -> String:
+	return "%d_%d" % [roundi(c.x), roundi(c.z)]
+
+## What there is to find, for the save: each town's items as they lie.
+func save_state() -> Dictionary:
+	var out := {}
+	for k in towns:
+		var trec: Dictionary = towns[k]
+		var list: Array = []
+		for id in trec["ids"]:
+			if not items.has(id):
+				continue
+			var it: Dictionary = items[id]
+			list.append([int(id), String(it["what"]), SurvivalSave.vec(it["at"]), int(it["rounds"])])
+		out[k] = {"t": float(trec["t"]), "c": [(trec["c"] as Vector2).x, (trec["c"] as Vector2).y],
+			"seen": (trec["seen"] as Dictionary).keys(), "items": list}
+	return {"next": next_id, "towns": out}
+
+func load_state(d: Dictionary) -> void:
+	next_id = maxi(int(d.get("next", next_id)), next_id)
+	var tw: Dictionary = d.get("towns", {})
+	for k in tw:
+		var trec: Dictionary = tw[k]
+		var seen := {}
+		for b in trec.get("seen", []):
+			seen[String(b)] = true
+		var ids: Array = []
+		for e in trec.get("items", []):
+			var id: int = int(e[0])
+			items[id] = {"what": String(e[1]), "at": SurvivalSave.unvec(e[2]), "rounds": int(e[3]),
+				"town": String(k), "node": null}
+			ids.append(id)
+			next_id = maxi(next_id, id + 1)
+		var cv: Array = trec.get("c", [0.0, 0.0])
+		towns[String(k)] = {"t": float(trec.get("t", 0.0)), "c": Vector2(float(cv[0]), float(cv[1])),
+			"seen": seen, "ids": ids}
+
+## Item `id` has been picked up: gone from the world and from the town's
+## list, here and -- through `NetSurvival` -- on every screen it is on.
+func taken(id: int) -> void:
+	if not items.has(id):
+		return
+	var it: Dictionary = items[id]
+	items.erase(id)
+	if towns.has(it["town"]):
+		(towns[it["town"]]["ids"] as Array).erase(id)
+	var n: Variant = it.get("node")
+	if is_instance_valid(n) and not (n as Node).is_queued_for_deletion() and not (n as Node).has_meta("granted"):
+		(n as Node).queue_free()
+	if Sim.net != null and Sim.net.active and Sim.net.is_host:
+		Sim.net.survival.loot_gone(id)
+
+## Somebody is reaching for `item`. Whether he may have it now: a thing of the
+## world's own is the host's to give, and on a client he waits for its answer
+## (`NetSurvival.ask_loot`). A first aid kit he does not need stays put.
+static func claim(item: Node, w: Node) -> bool:
+	if not item.has_meta("loot_id") or item.has_meta("granted"):
+		return true
+	if item is Supply and (item as Supply).what == "medkit" and float(w.get("health")) >= 100.0:
+		return true
+	var id: int = int(item.get_meta("loot_id"))
+	if NetLink.mirroring():
+		Sim.net.survival.ask_loot(id)
+		return false
+	var zl: Variant = Sim.net.world.get("zombie_land") if Sim.net != null and Sim.net.world != null else null
+	if zl != null and is_instance_valid(zl):
+		(zl as ZombieLand).loot.taken(id)
+	return true
+
+## A thing of the world's put down here: on the host as it is stocked, on a
+## client as the host describes it.
+static func make(world: Node, id: int, what: String, at: Vector3, rounds: int) -> Node3D:
+	var n: Node3D
+	if what == "ammo" or what == "medkit":
+		var s := Supply.new()
+		s.what = what
+		n = s
+	else:
+		var d := Firearm.Drop.new()
+		d.kit = what
+		d.rounds = rounds
+		d.life = INF
+		n = d
+	n.set_meta("loot_id", id)
+	world.add_child(n)
+	n.global_position = at
+	return n
 
 ## The buildings of `ts` that can be walked into: [centre, half size, yaw,
 ## its shell or null, its block id].
@@ -91,6 +205,7 @@ static func rooms_of(ts: TownSet) -> Array:
 func _stock_new(ts: TownSet) -> void:
 	var seen: Dictionary = _seen[ts]
 	var put: Array = _stocked[ts]
+	var trec: Dictionary = towns.get(ts.key(), {})
 	for room in rooms_of(ts):
 		var id: int = room[4]
 		if seen.has(id):
@@ -99,16 +214,23 @@ func _stock_new(ts: TownSet) -> void:
 		if room[3] != null and not (room[3] as BuildingShell).furnished:
 			continue
 		seen[id] = true
+		# stocked in an earlier visit, or an earlier session: what is in it
+		# is in the town's list already
+		var bk := _bkey(room[0])
+		if not trec.is_empty() and (trec["seen"] as Dictionary).has(bk):
+			continue
+		if not trec.is_empty():
+			trec["seen"][bk] = true
 		var hv: Vector2 = room[1]
 		var kind: String = "shop" if hv.x * hv.y > 160.0 and _rng.randf() < 0.4 else "house"
-		_fill(room, kind, put)
+		_fill(room, kind, put, ts.key())
 	# and those taken down since, so the count can catch up
 	for h in ts._hollowed:
 		if Obstacles.gone(int(h[0])):
 			seen[int(h[0])] = true
 
 ## Building `room`, stocked as a `kind`.
-func _fill(room: Array, kind: String, put: Array) -> void:
+func _fill(room: Array, kind: String, put: Array, town := "") -> void:
 	var odds: Array = ODDS[kind]
 	if _rng.randf() > float(odds[0]):
 		return
@@ -120,7 +242,7 @@ func _fill(room: Array, kind: String, put: Array) -> void:
 		var at: Vector3 = room_spot(room)
 		if at == Vector3.INF:
 			continue
-		put.append(_place(_pick(kind), at, kind))
+		put.append(_place(_pick(kind), at, kind, town))
 
 func _stock(ts: TownSet) -> void:
 	var put: Array = []
@@ -132,6 +254,31 @@ func _stock(ts: TownSet) -> void:
 	var rooms: Array = rooms_of(ts)
 	if rooms.is_empty():
 		return
+	var key := ts.key()
+	var now: float = Time.get_unix_time_from_system()
+	var trec: Dictionary = towns.get(key, {})
+	if not trec.is_empty() and now - float(trec["t"]) < ServerConfig.loot_respawn_min * 60.0:
+		# as it was left: what has not been taken, where it was
+		for id in trec["ids"]:
+			if items.has(id):
+				var it: Dictionary = items[id]
+				var n := make(land.world, int(id), String(it["what"]), it["at"], int(it["rounds"]))
+				it["node"] = n
+				put.append(n)
+		return
+	# stocked afresh: anything left from before goes
+	if not trec.is_empty():
+		for id in trec["ids"]:
+			var it: Variant = items.get(id)
+			if it != null and is_instance_valid((it as Dictionary).get("node")):
+				((it as Dictionary)["node"] as Node).queue_free()
+			items.erase(id)
+			if Sim.net != null and Sim.net.active and Sim.net.is_host:
+				Sim.net.survival.loot_gone(int(id))
+	trec = {"t": now, "c": ts.centre, "seen": {}, "ids": []}
+	towns[key] = trec
+	for r in rooms:
+		trec["seen"][_bkey(r[0])] = true
 	# The biggest building is the supermarket; the one nearest the middle of
 	# town, if it is not that, is the police station.
 	var biggest := 0
@@ -158,7 +305,7 @@ func _stock(ts: TownSet) -> void:
 			kind = "police"
 		elif hv.x * hv.y > 160.0 and _rng.randf() < 0.4:
 			kind = "shop"
-		_fill(rooms[i], kind, put)
+		_fill(rooms[i], kind, put, key)
 	# the army's trucks, with what the army left in them
 	for pr in ts.props:
 		if String(pr[0]) != "army":
@@ -171,7 +318,7 @@ func _stock(ts: TownSet) -> void:
 			# on the ground beside the truck, not on its roof or in its bed
 			if q.y > Sim.height_at(q.x, q.z) + 0.4 or Obstacles.blocks(q + Vector3(0, 0.5, 0), 0.25) >= 0:
 				continue
-			put.append(_place(_pick("military"), q, "military"))
+			put.append(_place(_pick("military"), q, "military", key))
 
 func _pick(kind: String) -> String:
 	var table: Array = TABLES[kind]
@@ -275,24 +422,20 @@ func inside_spot(near: Vector3, r: float) -> Vector3:
 				return p
 	return Vector3.INF
 
-func _place(what: String, at: Vector3, kind: String) -> Node3D:
-	var world: Node = land.world
-	if what == "ammo" or what == "medkit":
-		var s := Supply.new()
-		s.what = what
-		world.add_child(s)
-		s.global_position = at
-		placed.append([kind, at, what, s])
-		return s
-	var g: Dictionary = Firearm.spec(what)
-	var d := Firearm.Drop.new()
-	d.kit = what
-	d.rounds = _rng.randi_range(maxi(int(int(g["mag"]) * 0.3), 1), int(g["mag"]))
-	d.life = INF
-	world.add_child(d)
-	d.global_position = at
-	placed.append([kind, at, what, d])
-	return d
+## `town` is the key of the town it is put in.
+func _place(what: String, at: Vector3, kind: String, town := "") -> Node3D:
+	var rounds := 0
+	if what != "ammo" and what != "medkit":
+		var g: Dictionary = Firearm.spec(what)
+		rounds = _rng.randi_range(maxi(int(int(g["mag"]) * 0.3), 1), int(g["mag"]))
+	var id := next_id
+	next_id += 1
+	var n := make(land.world, id, what, at, rounds)
+	items[id] = {"what": what, "at": at, "rounds": rounds, "town": town, "node": n}
+	if towns.has(town):
+		(towns[town]["ids"] as Array).append(id)
+	placed.append([kind, at, what, n])
+	return n
 
 
 ## A box of rounds or a first aid kit, picked up as anything is (`Walker._take`):

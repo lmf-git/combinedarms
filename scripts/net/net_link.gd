@@ -71,6 +71,7 @@ var units := NetUnits.new(self)
 var launches := NetLaunches.new(self)
 var sentries := NetSentries.new(self)
 var starship := NetStarship.new(self)
+var survival := NetSurvival.new(self)
 
 func _init() -> void:
 	add_child(ships)
@@ -78,6 +79,54 @@ func _init() -> void:
 	add_child(launches)
 	add_child(sentries)
 	add_child(starship)
+	add_child(survival)
+
+# ------------------------------------------------------------------ interest
+## What is sent to whom. A host passes every man's, car's and aeroplane's
+## packets on to everybody else, which is right for a handful and is what
+## stops a session growing: every player costs every other player. With a
+## radius set (`ServerConfig`, a dedicated server) each packet goes only to
+## those near enough to see it -- men and cars within `interest_r`, aircraft
+## within `air_r` -- and the host's units and the survival world the same
+## way (`NetUnits`, `NetSurvival`). Zero is everyone, as it always was.
+var interest_r := 0.0
+var air_r := 0.0
+## How many may join.
+var max_clients := 8
+## Ask the router to forward the port when hosting (UPnP). A server on a
+## machine with its own public address has no router to ask.
+var use_upnp := true
+
+## Where peer `id` is, as this machine last heard: whichever of his pictures
+## had a packet most recently, or INF.
+func peer_pos(id: int) -> Vector3:
+	var best: Node3D = null
+	var best_t := -1
+	for d in [foot_ghosts, veh_ghosts, ghosts]:
+		var g := live(d, id) as Node3D
+		if g == null:
+			continue
+		var t: int = int(g.get_meta("t_rx", -1))
+		if t > best_t:
+			best_t = t
+			best = g
+	if best == null or Time.get_ticks_msec() - best_t > 3000:
+		return Vector3.INF
+	return best.global_position
+
+## Host: pass a packet from peer `from_id` about something at `at` on to the
+## others within `r` of it -- all of them if `r` is zero or nobody knows where
+## the thing is. A peer whose own whereabouts are unknown is sent it anyway.
+func _relay(method: StringName, args: Array, at: Vector3, r: float, from_id: int) -> void:
+	if r <= 0.0 or at == Vector3.INF or not at.is_finite():
+		callv("rpc", [method] + args)
+		return
+	for pid in multiplayer.get_peers():
+		if pid == from_id:
+			continue
+		var p := peer_pos(pid)
+		if p == Vector3.INF or p.distance_to(at) <= r:
+			callv("rpc_id", [pid, method] + args)
 
 # --------------------------------------------------------------------------
 ## Where the game is listening. Always PORT; kept as a variable only so the
@@ -101,7 +150,7 @@ func host(jet_id: String) -> bool:
 	# everyone guessing — and the reason is almost always this game itself,
 	# still running from a session that was not shut down.
 	port = PORT if port_override <= 0 else port_override
-	var err := peer.create_server(port, 8)
+	var err := peer.create_server(port, max_clients)
 	if err != OK:
 		status = "host failed (%d)" % err
 		Sim.report("Port %d is already in use — another copy of the game is "
@@ -123,7 +172,8 @@ func host(jet_id: String) -> bool:
 		"lo": Loadout.wire(jet_id)}
 	status = "hosting on port %d" % port
 	Sim.report("Hosting. Others join at %s" % join_address(), Sim.Ev.GOOD)
-	_open_port()
+	if use_upnp:
+		_open_port()
 	roster_changed.emit()
 	return true
 
@@ -134,6 +184,9 @@ func player_positions() -> Array:
 	var out: Array = []
 	for pid in roster:
 		var e: Dictionary = roster[pid]
+		# a dedicated server is in the roster and nowhere in the world
+		if bool(e.get("server", false)):
+			continue
 		var at := Vector3.INF
 		var kind := "air"
 		if int(pid) == my_id:
@@ -258,6 +311,8 @@ func shutdown() -> void:
 	if _shut:
 		return
 	_shut = true
+	# survival kept as it is, before the session goes
+	survival.on_shutdown()
 	_close_port()
 	_drop_peer()
 	active = false
@@ -369,6 +424,7 @@ func leave() -> void:
 		multiplayer.peer_disconnected.disconnect(_on_peer_left)
 	for d in [ghosts, foot_ghosts, veh_ghosts, ai_ghosts]:
 		_free_all(d)
+	survival.clear_client()
 	units.clear(not is_host)
 	sentries.clear()
 	starship.reset()
@@ -414,10 +470,18 @@ func _on_peer_joined(id: int) -> void:
 
 func _on_peer_left(id: int) -> void:
 	Sim.report("player %d left" % id, Sim.Ev.BAD)
+	survival.peer_left(id)
+	units.peer_left(id)
 	if ghosts.has(id) and is_instance_valid(ghosts[id]):
 		(ghosts[id] as Aircraft).spill_hold()
 		ghosts[id].queue_free()
 	ghosts.erase(id)
+	# and his man and his car: on a server people come and go all day
+	for d in [foot_ghosts, veh_ghosts]:
+		var g: Variant = d.get(id)
+		if is_instance_valid(g):
+			(g as Node).queue_free()
+		d.erase(id)
 	roster.erase(id)
 	starship.left(id)
 	roster_changed.emit()
@@ -624,7 +688,7 @@ func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float,
 		g.set_bays(false)
 	g.refuel.net_apply(flags)
 	if is_host:
-		rpc("net_state", id, pos, rot, vel, thr, flags, aim)
+		_relay(&"net_state", [id, pos, rot, vel, thr, flags, aim], pos, air_r if interest_r > 0.0 else 0.0, id)
 
 ## A player's look (`Look`). Drawn already in another, he is drawn again.
 @rpc("any_peer", "call_remote", "reliable")
@@ -654,7 +718,7 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 	var ship_hold: Node3D = starship.hold() if in_hold_of < 0 else null
 	if in_hold_of < 0 and ship_hold == null:
 		if is_host:
-			rpc("net_foot", id, pos, yaw, crouch, in_hold_of, kit, pitch, ads, dead)
+			_relay(&"net_foot", [id, pos, yaw, crouch, in_hold_of, kit, pitch, ads, dead], Vector3.INF, 0.0, id)
 		return
 	# a Variant first: a freed object handed to a typed variable is an error
 	var gv: Variant = foot_ghosts.get(id)
@@ -720,7 +784,9 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 		g.set_meta("net_kit", kit)
 		(g as Pilot).equip(Firearm.spec(kit))
 	if is_host:
-		rpc("net_foot", id, pos, yaw, crouch, in_hold_of, kit, pitch, ads, dead)
+		# in a hold, where he is is the aircraft's business: everyone near it
+		var at: Vector3 = g.global_position if in_hold_of != 0 else pos
+		_relay(&"net_foot", [id, pos, yaw, crouch, in_hold_of, kit, pitch, ads, dead], at, interest_r, id)
 
 ## Every remote man on foot, every frame: eased to where he was last said to
 ## be, and animated -- walking, crouched, the weapon up and laid where he is
@@ -794,7 +860,9 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 	if id == my_id:
 		return
 	if is_host:
-		rpc("net_foot_shot", id, from, dir, kit, quiet, carrier_vel, in_ship)
+		# heard further than he is seen
+		_relay(&"net_foot_shot", [id, from, dir, kit, quiet, carrier_vel, in_ship],
+			Vector3.INF if in_ship else from, interest_r * 1.5, id)
 	var ship_hold: Node3D = starship.hold() if in_ship else null
 	if in_ship:
 		if ship_hold == null:
@@ -1055,6 +1123,9 @@ func net_chat(who: String, text: String, team: int) -> void:
 func say(text: String) -> void:
 	if not active:
 		return
+	# "/save", "/wipe", "/players": for the host (`NetSurvival.command`)
+	if survival.command(text):
+		return
 	var who := "P%d" % my_id
 	var team := 0
 	if roster.has(my_id):
@@ -1105,7 +1176,8 @@ func net_vehicle(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, turret: f
 	if (flags & 1) == 0 and bool(t.alive):
 		t.apply_damage(1.0e6)          # turret off, burning, the same as at home
 	if is_host:
-		rpc("net_vehicle", id, pos, rot, vel, turret, barrel, flags)
+		_relay(&"net_vehicle", [id, pos, rot, vel, turret, barrel, flags],
+			Vector3.INF if in_ship else pos, interest_r, id)
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_fire(id: int, weapon: String, origin: Vector3, basis_q: Quaternion, vel: Vector3) -> void:

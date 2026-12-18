@@ -741,19 +741,18 @@ func tick_town_sets(delta: float) -> void:
 	if _town_tick > 0.0 or not is_instance_valid(world.scenery):
 		return
 	_town_tick = 1.0
-	var eye := world.get_viewport().get_camera_3d()
-	if eye == null:
+	# Every town near anybody this machine runs the world for: its own eye,
+	# and on a host in survival every other player too, wherever they are
+	# (`World.focus_points`). Measured from the one nearest each town.
+	var focus: Array = world.focus_points()
+	if focus.is_empty():
 		return
-	var at := eye.global_position
-	# the satellite view holding over a place: measured from the place, so a
-	# town built ahead of a match is not taken down again
-	var fp: Vector3 = world._sat_focus()
-	if fp != Vector3.INF:
-		at = fp
 	var built := false
 	for i in world.scenery.sites.size():
 		var c: Vector2 = world.scenery.sites[i]["c"]
-		var d: float = Vector2(at.x - c.x, at.z - c.y).length()
+		var d := INF
+		for f in focus:
+			d = minf(d, Vector2((f as Vector3).x - c.x, (f as Vector3).z - c.y).length())
 		var have: bool = _town_sets.has(i) and is_instance_valid(_town_sets[i])
 		if not have and d < 1300.0 and not built and world.running:
 			town_set(i, true)
@@ -776,7 +775,13 @@ func _open_near() -> void:
 		at = (world.walker as Node3D).global_position
 	else:
 		var eye := world.get_viewport().get_camera_3d()
-		if eye == null or eye.global_position.y - Sim.height_at(eye.global_position.x, eye.global_position.z) > 150.0:
+		if DedicatedServer.on or eye == null \
+				or eye.global_position.y - Sim.height_at(eye.global_position.x, eye.global_position.z) > 150.0:
+			for i in _town_sets:
+				var ts0: Variant = _town_sets[i]
+				if is_instance_valid(ts0) and (ts0 as TownSet).furnish_next():
+					return
+			_open_near_others()
 			return
 		at = eye.global_position
 	for i in _town_sets:
@@ -787,6 +792,21 @@ func _open_near() -> void:
 		var ts: Variant = _town_sets[i]
 		if is_instance_valid(ts) and (ts as TownSet).open_near(at):
 			return
+	_open_near_others()
+
+## On a host in survival, the buildings round everybody else are opened as
+## they come to them as well: what is in them is the host's to put there
+## (`ZombieLoot`), and the dead go in after them.
+func _open_near_others() -> void:
+	var zl: Variant = world.get("zombie_land")
+	if zl == null or not is_instance_valid(zl) or not (zl as ZombieLand).host_side() \
+			or world.net == null or not world.net.active:
+		return
+	for p in (zl as ZombieLand).players():
+		for i in _town_sets:
+			var ts: Variant = _town_sets[i]
+			if is_instance_valid(ts) and (ts as TownSet).open_near(p):
+				return
 
 ## Put the deploy screen up. The man is already standing at the start line
 ## behind it; until DEPLOY is pressed he does nothing and nothing can see him.

@@ -74,6 +74,25 @@ checks it headless: the start, density by area, the look and the gait, sight,
 noise and the call, biting, losing them, run-overs, spawning out of sight and
 despawning behind you, loot by building, pickups, and dying and coming back.
 
+Survival is **kept**. Your kit, where you are and how long you have lived
+are saved, and so is the world: the squares of country you cleared, what is
+left in each town's buildings, and everything built. Press `I` on foot to
+**build**: walls whole, with a window, a doorway or a gateway, low walls,
+parapets, partitions, pillars, floors, foundations and stairs, in brick,
+render, concrete panel, curtain glass, stone, plaster, bare concrete,
+corrugated iron, planks, logs, sandbags, canvas, thatch or hedge, in twelve
+colours. Or put down any of the town's street props: barriers, sandbags,
+crates, garden walls, fencing, hedges, stalls, cars, lorries, army vehicles,
+buses, containers, trees, lamps, benches, kiosks, planters, chain-link, rocks
+and fuel drums. What is built breaks the way the town does: shot to pieces,
+blown up, run over, or brought down when what it stood on goes. Settings →
+SAVED DATA → CLEAR ALL SAVED DATA starts it all again.
+
+`server/run.sh` runs a **dedicated server**: no window, nobody playing on the
+machine, the survival world kept in `server/saves`. Each player is sent only
+what is near them, and the map can be split across several servers that hand
+players to each other. See `server/README.md`.
+
 Opposition in the battle modes is a mixed package: three fighters from the
 opposing bloc, a pair of attack helicopters working low over the sectors, and
 SAM sites. Sector armour is crewed — the tanks traverse, lead their targets and

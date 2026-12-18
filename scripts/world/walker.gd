@@ -342,6 +342,8 @@ var spare := 0
 var reloading := 0.0
 var health := 100.0
 var dead := false
+## Putting things up (`BuildMode`): the weapon is down and nothing is picked up.
+var building := false
 var last_attacker: Node = null
 ## True while the deploy screen is up. He is already standing at the start
 ## line behind it, and the match only took him off the infantry's list: the
@@ -1248,8 +1250,12 @@ func _tick_walk_p(delta: float) -> void:
 		rotation.y = yaw
 	body.in_aim_yaw = wrapf(yaw - rotation.y, -PI, PI)
 
-	_reach_for(delta)
-	arms._fight(delta)
+	# building (`BuildMode`): the hands are full of that, not of the weapon
+	if building:
+		_fight_idle(delta)
+	else:
+		_reach_for(delta)
+		arms._fight(delta)
 	# On a ramp the feet stand on the ramp. Left reaching for the ground, they
 	# went down through it to the grass underneath on the way up; on the way
 	# down, inside the hold's frame, they never reach for anything.
@@ -1630,6 +1636,10 @@ func _reach_for(delta: float) -> void:
 ## It is in his hand now. A weapon he already carries is ammunition for it;
 ## anything else replaces what he was holding, which goes on the road in turn.
 func _take(item: Node3D) -> void:
+	# a thing of the world's in a session is the host's to give: asked for,
+	# and taken when it says yes (`ZombieLoot.claim`)
+	if not ZombieLoot.claim(item, self):
+		return
 	# a crate is helped from, not picked up
 	if item.has_method("resupply"):
 		item.call("resupply", self)

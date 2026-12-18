@@ -43,6 +43,14 @@ func clear(free_pictures: bool) -> void:
 ## Host: describe every unit again, to a client that has thrown its pictures away.
 func resend() -> void:
 	_seen.clear()
+	_seen_by.clear()
+
+## Host, with an interest radius (`NetLink.interest_r`): peer -> {key: true},
+## the units each one has been told of.
+var _seen_by := {}
+
+func peer_left(id: int) -> void:
+	_seen_by.erase(id)
 
 func _key(n: Node) -> int:
 	if not n.has_meta("net_unit"):
@@ -96,6 +104,9 @@ func _host_units() -> Array:
 ## Host side, ten times a second: units that have gone, units that are new,
 ## and the state of all of them.
 func publish() -> void:
+	if link.interest_r > 0.0:
+		_publish_near()
+		return
 	var now := {}
 	for n in _host_units():
 		now[_key(n)] = n
@@ -364,3 +375,97 @@ func net_credit(victim: String, head: bool) -> void:
 	var fight = link.world.get("cqb") if link.world != null else null
 	if fight != null and is_instance_valid(fight):
 		fight.credit_kill(victim, head)
+
+## One unit's state for the wire: [yaw-ish, pitch-ish, third, flags, fire].
+func _state_of(n: Node3D) -> Array:
+	if n is Soldier:
+		var s := n as Soldier
+		return [s.yaw, s.pitch, float(s.shots % 256),
+			1 | (2 if s.crouching else 0) | (4 if s.state == Soldier.FIGHT else 0), 0]
+	if n is Tank:
+		var t := n as Tank
+		return [t.rotation.y, t.turret_yaw, t.turret_pitch, 1 if t.alive else 0,
+			(t.shots_main & 0xFFFF) | ((t.shots_coax & 0x7FFF) << 16)]
+	var sh := n as Ship
+	return [sh.heading, sh.health, sh.sink_fraction() if sh.is_sinking() else 0.0,
+		(1 if sh.alive else 0) | (2 if sh.is_sinking() else 0), 0]
+
+## `publish`, peer by peer: each is told of the units near him, and told
+## they have gone when they are dead or out of his reach. The dead round a
+## man in one town are nothing to a man in the next.
+func _publish_near() -> void:
+	var now := {}
+	for n in _host_units():
+		var key := _key(n)
+		now[key] = n
+		by_key[key] = n
+		link.launches.watch(n)
+	# gone from the world: dead, or taken away
+	var fate := {}
+	for key in _seen.keys():
+		if not now.has(key):
+			fate[key] = int(_fate.get(key, 0))
+			_seen.erase(key)
+			_fate.erase(key)
+			by_key.erase(key)
+	var r: float = link.interest_r
+	for pid in multiplayer.get_peers():
+		var at: Vector3 = link.peer_pos(pid)
+		if at == Vector3.INF and link.survival.recs.size() > 0:
+			at = link.survival.peer_pos(pid)
+		var seen: Dictionary = _seen_by.get(pid, {})
+		_seen_by[pid] = seen
+		var gone := PackedInt32Array()
+		var how := PackedByteArray()
+		for key in seen.keys():
+			if fate.has(key):
+				gone.append(int(key))
+				how.append(int(fate[key]))
+				seen.erase(key)
+			elif not now.has(key) or (at != Vector3.INF
+					and (now[key] as Node3D).global_position.distance_to(at) > r + 80.0):
+				gone.append(int(key))
+				how.append(0)
+				seen.erase(key)
+		if gone.size() > 0:
+			rpc_id(pid, "net_units_gone", gone, how)
+		var nk := PackedInt32Array()
+		var nkind := PackedStringArray()
+		var nteam := PackedInt32Array()
+		var nname := PackedStringArray()
+		var keys := PackedInt32Array()
+		var pos := PackedVector3Array()
+		var ang := PackedFloat32Array()
+		var flags := PackedByteArray()
+		var fire := PackedInt32Array()
+		for key in now:
+			var n: Node3D = now[key]
+			if at != Vector3.INF and n.global_position.distance_to(at) > r:
+				continue
+			if not seen.has(key):
+				seen[key] = true
+				_seen[key] = true
+				nk.append(key)
+				nkind.append(_kind(n))
+				nteam.append(int(n.get("team")))
+				nname.append(String(n.get("callsign")) if n is Soldier else String(n.name))
+			var st: Array = _state_of(n)
+			keys.append(key)
+			pos.append(n.global_position)
+			ang.append(float(st[0]))
+			ang.append(float(st[1]))
+			ang.append(float(st[2]))
+			flags.append(int(st[3]))
+			fire.append(int(st[4]))
+		if nk.size() > 0:
+			rpc_id(pid, "net_units_roster", nk, nkind, nteam, nname)
+		# a horde in one packet is more than one datagram, and an unreliable
+		# packet in pieces is lost if any piece is: in handfuls
+		var per := UNITS_PER_PACKET
+		for i0 in range(0, keys.size(), per):
+			var i1: int = mini(i0 + per, keys.size())
+			rpc_id(pid, "net_units", keys.slice(i0, i1), pos.slice(i0, i1), ang.slice(i0 * 3, i1 * 3),
+				flags.slice(i0, i1), fire.slice(i0, i1))
+
+## Units' state in one packet at most: 33 bytes each, under the MTU.
+const UNITS_PER_PACKET := 32

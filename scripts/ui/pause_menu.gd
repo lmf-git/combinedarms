@@ -45,6 +45,9 @@ var _radar: OptionButton
 var _fullscreen: CheckButton
 var _vsync: CheckButton
 var _back: Button
+var _wipe: Button
+var _wipe_note: Label
+var _wipe_armed := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -164,6 +167,17 @@ func _build_settings(parent: Control) -> void:
 		Sim.vsync = on
 		Sim.apply_display(true))
 
+	_section(body, "SAVED DATA")
+	var note := _label("Survival: every player's progress, the loot taken and everything built — kept on this computer, and by a dedicated server run from this folder.", 12, DIM)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.custom_minimum_size = Vector2(540, 0)
+	body.add_child(note)
+	_wipe = _button(body, "CLEAR ALL SAVED DATA", _on_wipe)
+	_wipe_note = _label("", 12, DIM)
+	_wipe_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_wipe_note.custom_minimum_size = Vector2(540, 0)
+	body.add_child(_wipe_note)
+
 	var foot := HBoxContainer.new()
 	foot.add_theme_constant_override("separation", 12)
 	_settings.add_child(_gap(4))
@@ -267,7 +281,39 @@ func _on_quit() -> void:
 		_quit.modulate = Color(1.0, 0.6, 0.55)
 		return
 	Sim.save_settings()
+	# survival kept now, while everything is still standing (`NetSurvival`)
+	if world != null and world.get("net") != null:
+		world.net.shutdown()
 	get_tree().quit()
+
+## Twice, like QUIT: the first press asks, the second clears.
+func _on_wipe() -> void:
+	if not _wipe_armed:
+		_wipe_armed = true
+		_wipe.text = "CLEAR EVERYTHING — PRESS AGAIN"
+		_wipe.modulate = Color(1.0, 0.6, 0.55)
+		_wipe_note.text = "This cannot be undone."
+		return
+	_wipe_armed = false
+	_wipe.text = "CLEAR ALL SAVED DATA"
+	_wipe.modulate = Color(1, 1, 1)
+	var n := SurvivalSave.wipe_all()
+	var said := "%d saved files cleared." % n
+	# a survival world running here goes with its saves, or the next autosave
+	# would write it all back
+	var zl: Variant = world.get("zombie_land") if world != null else null
+	if zl != null and is_instance_valid(zl):
+		var land := zl as ZombieLand
+		if NetLink.mirroring():
+			said += " You are on someone else's server: its world is its own (its admins can type /wipe)."
+		elif Sim.net != null and Sim.net.active and Sim.net.is_host:
+			Sim.net.survival.wipe_everything()
+			said += " The world you are hosting has started again."
+		else:
+			land.wipe_world()
+			said += " The world has started again."
+	_wipe_note.text = said
+	Sim.report(said, Sim.Ev.INFO)
 
 func _disarm_quit() -> void:
 	_quit_armed = false

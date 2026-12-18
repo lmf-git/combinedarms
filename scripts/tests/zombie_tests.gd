@@ -10,6 +10,9 @@ func parse_arg(a: String) -> bool:
 	if a == "--zombietest":
 		_zt = true
 		return true
+	if a == "--survivalcheck":
+		_sc = true
+		return true
 	if a.begins_with("--goreshot="):
 		_gs = a.substr(11)
 		return true
@@ -3227,5 +3230,84 @@ func _run() -> void:
 
 	print("[zombie] %.0f s" % (float(Time.get_ticks_msec() - t0) * 0.001))
 	print("[zombie] RESULT: %s" % ("ok" if _bad.is_empty() else "FAILED — " + "; ".join(_bad)))
+	world.get_tree().quit()
+#endregion
+
+
+#region --survivalcheck
+## A dedicated server's survival, from a player's side: what the server kept
+## of him, building (each kind of piece asked for, put up by the server, one
+## taken down again), the loot it sends, and his state reported back.
+##   server/run.sh --netport=27215 --savedir=/tmp/saves
+##   godot --headless --path . -- --join=127.0.0.1:27215 --survivalcheck
+## Run it twice against the same saves: the second time he is back where he
+## was, and what he built is still standing.
+var _sc := false
+
+func tick_survival_check() -> void:
+	if not _sc or not is_instance_valid(world.zombie_land):
+		return
+	var zl: ZombieLand = world.zombie_land
+	if not zl.remote or zl._awaiting >= 0.0 or zl.lives == 0:
+		return
+	if not is_instance_valid(world.walker) and not is_instance_valid(world.tank):
+		return
+	_sc = false
+	_sc_run()
+
+func _sc_run() -> void:
+	var zl: ZombieLand = world.zombie_land
+	var bad: Array = []
+	print("[survival] restored: life %d, %d killed, %.0f s alive, %s" % [zl.lives, zl.kills, zl.life_t,
+		"in a car" if is_instance_valid(world.tank) else "on foot"])
+	await _secs(4.0)
+	var standing: int = zl.builds.recs.size()
+	print("[survival] %d pieces already standing near him" % standing)
+	if is_instance_valid(world.tank):
+		world.crew.leave_tank()
+		await _secs(2.0)
+	var w: Walker = world.walker
+	var at: Vector3 = w.global_position
+	var fwd := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+	var side := Vector3(fwd.z, 0.0, -fwd.x)
+	var kinds := ["wall", "wall_window", "floor", "stairs", "p_crates", "p_car", "m_lamp", "barrel"]
+	var asked := 0
+	for i in kinds.size():
+		var k: String = kinds[i]
+		var done := false
+		for tries in 6:
+			var spot: Vector3 = at + fwd * (6.0 + float(tries) * 2.0) + side * (float(i) * 3.5 - 12.0)
+			spot.y = Sim.height_at(spot.x, spot.z)
+			var sn: Array = BuildCatalog.snap(k, spot, 1 if k == "stairs" else 0)
+			if zl.builds.why_not(k, sn[0], float(sn[1])) != "":
+				continue
+			var why: String = zl.builds.request(k, sn[0], float(sn[1]), i % BuildCatalog.MATERIALS.size(), i, i)
+			print("[survival] build %s at %s: %s" % [k, str((sn[0] as Vector3).round()), "asked" if why == "" else why])
+			if why == "":
+				asked += 1
+				done = true
+			break
+		if not done:
+			print("[survival] no clear spot for %s" % k)
+	await _secs(3.0)
+	var got: int = zl.builds.count_of(Builds.my_tag())
+	print("[survival] %d asked, %d of his standing now" % [asked, got])
+	if asked == 0 or got < asked:
+		bad.append("the server did not put up what was asked for")
+	# one taken down again
+	var mine := -1
+	for id in zl.builds.recs:
+		if String(zl.builds.recs[id].get("o", "")) == Builds.my_tag():
+			mine = int(id)
+	if mine >= 0:
+		zl.builds.request_remove(mine)
+		await _secs(2.0)
+		print("[survival] took down %d: %s" % [mine, "gone" if not zl.builds.recs.has(mine) else "STILL THERE"])
+		if zl.builds.recs.has(mine):
+			bad.append("a piece of his did not come down")
+	print("[survival] %d loot items sent to him" % Sim.net.survival.loot_nodes.size())
+	Sim.net.survival.push(zl.record())
+	await _secs(2.0)
+	print("[survival] RESULT: %s" % ("ok" if bad.is_empty() else "BAD " + ", ".join(PackedStringArray(bad))))
 	world.get_tree().quit()
 #endregion

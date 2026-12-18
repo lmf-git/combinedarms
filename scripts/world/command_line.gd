@@ -39,6 +39,10 @@ func parse() -> void:
 				CqbMatch.plain = true
 		elif a.begins_with("--cqbclass="):
 			CqbMatch.class_pick = int(a.substr(11))
+		elif a in ["--server", "--wipe", "--noconsole"] or a.begins_with("--savedir=") \
+				or a.begins_with("--shard=") or a.begins_with("--maxplayers=") \
+				or (DedicatedServer.wanted() and a.begins_with("--netport=")):
+			pass                      # the dedicated server's (`ServerConfig`)
 		elif a == "--host":
 			world.net_host = true
 		elif a.begins_with("--join="):
@@ -96,6 +100,11 @@ func parse() -> void:
 	# a harness run, a screenshot or a preset goes straight in
 	if (world.harness != null or preset != "" or world._shot != "") and not intro:
 		SatView.intro_on = false
+	# A dedicated server: no hangar, no player, the session hosted and the
+	# mode running for whoever joins (`DedicatedServer`).
+	if DedicatedServer.wanted():
+		DedicatedServer.start(world)
+		return
 	if world.net_host:
 		world.session.host_game(world.menu.jet_id, "")
 		# from the command line there is nobody to press LAUNCH

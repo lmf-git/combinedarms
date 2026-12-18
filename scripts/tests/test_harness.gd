@@ -456,6 +456,7 @@ func tick_after_street(delta: float) -> void:
 	range_tests.tick_range()
 	zombie_tests.tick_zombie()
 	zombie_tests.tick_zombie_net()
+	zombie_tests.tick_survival_check()
 	zombie_tests.tick_gore_shot()
 	zombie_tests.tick_body_shot()
 	zombie_tests.tick_char_shot()

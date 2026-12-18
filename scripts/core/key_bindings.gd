@@ -138,6 +138,8 @@ func install() -> void:
 	_add(&"look_back",    [_key(KEY_Z)])
 	_add(&"freelook",     [_key(KEY_ALT), _key(KEY_META)])
 	_add(&"interact",     [_key(KEY_U)])
+	# survival: putting things up (`BuildMode`)
+	_add(&"build",        [_key(KEY_I)])
 	_add(&"crouch",       [_key(KEY_CTRL), _key(KEY_C)])
 	_add(&"panel_left",   [_key(KEY_BRACKETLEFT)])
 	_add(&"panel_right",  [_key(KEY_BRACKETRIGHT)])

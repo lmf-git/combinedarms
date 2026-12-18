@@ -66,10 +66,33 @@ var _rng := RandomNumberGenerator.new()
 var centre := Vector2.ZERO
 
 
+## A dedicated server's: the dead and the loot run round everybody else, and
+## nobody is playing on this machine (`DedicatedServer`).
+var server_only := false
+## What has been built (`Builds`), and putting it up (`BuildMode`).
+var builds: Builds = null
+var build_mode: BuildMode = null
+## Begun as somebody else's client: nothing here is ever written to this
+## machine's own saves, even after the session is gone -- what was being
+## played was the server's world, not this one's.
+var remote := false
+## Seconds left to wait for the server to say who this player was, on a
+## client; below zero once it has (or once it is given up on).
+var _awaiting := -1.0
+## Seconds to the next save of this player and the world, here.
+var _save_t := 20.0
+## Seconds to the next report of this player to the server, on a client.
+var _push_t := 3.0
+## The world's save is this one's: offline and a listen host keep one in the
+## user folder, a dedicated server its own (`ServerConfig.shard_id`).
+static func shard() -> String:
+	return ServerConfig.shard_id if DedicatedServer.on else "local"
+
 func begin(w: World) -> void:
 	world = w
 	_rng.randomize()
 	seed_v = _rng.randi()
+	server_only = DedicatedServer.on
 	# no aeroplane: the mode is started without one (`World.JETLESS`)
 	world.parked = []
 	mode = GameMode.new()
@@ -80,11 +103,37 @@ func begin(w: World) -> void:
 	mode.survival = self
 	world.hud.mode = mode
 	loot = ZombieLoot.new(self)
-	_new_life()
-	Sim.report("ZOMBIE SURVIVAL — a car, a pistol and the country full of the dead. The towns are thick with them; what to fight with is in the buildings.",
+	builds = Builds.new()
+	builds.name = "Builds"
+	builds.world = world
+	builds.land = self
+	add_child(builds)
+	if host_side():
+		# the world as it was left: the dead put down, the loot taken, what
+		# was built
+		load_world(SurvivalSave.load_world(shard()))
+	if server_only:
+		print("[server] survival running: %d cells remembered, %d built, %d towns' loot" % [
+			cells.size(), builds.recs.size(), loot.towns.size()])
+		return
+	build_mode = BuildMode.new()
+	build_mode.name = "BuildMode"
+	build_mode.land = self
+	world.hud.get_parent().add_child(build_mode)
+	if NetLink.mirroring():
+		# who this is, and where he was, is the server's to say
+		remote = true
+		_awaiting = 8.0
+		Sim.net.survival.hello()
+	else:
+		_new_life(SurvivalSave.load_player(SurvivalSave.my_token()))
+	Sim.report("ZOMBIE SURVIVAL — a car, a pistol and the country full of the dead. The towns are thick with them; what to fight with is in the buildings. %s to build." % Sim.keys.label(&"build", "I"),
 		Sim.Ev.INFO)
 
 func shut() -> void:
+	save_now()
+	if is_instance_valid(build_mode):
+		build_mode.queue_free()
 	for z in zombies:
 		if is_instance_valid(z):
 			(z as Node).queue_free()
@@ -94,35 +143,180 @@ func shut() -> void:
 	if is_instance_valid(car):
 		car.queue_free()
 
+# ------------------------------------------------------------------ saving
+## This player, as he is kept: where he is and in what, what he carries, how
+## long he has lived. Positions on this machine's chart (`SurvivalSave`).
+func record() -> Dictionary:
+	var at: Vector3 = you()
+	# The game is coming down round him (the save on the way out): what he
+	# was a moment ago, not a man nowhere -- which would be kept as dead.
+	if not is_inside_tree() or (at == Vector3.INF and _dead_t < 0.0):
+		return _last_rec.duplicate(true)
+	if is_instance_valid(world.walker) and world.on_foot and not world.walker.dead:
+		stow(world.walker)
+	var yaw := 0.0
+	var in_car := ""
+	if is_instance_valid(world.tank) and world.tank.alive:
+		in_car = String(world.tank.kind)
+		yaw = world.tank.rotation.y
+	elif is_instance_valid(world.walker):
+		yaw = float(world.walker.yaw)
+	var r := {"name": Sim.net.my_name if Sim.net != null else "", "kit": kit.duplicate(true),
+		"yaw": yaw, "car": in_car, "kills": kills, "deaths": deaths, "lives": lives,
+		"life_t": life_t, "best_t": best_t, "dead": _dead_t >= 0.0 or at == Vector3.INF,
+		"chart": SurvivalSave.chart_tag()}
+	if at != Vector3.INF:
+		r["pos"] = SurvivalSave.vec(at)
+	_last_rec = r.duplicate(true)
+	return r
+
+## The last `record` taken while he was somewhere.
+var _last_rec: Dictionary = {}
+
+## The world as it is kept: the dead each square has lost, the loot, the
+## builds, and the dice the country was peopled with.
+func world_state() -> Dictionary:
+	var c := {}
+	for k in cells:
+		var cd: Dictionary = cells[k]
+		if int(cd["dead"]) > 0:
+			c["%d,%d" % [(k as Vector2i).x, (k as Vector2i).y]] = [int(cd["dead"]), snappedf(float(cd["regrow"]), 0.1)]
+	return {"seed": seed_v, "cells": c, "loot": loot.save_state(), "builds": builds.save_state(),
+		"next_build": builds.next_id}
+
+func load_world(d: Dictionary) -> void:
+	if d.is_empty():
+		return
+	if not SurvivalSave.same_chart(d):
+		push_warning("the survival save was made on another chart: the world starts fresh")
+		return
+	seed_v = int(d.get("seed", seed_v))
+	var c: Dictionary = d.get("cells", {})
+	for k in c:
+		var xy := String(k).split(",")
+		if xy.size() != 2:
+			continue
+		var info: Dictionary = cell_info(Vector2i(int(xy[0]), int(xy[1])))
+		var v: Array = c[k]
+		info["dead"] = int(v[0])
+		info["regrow"] = float(v[1])
+	loot.load_state(d.get("loot", {}))
+	builds.next_id = maxi(int(d.get("next_build", 1)), 1)
+	builds.load_state(d.get("builds", []))
+
+## Write this player and the world now: alone or hosting. A client's player
+## is the server's to keep (`NetSurvival`); a server writes its own.
+func save_now() -> void:
+	if world == null or loot == null or remote:
+		return
+	if host_side():
+		SurvivalSave.save_world(shard(), world_state())
+	if not server_only and not NetLink.mirroring() and _awaiting < 0.0:
+		var r := record()
+		if not r.is_empty():
+			SurvivalSave.save_player(SurvivalSave.my_token(), r)
+
+## What the server kept of this player, or nothing for somebody new.
+func restore_from_server(rec: Dictionary) -> void:
+	if _awaiting < 0.0 and lives > 0:
+		return
+	_awaiting = -1.0
+	_new_life(rec)
+
+## Everything there is of the world, gone: the saves have been cleared.
+func wipe_world() -> void:
+	for z in zombies:
+		if is_instance_valid(z):
+			(z as Node).queue_free()
+	zombies.clear()
+	cells.clear()
+	loot.reset()
+	builds.clear_all()
+	kills = 0
+	deaths = 0
+	lives = 0
+	best_t = 0.0
+	if not server_only:
+		if is_instance_valid(world.tank):
+			world.crew.leave_tank()
+		_new_life()
+
 # ------------------------------------------------------------------ a life
 ## A road outside a town, a car on it and a man in the car with a pistol.
-func _new_life() -> void:
-	lives += 1
-	life_t = 0.0
+##
+## `rec` is this player as he was kept (`record`): a man still alive comes
+## back where he was, as he was -- in his car if he was in one -- and somebody
+## who died, or is new, starts on the road. What he has done is kept either way.
+func _new_life(rec: Dictionary = {}) -> void:
+	if not rec.is_empty():
+		kills = int(rec.get("kills", kills))
+		deaths = int(rec.get("deaths", deaths))
+		lives = int(rec.get("lives", lives))
+		best_t = float(rec.get("best_t", best_t))
+	var back: bool = not rec.is_empty() and not bool(rec.get("dead", true)) and rec.has("pos") \
+		and SurvivalSave.same_chart(rec) and _kit_ok(rec.get("kit"))
+	if not back:
+		lives += 1
+	life_t = float(rec.get("life_t", 0.0)) if back else 0.0
 	_dead_t = -1.0
 	var spot: Array = _start_spot()
 	var at: Vector3 = spot[0]
 	var yaw: float = spot[1]
+	if back:
+		at = SurvivalSave.unvec(rec["pos"])
+		yaw = float(rec.get("yaw", 0.0))
+		# on whatever is there now: the ground, or a floor that is still up
+		at.y = maxf(Sim.height_at(at.x, at.z), Obstacles.floor_under(at.x, at.z, at.y + 0.4))
 	if is_instance_valid(world.walker):
 		world.walker.queue_free()
 		world.walker = null
-	world.crew.spawn_walker(at + Basis(Vector3.UP, yaw) * Vector3(-3.5, 0.0, 0.0))
+	var in_car: String = String(rec.get("car", "")) if back else "?"
+	world.crew.spawn_walker(at + (Basis(Vector3.UP, yaw) * Vector3(-3.5, 0.0, 0.0) if in_car != "" else Vector3.ZERO))
 	var w: Walker = world.walker
-	var pistol: int = Firearm.index_of("pistol")
-	var rounds: Array = []
-	var spare: Array = []
-	for i in Firearm.KIT.size():
-		rounds.append(0)
-		spare.append(0)
-	rounds[pistol] = int(Firearm.KIT[pistol]["mag"])
-	spare[pistol] = int(Firearm.KIT[pistol]["mag"])
-	kit = {"slots": [pistol], "slot": 0, "rounds": rounds, "spare": spare, "health": 100.0}
+	if back:
+		kit = (rec["kit"] as Dictionary).duplicate(true)
+	else:
+		var pistol: int = Firearm.index_of("pistol")
+		var rounds: Array = []
+		var spare: Array = []
+		for i in Firearm.KIT.size():
+			rounds.append(0)
+			spare.append(0)
+		rounds[pistol] = int(Firearm.KIT[pistol]["mag"])
+		spare[pistol] = int(Firearm.KIT[pistol]["mag"])
+		kit = {"slots": [pistol], "slot": 0, "rounds": rounds, "spare": spare, "health": 100.0}
 	unstow(w)
-	var kinds := ["car_hatch", "car_saloon", "car_estate", "car_pickup", "car_suv", "car_taxi"]
-	car = world._spawn_tank(at, yaw, 0, kinds[_rng.randi() % kinds.size()])
-	world.crew.enter_tank(car)
-	if lives > 1:
+	if back and in_car == "":
+		w.yaw = yaw
+	if in_car != "":
+		var kinds := ["car_hatch", "car_saloon", "car_estate", "car_pickup", "car_suv", "car_taxi"]
+		var kind: String = in_car if in_car in kinds else kinds[_rng.randi() % kinds.size()]
+		car = world._spawn_tank(at, yaw, 0, kind)
+		world.crew.enter_tank(car)
+	# what is kept if the game goes before the next save
+	_last_rec = {}
+	record.call_deferred()
+	if back:
+		Sim.report("back where you left off — %s survived so far" % clock(life_t), Sim.Ev.INFO)
+	elif lives > 1:
 		Sim.report("back on the road with a car and a pistol — life %d" % lives, Sim.Ev.INFO)
+
+## Whether a kept kit is one this build of the game can carry.
+func _kit_ok(k: Variant) -> bool:
+	if not (k is Dictionary):
+		return false
+	var d: Dictionary = k
+	for key in ["slots", "slot", "rounds", "spare", "health"]:
+		if not d.has(key):
+			return false
+	if (d["rounds"] as Array).size() != Firearm.KIT.size() or (d["spare"] as Array).size() != Firearm.KIT.size():
+		return false
+	if (d["slots"] as Array).is_empty():
+		return false
+	for s in d["slots"]:
+		if int(s) < 0 or int(s) >= Firearm.KIT.size():
+			return false
+	return true
 
 ## Where a life starts: on a road a few hundred metres out of a town, facing
 ## into it. [position, yaw].
@@ -215,6 +409,11 @@ func player_died() -> void:
 	deaths += 1
 	best_t = maxf(best_t, life_t)
 	_dead_t = 0.0
+	# kept as dead at once: a man who quits while he lies there starts again
+	if NetLink.mirroring():
+		Sim.net.survival.push(record())
+	else:
+		save_now()
 	mode.result = "YOU DIED — survived %s, %d of them put down" % [clock(life_t), kills]
 	Sim.report(mode.result, Sim.Ev.BAD)
 
@@ -230,15 +429,42 @@ static func clock(t: float) -> String:
 # ------------------------------------------------------------------ you
 ## Where the living one is: in the car or on foot.
 func you() -> Vector3:
-	if is_instance_valid(world.tank) and world.tank.alive:
+	if is_instance_valid(world.tank) and world.tank.alive and world.tank.is_inside_tree():
 		return world.tank.global_position
-	if is_instance_valid(world.walker):
+	if is_instance_valid(world.walker) and world.walker.is_inside_tree():
 		return world.walker.global_position
 	return Vector3.INF
 
 func _process(delta: float) -> void:
 	if world == null:
 		return
+	if server_only:
+		_tick -= delta
+		_save_t -= delta
+		if _tick <= 0.0:
+			_tick = TICK
+			_host_tick()
+		if _save_t <= 0.0:
+			_save_t = ServerConfig.autosave_sec
+			save_now()
+		return
+	if _awaiting >= 0.0:
+		# told nothing by the server in time: a new life, on the road
+		_awaiting -= delta
+		if _awaiting < 0.0:
+			Sim.report("the server did not say where you were — starting on the road", Sim.Ev.INFO)
+			_new_life()
+		return
+	_save_t -= delta
+	if _save_t <= 0.0:
+		_save_t = 20.0
+		if not NetLink.mirroring():
+			save_now()
+	if NetLink.mirroring():
+		_push_t -= delta
+		if _push_t <= 0.0:
+			_push_t = 3.0
+			Sim.net.survival.push(record())
 	if _dead_t >= 0.0:
 		_dead_t += delta
 		if _dead_t >= RESPAWN:
@@ -262,6 +488,13 @@ func _process(delta: float) -> void:
 		loot.tick()
 		Sim.prof_end(&"zombies", _p)
 		return
+	_host_tick()
+	Sim.prof_end(&"zombies", _p)
+
+## The dead round every one of the living, the loot, and the squares of the
+## country slowly filling up again: this machine's to do, alone, hosting or
+## serving.
+func _host_tick() -> void:
 	var everyone: Array = players()
 	_living = everyone
 	_keep(everyone)
@@ -275,7 +508,6 @@ func _process(delta: float) -> void:
 			if float(cd["regrow"]) <= 0.0:
 				cd["dead"] = int(cd["dead"]) - 1
 				cd["regrow"] = REGROW
-	Sim.prof_end(&"zombies", _p)
 
 ## Everyone living this tick: nothing is put down on top of any of them.
 var _living: Array = []
@@ -532,6 +764,15 @@ func _on_died(who: Soldier, killer: Node, head: bool) -> void:
 	if mine:
 		kills += 1
 		Sim.kill("YOU", 0, who.callsign, 1, who.last_cause, head)
+	elif Sim.net != null and Sim.net.active and Sim.net.is_host and is_instance_valid(killer):
+		# somebody else's: his machine keeps his count
+		var peer := 0
+		if killer is NetMan:
+			peer = (killer as NetMan).peer
+		elif killer.has_meta("net_id"):
+			peer = int(killer.get_meta("net_id"))
+		if peer > 1:
+			Sim.net.survival.credit_kill(peer, who.callsign, head)
 
 ## Driven into: the car goes through them.
 func _under_wheels() -> void:

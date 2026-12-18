@@ -1593,6 +1593,25 @@ var campaign: Campaign = null
 var race: Race = null
 ## ZOMBIE SURVIVAL's country and the dead in it, while it is being played.
 var zombie_land: ZombieLand = null
+
+## Where the world has to be standing for whoever this machine runs it for:
+## its own eye (or the satellite view's spot), and on a host in survival every
+## player in the session -- the towns round a man forty kilometres off are
+## built here too, for the dead and the loot in them (`StreetFight`). A
+## dedicated server has no eye of its own.
+func focus_points() -> Array:
+	var out: Array = []
+	if not DedicatedServer.on:
+		var fp: Vector3 = _sat_focus()
+		if fp != Vector3.INF:
+			out.append(fp)
+		else:
+			var eye := get_viewport().get_camera_3d()
+			if eye != null:
+				out.append(eye.global_position)
+	if is_instance_valid(zombie_land) and zombie_land.host_side() and net != null and net.active:
+		out.append_array(zombie_land.players())
+	return out
 ## AIR REFUEL's tanker and its assist.
 var refuel_practice: RefuelPractice = null
 var called_gunship: Aircraft = null
