@@ -317,7 +317,7 @@ func _refresh_help() -> void:
 			if h.mode != null and is_instance_valid(h.mode) and String(h.mode.get("mode")) == "range":
 				keys = [["FIRING RANGE", [
 					["Y", "slow-motion bullet camera: rides your next round to the board"],
-					["PgUp / PgDn", "slow-motion speed"],
+					["PgUp / PgDn", "bullet-camera speed (also TAB > Camera & slow motion)"],
 					["T", "trace lines: each round's flight, and its drop off the bore line"],
 					["BACKSPACE", "clear the boards and the traces"],
 					["F", "take a weapon off the rack behind the line"],

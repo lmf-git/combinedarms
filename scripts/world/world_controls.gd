@@ -22,6 +22,10 @@ func do_action(id: String) -> void:
 	# belong to a machine — they work on foot, in a tank, on a bridge and in the
 	# air — and they were sitting inside the aircraft handler, which returns
 	# immediately when there is no aeroplane. On foot that is always.
+	if id.begins_with("cam_"):
+		# the TAB menu's camera page: slow motion and the bullet camera
+		world.slowmo.menu(id)
+		return
 	match id:
 		"objclear":
 			Sim.clear_objective()
@@ -539,6 +543,7 @@ func shell_input(e: InputEvent) -> void:
 			world.weapon_cam_on = not world.weapon_cam_on
 			if not world.weapon_cam_on and is_instance_valid(world.cam):
 				world.cam.weapon_cam = null
+			Sim.save_settings()
 			Sim.report("weapon camera %s" % ("armed" if world.weapon_cam_on else "off"),
 				Sim.Ev.INFO)
 		elif k == KEY_L and world.running and not world.pod.active and not world.crew.hull_crewed() \

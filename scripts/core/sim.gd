@@ -755,6 +755,10 @@ func save_settings() -> void:
 		cf.set_value("audio", String(b), float(volumes[b]))
 	cf.set_value("display", "fullscreen", fullscreen)
 	cf.set_value("display", "vsync", vsync)
+	cf.set_value("camera", "slow_world", slow_world)
+	cf.set_value("camera", "slow_bullet", slow_bullet)
+	cf.set_value("camera", "shot_cam", shot_cam)
+	cf.set_value("camera", "shot_cam_range", shot_cam_range)
 	var err := cf.save(SETTINGS_PATH)
 	if err != OK:
 		push_warning("could not save settings: %d" % err)
@@ -772,6 +776,23 @@ func load_settings() -> void:
 		volumes[b] = clampf(float(cf.get_value("audio", String(b), volumes[b])), 0.0, 1.0)
 	fullscreen = bool(cf.get_value("display", "fullscreen", fullscreen))
 	vsync = bool(cf.get_value("display", "vsync", vsync))
+	slow_world = float(cf.get_value("camera", "slow_world", slow_world))
+	slow_bullet = float(cf.get_value("camera", "slow_bullet", slow_bullet))
+	shot_cam = clampi(int(cf.get_value("camera", "shot_cam", shot_cam)), 0, SHOT_CAM_MODES.size() - 1)
+	shot_cam_range = float(cf.get_value("camera", "shot_cam_range", shot_cam_range))
+
+## Slow motion and the bullet camera, set from the TAB menu's camera page
+## (`SlowMotion.menu`) and kept between runs. The world's speed with slow motion
+## on, and a bullet's while it is ridden.
+var slow_world := 0.25
+var slow_bullet := 0.05
+## Which of his rounds the camera rides by itself: none, every one (the Y key),
+## those that will be a headshot or go further than `shot_cam_range`, or those
+## and every one that will kill as well. Judged as it leaves the muzzle
+## (`GoodShot`), everywhere: the range, CQB, the campaign.
+const SHOT_CAM_MODES := ["OFF", "EVERY ROUND", "GOOD SHOTS", "GOOD SHOTS + KILLS"]
+var shot_cam := 0
+var shot_cam_range := 150.0
 
 ## Pointer scaling and pitch sense, which every simulator has and this had
 ## hard-coded. Both were saved and loaded and then read by nothing at all:

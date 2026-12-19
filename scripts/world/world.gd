@@ -119,7 +119,13 @@ var conn: Vessel = null
 ## ship's well.
 var landing_craft: LandingCraft = null
 var obstacles: Obstacles
-var weapon_cam_on := false
+## The Y key's "ride every round": one setting of `Sim.shot_cam`, which the
+## TAB menu's camera page steps through and keeps between runs.
+var weapon_cam_on: bool:
+	get:
+		return Sim.shot_cam == 1
+	set(v):
+		Sim.shot_cam = 1 if v else 0
 var _cam_was_ship := false
 var _cam_was_tank := false
 ## On foot, the screen is his own eyes; riding a round it is the chase camera's
@@ -485,6 +491,7 @@ func _ready() -> void:
 	admin.chose.connect(admin_desk.do_admin)
 	ui.add_child(admin)
 	actions = ActionMenu.new()
+	actions.slowmo = slowmo
 	actions.set_anchors_preset(Control.PRESET_FULL_RECT)
 	actions.chose.connect(controls.do_action)
 	ui.add_child(actions)
@@ -1883,7 +1890,7 @@ func _on_store_released(m: Node) -> void:
 ## ridden is ridden to the end and its impact watched, and the next one fired
 ## after that is the next one ridden.
 func _offer_round(shot: Node3D, shooter: Node) -> void:
-	if not weapon_cam_on or not running or not is_instance_valid(cam) \
+	if Sim.shot_cam == 0 or not running or not is_instance_valid(cam) \
 			or not is_instance_valid(shot) or shooter == null:
 		return
 	var mine: bool = (on_foot and shooter == walker) \
@@ -1892,6 +1899,14 @@ func _offer_round(shot: Node3D, shooter: Node) -> void:
 		or (is_instance_valid(ship) and shooter == ship)
 	if not mine or cam.riding():
 		return
+	# Good shots only: flown ahead now, ridden if it will be worth seeing
+	if Sim.shot_cam >= 2:
+		var why: String = GoodShot.judge(shot as Tracer, Sim.shot_cam == 3, Sim.shot_cam_range) \
+			if shot is Tracer else ""
+		if why == "":
+			return
+		shot.set_meta(&"good_shot", true)
+		Sim.report(why, Sim.Ev.GOOD)
 	# His own rifle round, ridden as the range rides one: told what it is, so
 	# the camera sits a bullet's length off it rather than a missile's, and
 	# drawn as the bullet itself instead of the glowing streak in front of

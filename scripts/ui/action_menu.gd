@@ -9,6 +9,10 @@ const W := 400.0
 const ROW := 34.0
 
 var aircraft: Aircraft = null
+## The world's slow motion, whose settings are the camera page (`SlowMotion.menu_items`).
+var slowmo: SlowMotion = null
+## The page the camera page was opened from, to go back to.
+var _back := "air"
 var items: Array = []          # [{id, label, note, lr}]; lr: LEFT/RIGHT steps it
 var index := 0
 var _font: Font
@@ -51,6 +55,7 @@ func open_for_foot(inside: Aircraft = null) -> void:
 	aboard = inside
 	_page = "foot"
 	items = _build_foot()
+	_add_range(items)
 	index = 0
 	visible = not items.is_empty()
 	set_process(visible)
@@ -97,6 +102,7 @@ func open_for_vehicle(v: Node) -> void:
 	vehicle = v
 	_page = "vehicle"
 	items = _build_vehicle()
+	_add_range(items)
 	index = 0
 	visible = not items.is_empty()
 	set_process(visible)
@@ -167,6 +173,7 @@ func open_for(a: Aircraft) -> void:
 	vehicle = null
 	_page = "air"
 	items = _build()
+	_add_range(items)
 	index = 0
 	visible = not items.is_empty()
 	set_process(visible)
@@ -275,6 +282,18 @@ func _build() -> Array:
 	out.append({"id": "eject", "label": "Eject", "note": "!"})
 	return out
 
+## The way to slow motion and the bullet camera, at the foot of every page:
+## anywhere, on foot or in anything. They were keys only -- the speeds on Page
+## Up and Page Down, on the range alone, which a MacBook has no keys for.
+func _add_range(out: Array) -> void:
+	if slowmo != null:
+		out.append({"id": "campage", "label": "Camera & slow motion", "note": ">"})
+
+func _build_camera() -> Array:
+	var out: Array = slowmo.menu_items() if slowmo != null else []
+	out.append({"id": "back", "label": "Back", "note": "<"})
+	return out
+
 ## "USA 03  42 km": the field the autoland will fly to and how far it is.
 static func land_note(a: Aircraft) -> String:
 	var tree := a.get_tree()
@@ -321,7 +340,16 @@ func _unhandled_input(e: InputEvent) -> void:
 
 func _fire() -> void:
 	if index < items.size():
-		chose.emit(items[index]["id"])
+		var id := String(items[index]["id"])
+		if id == "campage":
+			_back = _page
+			_page = "camera"
+			index = 0
+		elif id == "back":
+			_page = _back
+			index = 0
+		else:
+			chose.emit(id)
 	_rebuild()
 
 ## Rebuild the page you are actually on.
@@ -331,8 +359,12 @@ func _rebuild() -> void:
 			items = _build_vehicle()
 		"foot":
 			items = _build_foot()
+		"camera":
+			items = _build_camera()
 		_:
 			items = _build()
+	if _page != "camera":
+		_add_range(items)
 	index = clampi(index, 0, maxi(items.size() - 1, 0))
 	queue_redraw()
 
@@ -352,6 +384,8 @@ func _draw() -> void:
 		title = "VEHICLE ACTIONS"
 	elif _page == "foot":
 		title = "ORBITAL COMMAND"
+	elif _page == "camera":
+		title = "CAMERA & SLOW MOTION"
 	draw_string(_font, org + Vector2(14, 26), title, HORIZONTAL_ALIGNMENT_LEFT,
 		-1, 15, Color(0.5, 0.95, 0.65))
 	for i in items.size():

@@ -16,8 +16,9 @@ const DISTANCES := [10.0, 25.0, 50.0, 100.0, 200.0, 300.0, 400.0, 600.0, 800.0, 
 const STAGGER := [-3.0, 3.0, -2.0, 4.0, -12.0, 10.0, 25.0, 45.0, 70.0, 90.0]
 const LANE_LEN := 1015.0
 ## Slow motion while the bullet camera rides one of your rounds: how much of
-## real time passes, as the choices Page Up and Page Down step through.
-const SLOW_STEPS := [0.01, 0.02, 0.05, 0.1, 0.25]
+## real time passes is `Sim.slow_bullet`, the same everywhere. Page Up and Page
+## Down step it here, and the TAB menu's camera page anywhere (a MacBook has no
+## Page keys).
 
 var world: Node = null
 var origin := Vector3.ZERO
@@ -36,7 +37,6 @@ var _tick := 0.0
 var rounds: Array = []
 const KEEP_ROUNDS := 16
 var traces_on := true
-var slow_i := 2
 var _slowed := false
 var _traces: MeshInstance3D
 var _panel: Label
@@ -202,7 +202,7 @@ func _ready() -> void:
 	Sim.report("FIRING RANGE — boards at 10, 25, 50, 100, 200, 300 m down the lane, and 400 to 1000 m out to the right", Sim.Ev.INFO)
 	Sim.report("every weapon is on the rack behind the line: F to pick one up. The ammunition does not run out.",
 		Sim.Ev.INFO)
-	Sim.report("Y arms the slow-motion bullet camera; T trace lines; PgUp / PgDn slow-motion speed; BACKSPACE clears the boards",
+	Sim.report("Y arms the slow-motion bullet camera; T trace lines; PgUp / PgDn (or TAB menu) slow-motion speed; BACKSPACE clears the boards",
 		Sim.Ev.INFO)
 
 ## Where across the lane a long board can stand and still be seen from the
@@ -515,7 +515,7 @@ func _physics_process(delta: float) -> void:
 ## line.
 func _slow(on: bool) -> void:
 	if on:
-		Engine.time_scale = float(SLOW_STEPS[slow_i])
+		Engine.time_scale = Sim.slow_bullet
 	elif _slowed:
 		Engine.time_scale = 1.0
 	_slowed = on
@@ -542,11 +542,9 @@ func _unhandled_input(e: InputEvent) -> void:
 			_dirty = true
 			Sim.report("trace lines %s" % ("on" if traces_on else "off"), Sim.Ev.INFO)
 		KEY_PAGEUP:
-			slow_i = mini(slow_i + 1, SLOW_STEPS.size() - 1)
-			Sim.report("slow motion x%s" % str(SLOW_STEPS[slow_i]), Sim.Ev.INFO)
+			(world.get("slowmo") as SlowMotion).step_bullet(1)
 		KEY_PAGEDOWN:
-			slow_i = maxi(slow_i - 1, 0)
-			Sim.report("slow motion x%s" % str(SLOW_STEPS[slow_i]), Sim.Ev.INFO)
+			(world.get("slowmo") as SlowMotion).step_bullet(-1)
 		KEY_BACKSPACE:
 			patch_all()
 			rounds.clear()
@@ -610,10 +608,10 @@ func _draw_panel() -> void:
 	var r: Dictionary = _ridden()
 	if r.is_empty() and not rounds.is_empty():
 		r = rounds[rounds.size() - 1]
-	var slow_txt := ("SLOW x%s" % str(SLOW_STEPS[slow_i])) if _slowed else ""
-	_tips.text = "Y  bullet camera (%s, slow motion)     T  trace lines (%s)     PgUp / PgDn  slow-mo speed x%s     BACKSPACE  clear boards" % [
-		"armed" if bool(world.get("weapon_cam_on")) else "off", "on" if traces_on else "off",
-		str(SLOW_STEPS[slow_i])]
+	var slow_txt := ("SLOW x%s" % str(Sim.slow_bullet)) if _slowed else ""
+	_tips.text = "Y  bullet camera (%s, slow motion)     T  trace lines (%s)     PgUp / PgDn or TAB  bullet-cam speed x%s     BACKSPACE  clear boards" % [
+		String(Sim.SHOT_CAM_MODES[Sim.shot_cam]).to_lower(), "on" if traces_on else "off",
+		str(Sim.slow_bullet)]
 	if r.is_empty():
 		_panel.text = "BALLISTICS\nfire a round to see it here"
 		return

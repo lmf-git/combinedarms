@@ -55,7 +55,7 @@ func toggle() -> void:
 		Sim.report("no slow motion in multiplayer: everybody shares one clock", Sim.Ev.BAD)
 		return
 	on = not on
-	Sim.report("slow motion %s" % ("on — x%s, and slower still on the weapon camera (Y)" % str(SLOW)
+	Sim.report("slow motion %s" % ("on — x%s, and slower still on the weapon camera (Y)" % str(Sim.slow_world)
 		if on else "off"), Sim.Ev.INFO)
 
 ## What the clock should run at now.
@@ -69,14 +69,15 @@ func wanted() -> float:
 		_bullet = false
 	elif is_instance_valid(cam.weapon_cam):
 		# (or the ride on through a man it went into: `WoundView`)
+		# a good shot (`GoodShot`) is slowed whatever it came out of
 		_bullet = (cam.weapon_cam is Tracer and (cam.weapon_cam as Tracer).small) \
-			or cam.weapon_cam.has_meta(&"bullet_ride")
+			or cam.weapon_cam.has_meta(&"bullet_ride") or cam.weapon_cam.has_meta(&"good_shot")
 	if _bullet:
-		return BULLET
+		return Sim.slow_bullet
 	if not on:
 		return 1.0
 	if not riding or not is_instance_valid(cam.weapon_cam):
-		return SLOW
+		return Sim.slow_world
 	var r: Node3D = cam.weapon_cam
 	var v := Vector3.ZERO
 	if "vel" in r:
@@ -84,9 +85,9 @@ func wanted() -> float:
 	elif "linear_velocity" in r:
 		v = r.get("linear_velocity")
 	var spd: float = v.length()
-	if spd <= RIDE_SPEED / SLOW:
-		return SLOW
-	return clampf(RIDE_SPEED / spd, RIDE_MIN, SLOW)
+	if spd <= RIDE_SPEED / Sim.slow_world:
+		return Sim.slow_world
+	return clampf(RIDE_SPEED / spd, minf(RIDE_MIN, Sim.slow_world), Sim.slow_world)
 
 ## Once a frame: ease the clock toward what it should be.
 func tick(delta: float) -> void:
@@ -122,6 +123,81 @@ func _ease(delta: float) -> void:
 	if absf(nt - want) < 0.002 * want:
 		nt = want
 	Engine.time_scale = nt
+
+# ------------------------------------------------------------ the TAB menu
+## The speeds the camera page steps through: the world's with slow motion on,
+## and a ridden bullet's (the firing range's Page Up and Page Down as well).
+const WORLD_STEPS := [0.1, 0.25, 0.5]
+const BULLET_STEPS := [0.01, 0.02, 0.05, 0.1, 0.25]
+## How far out a hit has to be to count as a long shot.
+const RANGE_STEPS := [25.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0, 800.0]
+
+## The camera page's entries (`ActionMenu`), on every page of the menu.
+func menu_items() -> Array:
+	var out: Array = []
+	out.append({"id": "cam_slow", "label": "Slow motion  (')",
+		"note": "MULTIPLAYER: OFF" if shared() else ("ON" if on else "OFF")})
+	out.append({"id": "cam_world", "label": "Slow-motion speed", "lr": true,
+		"note": "x%s" % str(Sim.slow_world)})
+	out.append({"id": "cam_bullet", "label": "Bullet-camera speed", "lr": true,
+		"note": "x%s" % str(Sim.slow_bullet)})
+	out.append({"id": "cam_mode", "label": "Bullet camera  (Y)", "lr": true,
+		"note": String(Sim.SHOT_CAM_MODES[Sim.shot_cam])})
+	if Sim.shot_cam >= 2:
+		out.append({"id": "cam_range", "label": "Long shot from", "lr": true,
+			"note": "%d m" % int(Sim.shot_cam_range)})
+	return out
+
+## Something chosen there: "cam_world:+1" from A/D, "cam_world" from ENTER,
+## which steps on and wraps round.
+func menu(id: String) -> void:
+	var parts := id.split(":")
+	var d := 0
+	if parts.size() > 1:
+		d = int(parts[1])
+	match parts[0]:
+		"cam_slow":
+			toggle()
+			return
+		"cam_world":
+			Sim.slow_world = _step(WORLD_STEPS, Sim.slow_world, d)
+			Sim.report("slow motion x%s" % str(Sim.slow_world), Sim.Ev.INFO)
+		"cam_bullet":
+			step_bullet(d, true)
+			return
+		"cam_mode":
+			var n: int = Sim.SHOT_CAM_MODES.size()
+			Sim.shot_cam = (Sim.shot_cam + (d if d != 0 else 1) + n) % n
+			if Sim.shot_cam == 0 and is_instance_valid(world.cam):
+				world.cam.weapon_cam = null
+			Sim.report("bullet camera: %s" % String(Sim.SHOT_CAM_MODES[Sim.shot_cam]).to_lower(),
+				Sim.Ev.INFO)
+		"cam_range":
+			Sim.shot_cam_range = _step(RANGE_STEPS, Sim.shot_cam_range, d)
+			Sim.report("long shots from %d m" % int(Sim.shot_cam_range), Sim.Ev.INFO)
+		_:
+			return
+	Sim.save_settings()
+
+## A ridden bullet a step faster (or slower), now if one is being ridden.
+func step_bullet(d: int, wraps := false) -> void:
+	Sim.slow_bullet = _step(BULLET_STEPS, Sim.slow_bullet, d, wraps)
+	if _bullet or (is_instance_valid(world.firing_range) and bool(world.firing_range.get("_slowed"))):
+		Engine.time_scale = Sim.slow_bullet
+	Sim.report("bullet camera x%s" % str(Sim.slow_bullet), Sim.Ev.INFO)
+	Sim.save_settings()
+
+## The next value along `steps` from `now`; 0 means the next one up, wrapping.
+static func _step(steps: Array, now: float, d: int, wraps := true) -> float:
+	var i := 0
+	for k in steps.size():
+		if absf(float(steps[k]) - now) < absf(float(steps[i]) - now):
+			i = k
+	if d == 0:
+		i = (i + 1) % steps.size() if wraps else mini(i + 1, steps.size() - 1)
+	else:
+		i = clampi(i + d, 0, steps.size() - 1)
+	return float(steps[i])
 
 ## Back to the real clock, for the next match.
 func reset() -> void:
