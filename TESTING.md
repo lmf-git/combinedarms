@@ -1,0 +1,196 @@
+# Test scenes and checks
+
+Everything here runs from the command line. Game options go after a bare `--`:
+
+```
+godot --path . -- <options>                # windowed: to watch
+godot --headless --path . -- <options>     # no window: checks that print and quit
+```
+
+### On a Mac
+
+Godot.app does not put a `godot` command on the path, so `godot ...` gives
+`zsh: command not found: godot`. Either call the app's binary directly, from
+the project folder:
+
+```
+/Applications/Godot.app/Contents/MacOS/Godot --path . -- --preset=cqb:foot --cqbtown=1 --towershow
+```
+
+or make `godot` work once and for all, then every command in this file runs
+as written:
+
+```
+echo 'alias godot="/Applications/Godot.app/Contents/MacOS/Godot"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+(If Godot.app is somewhere other than `/Applications`, use that path.)
+
+`--preset=MODE:VEHICLE` starts a mode straight away, skipping the hangar
+(`MODE` is a mode id from the menu: `cqb`, `ground`, `zombies`, `free`,
+`ramp`, `range`, `race`, `police`, `strike`, `starship`, `dock`, ...;
+`VEHICLE` is a jet id, `foot`, `veh:KIND` or `sea:KIND`).
+
+Most checks print lines tagged with their name (`[tower] ...`) and end with
+a `RESULT: PASS` / `FAIL` line, then quit. Flags marked *windowed* take
+pictures and need a window; `DIR` is where the pictures go.
+
+---
+
+## Scenes to watch
+
+| Scene | Command |
+|---|---|
+| Skyscraper brought down (tower leans over and falls across the street; runs until closed) | `godot --path . -- --preset=cqb:foot --cqbtown=1 --towershow` |
+| Space approach: starship 2.4 km off the carrier, land in her hangar | `godot --path . -- --preset=dock:f22` |
+| Starship on the pad (gear, ramp, walk-about) | `godot --path . -- --preset=starship:f22` |
+| A street fight (CQB) in a given town | `godot --path . -- --preset=cqb:foot --cqbtown=1` |
+| Armour in the streets | `godot --path . -- --preset=ground:veh:m1a2` |
+| Zombie survival | `godot --path . -- --preset=zombies:foot` |
+| Firing range | `godot --path . -- --preset=range:f16` |
+| Night in town, a lamp shot out | `godot --path . -- --preset=cqb:foot --cqbtown=1 --hour=22.5` |
+
+Useful with any of them:
+
+| Option | What it does |
+|---|---|
+| `--shot=PATH` | save a screenshot after the scene settles, then quit |
+| `--hour=H` | time of day (0-24) |
+| `--weather=NAME` | weather preset |
+| `--cqbtown=N` | which town a street fight is in (1 is the big city with the towers) |
+| `--teams=8v12` | how many a side in a street fight |
+| `--cqbkit=GUN,GUN` / `--cqbclass=N` | loadout / class, skipping the deploy screen |
+| `--jet=ID` | the vehicle, for modes that take one |
+| `--fixed-fps 60` | run as fast as the machine can (Godot option, before `--`) |
+
+---
+
+## Buildings and towns
+
+| Check | Command |
+|---|---|
+| Tower: built up as climbed, blown out, falls, slabs, doors gone, nothing left floating or unowned | `--preset=cqb:foot --cqbtown=1 --towertest` |
+| Parked car and grenades: dented, crippled, burnt out | `--preset=cqb:foot --cqbtown=1 --carstagetest` |
+| Crags: how many round him, then a stacked cliff blown till it and the one on it are down | `--preset=ground:foot --cragtest` |
+| The same, with a picture before and after (`PATH_before.png`, `PATH_after.png`; not headless) | `--preset=ground:foot --cragshot=PATH` |
+| Woodcutting and mining: a tree chopped down, stone broken off a crag | `--preset=ground:foot --gathertest` |
+| The older weapons (bolt actions, Vietnam, Cold War, bow) side by side, photographed (windowed) | `--preset=cqb:foot --gunlineup=PATH.png` |
+| Only some weapons fired at a mark (ids comma-separated) | `--preset=cqb:foot --armstest=mosin,bow,m79` |
+| New gun voices and incoming sounds not silent; a rocket coming down is heard; Mosin, bow and M79 reloads | `--preset=cqb:foot --soundtest` |
+| Gunship rounds into a block: holes, then brought down | `--preset=cqb:foot --cqbtown=1 --shelltest` |
+| Rounds chipping walls | `--preset=cqb:foot --cqbtown=1 --chiptest` |
+| What a collapse costs in frame time | `--preset=cqb:foot --cqbtown=1 --collapseprof` |
+| Facades | `--preset=cqb:foot --cqbtown=1 --facadetest` (`--facadeshot=DIR`, windowed) |
+| Holes in walls | `--preset=cqb:foot --holetest` (`--holeshot=DIR`, windowed) |
+| Craters under buildings | `--preset=cqb:foot --cqbtown=1 --cratertest` (`--cratershot=DIR`) |
+| Towns mended between matches | `--preset=cqb:foot --cqbtown=1 --mendtest` |
+| Furniture, photographed | `--preset=cqb:foot --cqbtown=1 --furnishshot=DIR` (windowed) |
+| Doors in the town's buildings | `--preset=cqb --doortest` |
+| Ladders left against nothing | `--preset=cqb:foot --ladderfall` |
+| Ruins: rounds through what is left | `--preset=ground:foot --ruintest` |
+| Ruins: nothing hanging in the air | `--preset=ground:foot --hangtest` |
+| Tower crane | `--preset=cqb:foot --cqbtown=N --craneprobe` |
+| Building sites, photographed | `--preset=cqb:foot --siteshot=DIR` |
+| The street fight end to end (arena, buildings, routes, soldiers) | `--preset=cqb --cqbtest` |
+
+## On foot
+
+| Check | Command |
+|---|---|
+| Cover | `--preset=cqb --covertest` |
+| Benches in the street | `--preset=cqb --benchtest` |
+| Rifle rested on something | `--preset=cqb:foot --resttest` |
+| Arms rig on every gun | `--preset=cqb:foot --rigtest` |
+| Hitboxes | `--preset=cqb:foot --hitboxtest` |
+| Ragdoll | `--preset=cqb:foot --dolltest` (`--dollshot=DIR`) |
+| Dying to a heavy round | `--preset=cqb:foot --cqbdie` (windowed) |
+| Kill feed through walls | `--preset=cqb --feedtest` |
+| Mortar | `--preset=cqb:foot --mortartest` |
+| Sentry gun | `--preset=cqb:foot --sentrytest` |
+| Heavy machine gun | `--preset=cqb:foot --hmgtest` |
+| Grenade | `--preset=cqb:foot --grenadeshot` |
+| Slow motion | `--preset=cqb:foot --slowtest` |
+| Scope sharpness | `--preset=cqb:foot --scopesharp` (windowed) |
+| Prone with a scope | `--preset=cqb:foot --pronescope=DIR` (windowed) |
+| First-person arms | `--preset=cqb:foot --fparms=DIR` (windowed) |
+| Guns, photographed | `--preset=cqb:foot --gunshots=DIR` (windowed) |
+| Bodies at range | `--preset=cqb:foot --farbody=DIR` (windowed) |
+| Air drop | `--preset=cqb:foot --droptest` |
+| Killstreak helicopter | `--preset=ground:foot --helistreak` |
+| Range: zeroing, steadiness, scoring | `--preset=range:f16 --zerotest` · `--steadytest` · `--rangetest` |
+| Range, photographed | `--preset=range:f16 --rangecam=DIR` · `--rangebodies=DIR` |
+
+## Zombies, bodies and wounds
+
+| Check | Command |
+|---|---|
+| Survival end to end | `--headless ... --preset=zombies:foot --zombietest` |
+| Bodies / skin / cloth / gore, photographed | `--preset=zombies:foot --bodyshot=DIR` · `--skinshot=DIR` · `--clothshot=DIR` · `--goreshot=DIR` · `--organshot=DIR` (windowed) |
+| Skinning cost | `--preset=zombies:foot --skinperf=N` |
+| Cars: wrecks, parts, sync, driving | `--preset=zombies:foot --carwreck=DIR` · `--carparts=DIR` · `--carsync=DIR` · `--driveshot=DIR` (windowed) |
+| Shots: pistol, shotgun, scope, muzzle flash | `--preset=zombies:foot --pistolshot=DIR` · `--shotshot=DIR` · `--scopehit=DIR` · `--flashshot=DIR` (windowed) |
+| Charges | `--preset=zombies:foot --chargetest=DIR` (windowed) |
+
+## Vehicles, roads and races
+
+| Check | Command |
+|---|---|
+| Race course | `--preset=race --racetest` |
+| Bridge rails | `--preset=race --railtest` |
+| Car into a house front | `--preset=race --crashtest` |
+| Shooting from a car | `--preset=race --cargunstest` |
+| Police chase / stop | `--preset=police --policetest` · `--busttest` |
+| Tank vs aircraft | `--preset=ground:veh:m1a2 --tankair[=kind]` |
+| Wheels after cars are blown up | `--preset=cqb --wheeltest` |
+| Roads: driving, junctions, bridges | `--preset=free:f16 --navdrive` · `--junctions` · `--bridgedrive` · `--bridgeprobe` · `--bridgefall` |
+| Road clearance | `--preset=free:f16 --roadclear` · `--propclear` · `--rampground` |
+| Scatter / density | `--preset=free:f16 --densetest` · `--jet=foot --preset=ramp --scattertest` |
+
+## Aircraft and ships
+
+| Check | Command |
+|---|---|
+| Landing | `--preset=takeoff --jet=NAME --landtest[=18\|=close\|=final]` |
+| Ground handling | `--preset=takeoff:c130 --groundtest=taxi` · `--preset=free:c130 --groundtest=belly` |
+| Navigation | `--preset=free:f16 --navtest` · `--navfly` |
+| Wing strikes / head-on | `--preset=free:c130 --wingstrike` |
+| Small arms against aircraft | `--preset=ramp:c130 --smallarms[=KIT]` |
+| C-130 hold: walking, grenades, car, firing, copilot | `--preset=free:c130 --holdcar` · `--holdnade` · `--holdfire` · `--nadetest` · `--copilottest` |
+| C-17 seats / hold scan | `--preset=free:c17 --seatwalk` · `--holdscan` |
+| Ramp | `--preset=ramp:c130 --ramptest` |
+| Getting out | `--preset=takeoff:f16 --uexit` |
+| AC-130 rate of fire | `--preset=free:ac130 --rofltest` |
+| Helicopter deck | `--preset=free:ah64 --helideck` |
+| ICBM | `--preset=free --icbmtest=KIND,KM` |
+| Strike: lock on, MIRV | `--jet=veh:KIND --preset=strike --maplocktest` · `--jet=veh:tel_oreshnik --preset=strike --mirvlocktest` |
+| Artillery fire map | `--jet=veh:m109 --preset=ramp --firemaptest` |
+| Ship stairs | `--jet=sea:amphib --preset=free --stairshot=DIR` (windowed) |
+| Starship: walking about inside | `--preset=starship --shipwalk=DIR` (windowed) |
+
+---
+
+## Multiplayer
+
+Two copies, the host first. Each pair is one check:
+
+| Check | Host | Join |
+|---|---|---|
+| Ground match | `--preset=ground:foot --mptest=host` | `--preset=ground:foot --mptest=join` |
+| Loadouts | `--preset=free:f16 --mploadout=host` | `--preset=free:f16 --mploadout=join` |
+| Starship between two machines | `--preset=starship --shipnet=host` | `--preset=starship --shipnet=join` |
+| C-130 hold | `--preset=free:c130 --holdnet=host` | `--preset=free:c130 --holdnet=join` |
+| Zombie survival | `--headless ... --preset=zombies:foot --zombienet=host` | `--headless ... --preset=zombies:foot --zombienet=join` |
+
+`tools/holdnet.sh` and `tools/shipnet.sh` start the C-130 and starship pairs.
+
+A plain session: `--host` on one machine, `--join=ADDRESS` on the other.
+
+---
+
+## Static checks
+
+```
+python3 tools/lint_gd.py                         # a second; catches what a headless run misses
+godot --headless --editor --quit --path .        # the authoritative load: script errors
+```

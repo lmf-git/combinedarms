@@ -85,6 +85,48 @@ const VOICES := {
 	"aa20": {"dur": 0.50, "crack": 0.08, "blast": 1.0, "bright": 0.55, "decay": 35.0,
 		"boom": 1.30, "body": 90.0, "tail": 0.55, "tail_t": 0.26,
 		"mech": [[0.040, 0.50, 1200.0, 0.012]]},
+	# ---- the older ones (`guns/classic.gd`)
+	# A long barrel and a full-power rifle cartridge: the biggest bang a man
+	# carries short of the .50, a long roll after it, and no action working
+	# (the bolt is worked by hand, and heard then).
+	"mosin": {"dur": 1.05, "crack": 1.0, "blast": 1.1, "bright": 0.58, "decay": 30.0,
+		"boom": 1.45, "body": 82.0, "tail": 1.0, "tail_t": 0.60, "mech": []},
+	"enfield": {"dur": 0.95, "crack": 1.0, "blast": 1.0, "bright": 0.62, "decay": 33.0,
+		"boom": 1.30, "body": 88.0, "tail": 0.95, "tail_t": 0.55, "mech": []},
+	"svd": {"dur": 0.95, "crack": 1.0, "blast": 1.05, "bright": 0.62, "decay": 34.0,
+		"boom": 1.35, "body": 85.0, "tail": 0.90, "tail_t": 0.52,
+		"mech": [[0.055, 0.40, 1300.0, 0.012]]},
+	# The M16A1: a 20 inch barrel and M193, sharper and lighter than the M4.
+	"m16a1": {"dur": 0.48, "crack": 1.0, "blast": 0.85, "bright": 0.88, "decay": 60.0,
+		"boom": 0.55, "body": 165.0, "tail": 0.55, "tail_t": 0.28,
+		"mech": [[0.038, 0.24, 2200.0, 0.006]]},
+	# 7.62 NATO out of a long barrel: the M14, the FAL, the G3 (whose roller
+	# bolt slams), and the M60's slower, heavier thud
+	"m14": {"dur": 0.75, "crack": 1.0, "blast": 1.05, "bright": 0.64, "decay": 38.0,
+		"boom": 1.20, "body": 92.0, "tail": 0.80, "tail_t": 0.44,
+		"mech": [[0.050, 0.38, 1350.0, 0.011]]},
+	"fal": {"dur": 0.72, "crack": 1.0, "blast": 1.0, "bright": 0.66, "decay": 40.0,
+		"boom": 1.15, "body": 95.0, "tail": 0.78, "tail_t": 0.42,
+		"mech": [[0.048, 0.36, 1450.0, 0.010]]},
+	"g3": {"dur": 0.72, "crack": 1.0, "blast": 1.05, "bright": 0.70, "decay": 40.0,
+		"boom": 1.15, "body": 98.0, "tail": 0.78, "tail_t": 0.42,
+		"mech": [[0.040, 0.55, 1700.0, 0.008], [0.058, 0.30, 1100.0, 0.010]]},
+	"m60": {"dur": 0.62, "crack": 1.0, "blast": 1.0, "bright": 0.60, "decay": 42.0,
+		"boom": 1.20, "body": 88.0, "tail": 0.60, "tail_t": 0.32,
+		"mech": [[0.048, 0.45, 1100.0, 0.014]]},
+	# 7.62x39: deeper than the AK-74, the carrier just as loud
+	"ak47": {"dur": 0.60, "crack": 0.80, "blast": 1.05, "bright": 0.55, "decay": 40.0,
+		"boom": 1.05, "body": 100.0, "tail": 0.62, "tail_t": 0.32,
+		"mech": [[0.046, 0.50, 1200.0, 0.013]]},
+	"rpk": {"dur": 0.62, "crack": 0.85, "blast": 1.0, "bright": 0.58, "decay": 40.0,
+		"boom": 1.05, "body": 100.0, "tail": 0.60, "tail_t": 0.30,
+		"mech": [[0.046, 0.48, 1250.0, 0.013]]},
+	# the Uzi's open bolt: a slow, heavy chug under a subsonic 9 mm
+	"uzi": {"dur": 0.32, "crack": 0.10, "blast": 0.80, "bright": 0.62, "decay": 70.0,
+		"boom": 0.40, "body": 200.0, "tail": 0.32, "tail_t": 0.15,
+		"mech": [[0.012, 0.55, 1500.0, 0.010], [0.060, 0.35, 1900.0, 0.006]]},
+	"m79": {"kind": "bloop", "dur": 0.55},
+	"bow": {"kind": "twang", "dur": 0.40},
 	# ---- things that are not a bullet leaving a barrel
 	"gl": {"kind": "bloop", "dur": 0.45},
 	"mortar": {"kind": "thoomp", "dur": 1.30},
@@ -127,6 +169,8 @@ static func bake(clip: String) -> PackedFloat32Array:
 			return _thoomp(vc, seed_v)
 		"flame":
 			return _flame(vc, seed_v)
+		"twang":
+			return _twang(vc, seed_v)
 	return _report(vc, seed_v)
 
 static func _report(vc: Dictionary, seed_v: int) -> PackedFloat32Array:
@@ -219,6 +263,28 @@ static func _thoomp(vc: Dictionary, seed_v: int) -> PackedFloat32Array:
 		out[i] = sin(ph) * exp(-secs * 5.5) + lo[i] * exp(-secs * 4.0) * 2.0 \
 			+ mid[i] * exp(-secs * 35.0) * 0.5
 	return Sfx._norm(out, 0.95)
+
+## A bow loosed: the string slapping forward to rest, a low twang that
+## dies fast, and the limbs' thrum after it; the arrow's hiss off the rest.
+static func _twang(vc: Dictionary, seed_v: int) -> PackedFloat32Array:
+	var rate: float = float(Sfx.RATE)
+	var n: int = int(rate * float(vc["dur"]))
+	var slap := Sfx._noise(n, 0.30, seed_v)
+	var hiss := Sfx._noise(n, 0.85, seed_v + 1, 0.4)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var ph := 0.0
+	var ph2 := 0.0
+	for i in n:
+		var secs: float = float(i) / rate
+		# the string's note falls a little as it settles
+		ph += TAU * (128.0 + 40.0 * exp(-secs * 25.0)) / rate
+		ph2 += TAU * 61.0 / rate
+		out[i] = slap[i] * exp(-secs * 140.0) * 1.2 \
+			+ (sin(ph) + 0.35 * sin(ph * 2.02) + 0.15 * sin(ph * 3.1)) * exp(-secs * 18.0) * 0.6 \
+			+ sin(ph2) * exp(-secs * 9.0) * 0.25 \
+			+ hiss[i] * exp(-secs * 30.0) * clampf(secs / 0.01, 0.0, 1.0) * 0.12
+	return Sfx._norm(out, 0.7)
 
 ## A pulse of burning fuel out of the nozzle: a roar with no bang in it.
 static func _flame(vc: Dictionary, seed_v: int) -> PackedFloat32Array:

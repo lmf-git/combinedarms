@@ -279,7 +279,7 @@ func start_from_host(mission: String) -> void:
 	# aeroplane held where it is until he has, then replaced by his choice.
 	# (A street fight asks on its own deploy screen, and aboard the starship
 	# there is nothing to choose.)
-	if mission not in ["cqb", "ground", "arms", "range", "zombies", "starship"]:
+	if mission not in ["cqb", "ground", "arms", "range", "zombies", "starship", "dock", "sundock"]:
 		choose_in_match("DEPLOY")
 
 ## The hangar over a running match, to choose what to be in: on arriving in a

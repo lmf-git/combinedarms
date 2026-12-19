@@ -231,6 +231,63 @@ func solar_angles(hours: float) -> Vector2:
 		az = TAU - az                  # afternoon: west of south
 	return Vector2(elev, az)
 
+## How much of the sun is hidden from where you are, 0 to 1: by the moon
+## across it, or by the planet from out in space (`sun_seen`).
+var eclipse := 0.0
+
+## The angular radius of the sun's disc, radians.
+const SUN_DISC := 0.00465
+
+## The way to the sun in the planet's frame. The clock is the sun's time at
+## the meridian the chart was first put on; the sun goes round the planet's
+## axis with it and up and down the year with the season.
+var _m0 := Vector3.ZERO
+var _e0 := Vector3.ZERO
+
+func sun_planet() -> Vector3:
+	var n: Vector3 = Sim.PLANET_NORTH
+	if _m0 == Vector3.ZERO:
+		var o: Vector3 = Sim.chart_origin
+		var m: Vector3 = o - n * o.dot(n)
+		if m.length() < 1e-4:
+			m = Sim.chart_south - n * Sim.chart_south.dot(n)
+		_m0 = m.normalized()
+		_e0 = n.cross(_m0).normalized()
+		if _e0.dot(Sim.chart_east) < 0.0:
+			_e0 = -_e0
+	var dec := declination()
+	var ha := deg_to_rad((time_of_day - 12.0) * 15.0)
+	return (n * sin(dec) + (_m0 * cos(ha) - _e0 * sin(ha)) * cos(dec)).normalized()
+
+## How much of the sun's disc can be seen from `eye` (world), 0 to 1: the
+## moon's disc over it, and -- from up out of the air -- the planet's. On the
+## ground the planet's edge is the horizon, which the twilight already is.
+func sun_seen(eye: Vector3, sun_w: Vector3) -> float:
+	if Sim.away != "":
+		return 1.0
+	var seen := 1.0
+	var to_m: Vector3 = Sim.moon_world() - eye
+	if Sim.view_moon != Vector3.INF:
+		to_m = Sim.planet_to_world_dir(Sim.view_moon)
+	var dm: float = to_m.length()
+	if dm > Sim.MOON_R:
+		seen *= 1.0 - _covered(asin(Sim.MOON_R / dm), sun_w.angle_to(to_m))
+	var alt: float = Sim.altitude(eye)
+	if alt > 40000.0:
+		var to_p: Vector3 = Sim.planet_centre - eye
+		var dp: float = to_p.length()
+		if dp > Sim.PLANET_R:
+			seen *= 1.0 - _covered(asin(Sim.PLANET_R / dp), sun_w.angle_to(to_p))
+	return seen
+
+## How much of the sun's disc a disc `a` across (angular radius) `apart`
+## from it covers: none clear of it, up to all of it (or its own size, if it
+## is smaller) square on.
+static func _covered(a: float, apart: float) -> float:
+	var s: float = SUN_DISC
+	var over: float = clampf((s + a - apart) / (2.0 * minf(s, a)), 0.0, 1.0)
+	return over * minf(1.0, (a * a) / (s * s))
+
 func sun_elevation() -> float:
 	return _sun_elev
 
@@ -271,6 +328,8 @@ uniform vec3 horizon_colour : source_color = vec3(0.66, 0.75, 0.87);
 uniform vec3 ground_colour : source_color = vec3(0.30, 0.32, 0.30);
 uniform float night = 0.0;
 uniform float dusk = 0.0;
+// How much bigger the sun is than from home: three times, a third of the way in.
+uniform float sun_big = 1.0;
 // Sine of how far below level the planet's own horizon lies from the eye:
 // zero on the ground, about -0.1 at thirty kilometres, -0.17 at a hundred.
 uniform float horizon_dip = 0.0;
@@ -573,8 +632,8 @@ void sky() {
 		// forty kilometres, and a rocket crossing that band changes colour in a
 		// step. One model of the air, in one place.		// the sun's own disc and the glow around it
 		float sd = max(dot(dir, -LIGHT0_DIRECTION), 0.0);
-		sky_col += LIGHT0_COLOR * pow(sd, 320.0) * 6.0 * (1.0 - night);
-		sky_col += LIGHT0_COLOR * pow(sd, 8.0) * 0.16 * (1.0 - night);
+		sky_col += LIGHT0_COLOR * pow(sd, 320.0 / (sun_big * sun_big)) * 6.0 * (1.0 - night);
+		sky_col += LIGHT0_COLOR * pow(sd, 8.0 / sun_big) * 0.16 * sun_big * (1.0 - night);
 		// a warm band low down when the sun is on the horizon
 		sky_col = mix(sky_col, sky_col * vec3(1.25, 0.86, 0.66),
 			dusk * (1.0 - smoothstep(0.0, 0.35, abs(up))));
@@ -690,6 +749,8 @@ func thin_air(env: Environment, alt: float, psm: ShaderMaterial = null) -> void:
 		# Out at another planet (`Sim.away`): only space, all the way round.
 		# The home planet's horizon is not there to start a ground at, and
 		# the dim backdrop is the colour of home's air.
+		psm.set_shader_parameter("sun_big", 1.0 / SolarSystem.SUN_ORBIT_AU
+			if Sim.away == CapitalShip.SUN_AWAY else 1.0)
 		if Sim.away != "":
 			psm.set_shader_parameter("top_colour", Color.BLACK)
 			psm.set_shader_parameter("horizon_colour", Color.BLACK)
@@ -911,15 +972,42 @@ func _apply_sun(force: bool) -> void:
 	# The engine holds the map still as the camera moves, not as the light
 	# turns. A tenth of a degree is a step every few seconds at the usual
 	# rate, and a few centimetres at the end of a house's shadow.
-	var want := Vector3(-_sun_elev, _sun_az + PI, 0.0)
-	var cur: Vector3 = _sun_node.rotation
-	if force or absf(angle_difference(cur.x, want.x)) > SUN_STEP \
-			or absf(angle_difference(cur.y, want.y)) > SUN_STEP:
-		_sun_node.rotation = want
+	var lit := 1.0
+	if Sim.globe:
+		# On the planet the sun is where it is on the planet: one way in the
+		# planet's own frame for a given clock, wherever the chart has been
+		# put since and wherever the eye is. Worked out from the chart it
+		# was the sun over the start of the chart -- carried along with the
+		# chart, so off in space or the other side of the world it lit the
+		# moon and the planet from wherever that was, not from the sun.
+		var sun_w: Vector3 = Sim.planet_to_world_dir(sun_planet())
+		var cam: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
+		var eye: Vector3 = cam.global_position if cam != null else Vector3.ZERO
+		var up: Vector3 = Sim.up_at(eye)
+		_sun_elev = asin(clampf(sun_w.dot(up), -1.0, 1.0))
+		var cur_z: Vector3 = _sun_node.global_transform.basis.z
+		if force or cur_z.angle_to(sun_w) > SUN_STEP:
+			var ref: Vector3 = Vector3.UP if absf(sun_w.y) < 0.98 else Vector3.FORWARD
+			_sun_node.global_basis = Basis.looking_at(-sun_w, ref)
+		lit = sun_seen(eye, sun_w)
+	else:
+		var want := Vector3(-_sun_elev, _sun_az + PI, 0.0)
+		var cur: Vector3 = _sun_node.rotation
+		if force or absf(angle_difference(cur.x, want.x)) > SUN_STEP \
+				or absf(angle_difference(cur.y, want.y)) > SUN_STEP:
+			_sun_node.rotation = want
 	var day := daylight()
 	var dusk := twilight()
 	# Below the horizon there is no sun, only what the sky scatters back.
-	_sun_node.light_energy = float(p["sun"]) * day
+	# up out of the air the sun is up whenever the planet is not in front of
+	# it, whatever the ground under is having; and in front of it, it is out
+	var high: float = clampf((Sim.altitude(get_viewport().get_camera_3d().global_position) - 40000.0) / 60000.0,
+		0.0, 1.0) if Sim.globe and is_inside_tree() and get_viewport().get_camera_3d() != null else 0.0
+	_sun_node.light_energy = float(p["sun"]) * lerpf(day, 1.0, high) * lit
+	if Sim.away == CapitalShip.SUN_AWAY:
+		# eleven times the light, a third of the way in: shown as half again
+		_sun_node.light_energy = float(p["sun"]) * 1.6
+	eclipse = 1.0 - lit
 	var warm := Color(1.0, 0.62, 0.34)
 	_sun_node.light_color = Color(p["sun_col"]).lerp(warm, dusk * 0.85)
 	_sun_node.shadow_enabled = day > 0.06

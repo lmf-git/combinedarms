@@ -38,6 +38,8 @@ var drag := 0.00002
 func _ready() -> void:
 	top_level = true
 	add_to_group("shells")
+	# heard coming down: a shell's whistle, a rocket's tearing roar
+	Incoming.attach(self, "rocket" if rocket else "shell")
 	var mi := MeshInstance3D.new()
 	if rocket:
 		# a launcher round is a metre and a half of motor, and it is meant to

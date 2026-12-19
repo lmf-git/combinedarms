@@ -333,6 +333,10 @@ func draw() -> void:
 	h._box(Rect2(26, vp.y - 74.0, hb, 12), hcol, 1.2)
 	h.draw_rect(Rect2(27, vp.y - 73.0, (hb - 2.0) * frac, 10), hcol)
 	h._txt(Vector2(26, vp.y - 82.0), "HEALTH %d" % int(maxf(w.health, 0.0)), 14, hcol)
+	# what he has cut and broken (`Gathering`), once he has any
+	var pouch: String = Gathering.line()
+	if pouch != "":
+		h._txt(Vector2(200, vp.y - 82.0), pouch, 14, Color(0.86, 0.8, 0.66))
 	if w.armour > 0.0:
 		h._txt(Vector2(130, vp.y - 82.0), "VEST %d" % int(w.armour), 14, Color(0.55, 0.78, 1.0))
 	# wind: only worth drawing when some of it has been spent

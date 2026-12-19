@@ -99,7 +99,7 @@ func _fight(delta: float) -> void:
 					cp.melee(at, face, 25.0, w)
 				else:
 					car.take_hit(2.5, w)
-			else:
+			elif v != null or not Gathering.strike(w, face):
 				Melee.strike(w, v)
 		if w._melee_t >= 1.0:
 			w._melee_t = -1.0
@@ -540,6 +540,9 @@ func _work_reload(delta: float, g: Dictionary, trigger_edge: bool) -> void:
 	if drum_stage != "":
 		_work_drum(p, g, trigger_edge, at)
 		return
+	if g.has("clip") or g.get("bow", false) or g.get("break", false):
+		_work_by_hand(p, g, at)
+		return
 	if g.get("shells", false):
 		# one at a time into the tube, and the trigger breaks off the loading
 		if _reload_mark == 0 and p > 0.55:
@@ -576,6 +579,44 @@ func _work_reload(delta: float, g: Dictionary, trigger_edge: bool) -> void:
 		w.spare -= take
 		w._rounds[w.kit_idx] = w.ammo
 		w._spare[w.kit_idx] = w.spare
+
+## A reload that is a man's hands and not a magazine: what each stage of it
+## sounds like, as [when, clip, dB, pitch]; and the rounds go in at the end.
+const BY_HAND := {
+	# a turn-bolt with a stripper clip: the bolt up and back, the clip into
+	# its guides, the thumb running the rounds down off it, the empty clip
+	# flicked away, the bolt home and turned down
+	"clip": [[0.06, "bolt", -7.0, 0.80], [0.56, "mag_in", -9.0, 1.30], [0.64, "shell", -8.0, 1.45],
+		[0.70, "shell", -9.0, 1.35], [0.79, "clink", -15.0, 1.6], [0.92, "bolt", -6.0, 1.05]],
+	# an arrow drawn from the quiver and its nock pressed on to the string
+	"bow": [[0.30, "cloth", -12.0, 1.4], [0.68, "clink", -18.0, 0.55]],
+	# the M79 broken open (the empty out with it), a grenade in, snapped shut
+	"break": [[0.08, "mag_out", -7.0, 0.62], [0.22, "clink", -14.0, 0.7], [0.58, "shell", -7.0, 0.62],
+		[0.90, "bolt", -5.0, 0.58]],
+}
+
+func _work_by_hand(p: float, g: Dictionary, at: Vector3) -> void:
+	var world := w.get_tree().current_scene
+	var kind: String = "clip" if g.has("clip") else ("bow" if g.get("bow", false) else "break")
+	var marks: Array = BY_HAND[kind]
+	while _reload_mark < marks.size() and p >= float(marks[_reload_mark][0]):
+		var m: Array = marks[_reload_mark]
+		Sfx.play_at(world, String(m[1]), at, float(m[2]), float(m[3]) * randf_range(0.96, 1.04), 40.0)
+		_reload_mark += 1
+	if w.reloading <= 0.0:
+		w.reloading = 0.0
+		# a clip's worth at a time, however many it holds
+		var take: int = mini(int(g["mag"]) - w.ammo, w.spare)
+		if g.has("clip"):
+			take = mini(take, int(g["clip"]))
+		w.ammo += take
+		w.spare -= take
+		w._rounds[w.kit_idx] = w.ammo
+		w._spare[w.kit_idx] = w.spare
+		# the Enfield takes two clips: the second goes straight in after
+		if g.has("clip") and w.ammo < int(g["mag"]) and w.spare > 0:
+			w.reloading = w._reload_span
+			_reload_mark = 0
 
 ## The drum swung out and the cases dropped, a round into each tube that wants
 ## one, and the drum pushed home. The trigger breaks off the loading with

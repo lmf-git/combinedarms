@@ -623,7 +623,7 @@ func match_intro() -> void:
 		world.sat_view.end_menu(false)
 	if not SatView.intro_on or not Sim.globe or not world.running \
 			or DisplayServer.get_name() == "headless" \
-			or String(Sim.mission) in ["launch", "moon", "starship"]:
+			or String(Sim.mission) in ["launch", "moon", "starship", "dock", "sundock"]:
 		return
 	# Walking out to the aeroplane: down onto the walk-out's own camera, put
 	# where its first frame has it; the walk waits for the view to arrive.
@@ -694,7 +694,7 @@ func mission_target(mission: String) -> Vector3:
 	# from where the match then began.
 	var picked := String(world.menu.jet_id) if is_instance_valid(world.menu) else ""
 	if picked.begins_with("sea:") \
-			and mission not in ["cqb", "ground", "arms", "range", "campaign", "launch", "moon", "starship"]:
+			and mission not in ["cqb", "ground", "arms", "range", "campaign", "launch", "moon", "starship", "dock", "sundock"]:
 		var fy: FleetYard = world.fleet_yard
 		if fy.fleet_anchor.x == INF:
 			fy.fleet_anchor = fy.deep_water(Vector3(24000.0, 0.0, 1200.0))
@@ -719,7 +719,7 @@ func mission_target(mission: String) -> Vector3:
 		var at: Vector3 = StartSpot.target()
 		if at.is_finite():
 			return at
-	if mission in ["takeoff", "ramp", "sandbox", "landing", "launch", "moon", "starship"]:
+	if mission in ["takeoff", "ramp", "sandbox", "landing", "launch", "moon", "starship", "dock", "sundock"]:
 		return Vector3.ZERO
 	# the air starts, a few kilometres short of the field
 	return Vector3(-600.0, 0.0, 7000.0)

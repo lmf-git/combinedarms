@@ -55,47 +55,8 @@ func setup(s: BuildingShell, sh: Dictionary, floors: Array) -> void:
 	var fw: float = BuildingShell.SHAFT * 0.5 + 0.08
 	_ramp = Obstacles.add_ramp(c, s.frame.basis.get_euler().y, fw, fw, c.y, c.y)
 	var hw: float = BuildingShell.SHAFT * 0.5 - BuildingShell.CORE_T
-	var yaw: float = s.frame.basis.get_euler().y
-	var door_c: Array = s._core_box(float(sh["s0"]), float(sh["s1"]), BuildingShell.SHAFT - DOOR_T,
-		BuildingShell.SHAFT + DOOR_T, 0.0, TownSet.DOOR_H, true)
-	var dmat: Material = MeshKit.mat(Color(0.62, 0.64, 0.66), 0.35, 0.8)
 	for k in tops.size():
-		var y: float = float(tops[k])
-		var size: Vector3 = door_c[0]
-		var mid_l: Vector3 = (door_c[1] as Vector3) + Vector3(0, y, 0)
-		# the doorway only, not the wall either side of it
-		if bool(shell.core["along_x"]):
-			size.x = BuildingShell.LIFT_DOOR
-		else:
-			size.z = BuildingShell.LIFT_DOOR
-		var id: int = Obstacles.add_box(s.frame * (mid_l - Vector3(0, size.y * 0.5, 0)),
-			size.x * 0.5, size.y, size.z * 0.5, yaw)
-		s.town._boxes.append(id)
-		_doors.append([id, false, false])
-		# two leaves meeting in the middle, a thin dark line between them
-		_leaf_x = bool(shell.core["along_x"])
-		_leaf_w = BuildingShell.LIFT_DOOR * 0.5
-		var leaf_size: Vector3 = size
-		if _leaf_x:
-			leaf_size.x = _leaf_w - LEAF_GAP
-		else:
-			leaf_size.z = _leaf_w - LEAF_GAP
-		var st := MeshKit.begin()
-		MeshKit.box(st, leaf_size, Vector3.ZERO)
-		var leaf_mesh: ArrayMesh = MeshKit.finish(st, dmat)
-		var dm := Node3D.new()
-		dm.name = "LiftDoor%d" % k
-		add_child(dm)
-		dm.global_transform = Transform3D(s.frame.basis, s.frame * mid_l)
-		var pair: Array = []
-		for _i in 2:
-			var lm := MeshKit.mi(leaf_mesh, "Leaf")
-			dm.add_child(lm)
-			pair.append(lm)
-		_leaves.append(pair)
-		_door_mesh.append(dm)
-		_door_t.append(0.0)
-		_lay_leaves(k)
+		_add_door(k)
 	# the car: a floor, a ceiling and a back wall, lit
 	var cs := MeshKit.begin()
 	var w: float = hw * 2.0
@@ -115,6 +76,10 @@ func setup(s: BuildingShell, sh: Dictionary, floors: Array) -> void:
 
 func _exit_tree() -> void:
 	all.erase(self)
+	# its doors' boxes go with it: left, they stood one at every floor of a
+	# building that had come down, walls of air up the middle of the heap
+	for d in _doors:
+		Obstacles.remove(int(d[0]))
 	if _ramp >= 0:
 		Obstacles.remove_ramp(_ramp)
 		_ramp = -1
@@ -293,3 +258,60 @@ static func near(p: Vector3) -> Array:
 		if dk >= 0 and not (lf.floor_i == dk and not lf.moving() and bool(lf._doors[dk][1])):
 			return [lf, dk, "U   call the lift"]
 	return []
+
+## A floor added over the top one (`BuildingShell.extend_to`): one more stop,
+## with its doors.
+func add_stop(y: float) -> void:
+	tops.append(y)
+	_add_door(tops.size() - 1)
+
+## The doors at stop `k`.
+func _add_door(k: int) -> void:
+	var s: BuildingShell = shell
+	var sh: Dictionary = shaft
+	var yaw: float = s.frame.basis.get_euler().y
+	var door_c: Array = s._core_box(float(sh["s0"]), float(sh["s1"]), BuildingShell.SHAFT - DOOR_T,
+		BuildingShell.SHAFT + DOOR_T, 0.0, TownSet.DOOR_H, true)
+	var dmat: Material = _door_mat()
+	var y: float = float(tops[k])
+	var size: Vector3 = door_c[0]
+	var mid_l: Vector3 = (door_c[1] as Vector3) + Vector3(0, y, 0)
+	# the doorway only, not the wall either side of it
+	if bool(shell.core["along_x"]):
+		size.x = BuildingShell.LIFT_DOOR
+	else:
+		size.z = BuildingShell.LIFT_DOOR
+	var id: int = Obstacles.add_box(s.frame * (mid_l - Vector3(0, size.y * 0.5, 0)),
+		size.x * 0.5, size.y, size.z * 0.5, yaw)
+	s.town._boxes.append(id)
+	_doors.append([id, false, false])
+	# two leaves meeting in the middle, a thin dark line between them
+	_leaf_x = bool(shell.core["along_x"])
+	_leaf_w = BuildingShell.LIFT_DOOR * 0.5
+	var leaf_size: Vector3 = size
+	if _leaf_x:
+		leaf_size.x = _leaf_w - LEAF_GAP
+	else:
+		leaf_size.z = _leaf_w - LEAF_GAP
+	var st := MeshKit.begin()
+	MeshKit.box(st, leaf_size, Vector3.ZERO)
+	var leaf_mesh: ArrayMesh = MeshKit.finish(st, dmat)
+	var dm := Node3D.new()
+	dm.name = "LiftDoor%d" % k
+	add_child(dm)
+	dm.global_transform = Transform3D(s.frame.basis, s.frame * mid_l)
+	var pair: Array = []
+	for _i in 2:
+		var lm := MeshKit.mi(leaf_mesh, "Leaf")
+		dm.add_child(lm)
+		pair.append(lm)
+	_leaves.append(pair)
+	_door_mesh.append(dm)
+	_door_t.append(0.0)
+	_lay_leaves(k)
+
+static var _dmat: Material = null
+static func _door_mat() -> Material:
+	if _dmat == null:
+		_dmat = MeshKit.mat(Color(0.62, 0.64, 0.66), 0.35, 0.8)
+	return _dmat

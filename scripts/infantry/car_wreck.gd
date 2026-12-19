@@ -23,25 +23,39 @@ const ASH := Color(0.33, 0.32, 0.30)
 static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 	if not is_instance_valid(mi) or mi.mesh == null:
 		return
-	var src: Mesh = mi.mesh
+	# every stage from the car as it was built, not the last stage bent again
+	if not mi.has_meta("pristine"):
+		mi.set_meta("pristine", mi.mesh)
+	var src: Mesh = mi.get_meta("pristine")
+	var light: bool = how == "dented" or how == "crippled"
 	var aabb: AABB = src.get_aabb()
 	var y0: float = aabb.position.y
 	var h: float = maxf(aabb.size.y, 0.5)
 	# the waistline: the bottom of the windows, about half way up
 	var belt: float = y0 + h * 0.52
-	var burnt: bool = how != "crushed"
+	var burnt: bool = how != "crushed" and not light
 	var roof_k: float = 0.42 if how == "crushed" else (0.78 if how == "burnt" else 0.22)
+	if how == "dented":
+		roof_k = 0.97
+	elif how == "crippled":
+		roof_k = 0.88
 	var low_k: float = 0.7 if how == "pressed" else 1.0
 	var seed_v: float = float(mi.get_instance_id() % 997)
 	# down on its rims, and down further at the corner that lost its wheel
 	var drop: float = 0.13 if how == "crushed" else 0.2
+	if how == "dented":
+		drop = 0.0
+	elif how == "crippled":
+		drop = 0.08
 	# its bonnet and boot lid (`CarLids`): buckled, or blown off
 	var lids: Node = mi.get_node_or_null("Lids")
-	if lids is CarLids:
-		(lids as CarLids).wreck(how, push, drop)
+	if lids is CarLids and how != "dented":
+		(lids as CarLids).wreck("crushed" if how == "crippled" and randf() < 0.5 else how, push, drop)
 	var corner := Vector2(1.0 if fmod(seed_v, 2.0) < 1.0 else -1.0,
 		1.0 if fmod(seed_v, 4.0) < 2.0 else -1.0)
 	var lean: float = 0.0 if how == "crushed" else 0.16
+	if light:
+		lean = 0.0 if how == "dented" else 0.08
 	var half := Vector2(maxf(aabb.size.x * 0.5, 0.5), maxf(aabb.size.z * 0.5, 1.0))
 	var mid := aabb.get_center()
 	# the side it was pushed from, in the car's own frame: the roof folds away from it
@@ -74,6 +88,10 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 			# dents: the same at the same place, so the panels stay joined
 			if not tyre:
 				var dent: float = 0.09 if how == "crushed" else 0.04
+				if how == "dented":
+					dent = 0.035
+				elif how == "crippled":
+					dent = 0.06
 				# the roof crumpled more than the doors
 				if v.y > belt:
 					dent *= 1.6
@@ -105,6 +123,9 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		out.surface_set_material(s, src.surface_get_material(s))
 	mi.mesh = out
+	if how == "crippled":
+		# scorched round where it was hit, and the engine smoking
+		_smoke(mi)
 	if burnt:
 		# burnt paint has no shine left: the street's car material is all
 		# gloss and chrome, and a burnt-out shell in it glared white
@@ -117,6 +138,73 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 		m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 		mi.material_override = m
 		_burn(mi)
+
+## Smoke out from under the bonnet of a car knocked about but not yet alight.
+static func _smoke(mi: MeshInstance3D) -> void:
+	if mi.has_node("Smoking"):
+		return
+	var top: Vector3 = mi.mesh.get_aabb().get_center()
+	var smoke := Effects.trail_particles(Color(0.2, 0.2, 0.21), 1.8, 14)
+	smoke.name = "Smoking"
+	smoke.emitting = true
+	smoke.position = top + Vector3(0, 0.4, 0)
+	mi.add_child(smoke)
+
+# ------------------------------------------------------------------ damage
+## A parked car's health, the same on every machine (each replays every blast
+## the same): a blast wears it down by how near it went off and how big it
+## was, and it shows each stage -- dented and the glass gone, then crippled
+## and smoking, then burnt out -- instead of shrugging off a grenade beside
+## it and going up whole at the next. [mesh, box id, health, stage]
+static var cars: Array = []
+const DENTED_AT := 80.0
+const CRIPPLED_AT := 45.0
+
+static func track(mi: MeshInstance3D, box_id: int) -> void:
+	cars.append([mi, box_id, 100.0, 0])
+	Obstacles.set_tough(box_id)
+
+## A blast at `at` of reach `r` (as `Scenery.damage_area` is given it).
+static func blast(at: Vector3, r: float) -> void:
+	if cars.is_empty():
+		return
+	var big: float = pow(maxf(r, 1.0) / 7.0, 1.5)
+	var reach: float = r + 3.0
+	for i in range(cars.size() - 1, -1, -1):
+		var c: Array = cars[i]
+		if not is_instance_valid(c[0]) or Obstacles.gone(int(c[1])):
+			cars.remove_at(i)
+			continue
+		var id: int = c[1]
+		var d: float = _box_dist(id, at)
+		if d > reach:
+			continue
+		var hp: float = float(c[2]) - 48.0 * big * (1.0 - d / reach)
+		c[2] = hp
+		var mi: MeshInstance3D = c[0]
+		var push: Vector3 = mi.global_position - at
+		if hp <= 0.0:
+			# its box out of the field: the town takes it from there, burnt
+			# out on its rims (`TownSet._fall_props`)
+			cars.remove_at(i)
+			Obstacles.untough(id)
+			Obstacles.break_box(id)
+			Obstacles._leave_rubble(id, 0.35)
+			continue
+		var stage: int = 2 if hp < CRIPPLED_AT else (1 if hp < DENTED_AT else 0)
+		if stage > int(c[3]):
+			c[3] = stage
+			TownSet.shatter_on(mi, false)
+			make(mi, "crippled" if stage == 2 else "dented", push)
+
+## How far `p` is from box `id`, flat and up.
+static func _box_dist(id: int, p: Vector3) -> float:
+	var c: Vector3 = Obstacles.centre_of(id)
+	var hv: Vector2 = Obstacles.half_of(id)
+	var h: float = Obstacles.height_of(id)
+	var lp: Vector3 = Basis(Vector3.UP, Obstacles.yaw_of(id)).inverse() * (p - c)
+	var q := Vector3(clampf(lp.x, -hv.x, hv.x), clampf(lp.y, 0.0, h), clampf(lp.z, -hv.y, hv.y))
+	return lp.distance_to(q)
 
 ## Fire for a minute, smoke for three: a car burns out quicker than a tank.
 static func _burn(mi: MeshInstance3D) -> void:

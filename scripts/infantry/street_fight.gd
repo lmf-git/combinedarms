@@ -784,6 +784,16 @@ func _open_near() -> void:
 			_open_near_others()
 			return
 		at = eye.global_position
+	# up a tower: the floors over him built as he climbs to them, and the
+	# same floors built on every other machine
+	var tower: BuildingShell = TownSet.shell_at(at)
+	if tower != null:
+		var n: int = tower.climb_near(at)
+		if n > 0:
+			var w: Array = DamageSync.where(tower)
+			if not w.is_empty():
+				DamageSync.push(["x", w[0], w[1], n])
+			return
 	for i in _town_sets:
 		var ts: Variant = _town_sets[i]
 		if is_instance_valid(ts) and (ts as TownSet).furnish_next():

@@ -59,6 +59,8 @@ class Kit:
 const BIPODS := {
 	"lmg": [0.013, -0.024, -0.36, 0.17, 0.006],
 	"fifty": [0.022, -0.030, -0.32, 0.32, 0.009],
+	"m60": [0.014, -0.010, -0.50, 0.20, 0.006],
+	"rpk": [0.012, -0.004, -0.50, 0.17, 0.005],
 }
 
 static func _bipod(b: Array, mat: Material) -> Node3D:
@@ -288,6 +290,19 @@ const MODELS := {
 	"gl": preload("res://scripts/infantry/guns/gl.gd"),
 	"mortar": preload("res://scripts/infantry/guns/mortar.gd"),
 	"flamer": preload("res://scripts/infantry/guns/flamer.gd"),
+	"mosin": preload("res://scripts/infantry/guns/classic.gd"),
+	"enfield": preload("res://scripts/infantry/guns/classic.gd"),
+	"m16a1": preload("res://scripts/infantry/guns/classic.gd"),
+	"m14": preload("res://scripts/infantry/guns/classic.gd"),
+	"ak47": preload("res://scripts/infantry/guns/classic.gd"),
+	"m60": preload("res://scripts/infantry/guns/classic.gd"),
+	"m79": preload("res://scripts/infantry/guns/classic.gd"),
+	"fal": preload("res://scripts/infantry/guns/classic.gd"),
+	"g3": preload("res://scripts/infantry/guns/classic.gd"),
+	"uzi": preload("res://scripts/infantry/guns/classic.gd"),
+	"svd": preload("res://scripts/infantry/guns/classic.gd"),
+	"rpk": preload("res://scripts/infantry/guns/classic.gd"),
+	"bow": preload("res://scripts/infantry/guns/classic.gd"),
 }
 
 # ------------------------------------------------------------------- the guns
@@ -324,7 +339,7 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	(MODELS.get(id, MODELS["carbine"]) as GDScript).call("build", k, g)
 	# a long gun drawn with no trigger of its own: one where a hand closes
 	if not _rec_on and not _touched.has(k.at("trigger")) and not g.get("hand", false) \
-			and not (id in ["minigun", "mortar", "law", "rpg", "stinger"]):
+			and not (id in ["minigun", "mortar", "law", "rpg", "stinger", "bow"]):
 		var ty := -0.050
 		k.pivots["trigger"] = Vector3(0, ty + 0.002, -0.004)
 		slab(k.at("trigger"), _p([-0.010, ty + 0.004, -0.003, ty + 0.004, -0.004, ty - 0.006, -0.002, ty - 0.016,
@@ -613,7 +628,7 @@ static func _rounds_in(mag: Node3D, mm: MeshInstance3D, g: Dictionary) -> void:
 		_shells_in(mag, g)
 		return
 	if not Firearm.CAL.has(id) or Firearm.shell_gun(g) or g.has("launcher") or g.get("belt", false) \
-			or id in ["minigun", "lmg", "revolver"]:
+			or id in ["minigun", "lmg", "revolver", "m60", "bow"]:
 		return
 	var hand: bool = g.get("hand", false)
 	var cm: ArrayMesh = cartridge(id)

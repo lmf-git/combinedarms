@@ -50,7 +50,7 @@ func _rebuild(me: Vector2) -> void:
 	var reach: float = SPAN * 0.75 + 30.0
 	var verts := PackedVector2Array()
 	var cols := PackedColorArray()
-	for f in Obstacles.footprints(me - Vector2(reach, reach), me + Vector2(reach, reach), 3000):
+	for f in BuildingShell.map_footprints(me - Vector2(reach, reach), me + Vector2(reach, reach), 3000):
 		var fh: Vector2 = f[1]
 		if minf(fh.x, fh.y) < 0.15:
 			continue

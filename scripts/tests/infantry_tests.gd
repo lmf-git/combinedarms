@@ -48,6 +48,9 @@ func parse_arg(a: String) -> bool:
 		_zoom_test = true
 	elif a == "--armstest":
 		_arms_test = true
+	elif a.begins_with("--armstest="):
+		_arms_test = true
+		_arms_only = a.substr(11).split(",")
 	elif a == "--steadytest":
 		_steady_test = true
 	elif a == "--copilottest":
@@ -224,6 +227,28 @@ func parse_arg(a: String) -> bool:
 		_chip_test = true
 	elif a == "--shelltest":
 		_st_test = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--gunlineup="):
+		_lineup = a.substr(12)
+	elif a == "--sunland":
+		_sun_land = 1
+	elif a == "--soundtest":
+		_sound_test = true
+	elif a == "--gathertest":
+		_gather_test = true
+	elif a == "--cragtest":
+		_crag_test = true
+	elif a.begins_with("--cragshot="):
+		_crag_test = true
+		_crag_shot = a.substr(11)
+	elif a == "--carstagetest":
+		_cs_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--towertest":
+		_tw_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--towershow":
+		_tw_show = true
 		world.street_fight.skip_deploy = true
 	elif a == "--collapseprof":
 		_cp_test = true
@@ -963,6 +988,8 @@ func _run_zoom_test() -> void:
 #region --armstest
 ## Every class, every weapon in it fired at a mark, and every sight.
 var _arms_test := false
+## --armstest=ids: only these, each fired on its own (no class runs).
+var _arms_only: PackedStringArray = PackedStringArray()
 
 func tick_arms() -> void:
 	if _arms_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
@@ -1016,11 +1043,17 @@ func _run_arms_test() -> void:
 	var tried := {}
 	# every class, and then what no class carries but the gunsmith offers
 	var loose: Array = ["rpg"]
-	for ci in Firearm.CLASSES.size() + loose.size():
+	var classes: Array = Firearm.CLASSES
+	if not _arms_only.is_empty():
+		loose = Array(_arms_only)
+		classes = []
+	for ci in classes.size() + loose.size():
 		var c: Dictionary = (Firearm.CLASSES[mini(ci, Firearm.CLASSES.size() - 1)] as Dictionary).duplicate()
-		if ci >= Firearm.CLASSES.size():
+		if ci >= classes.size():
 			c["name"] = "loose"
-			c["second"] = loose[ci - Firearm.CLASSES.size()]
+			c["second"] = loose[ci - classes.size()]
+			if not _arms_only.is_empty():
+				c["primary"] = loose[ci - classes.size()]
 		w.apply_class(c)
 		for si in 2:
 			var idx: int = int(w.slots[si])
@@ -2754,6 +2787,472 @@ func _run_crater_test() -> void:
 		else:
 			await _rig_photo(np + Vector3(600, 300, 600), np, "crater_nuke_strat")
 	print("[crater] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --towertest
+## A downtown tower: opened, built up floor by floor as if climbed, then its
+## ground floor blown out along one side -- does it come down whole, leaning
+## that way, onto what is beside it, and leave a heap? And what did the worst
+## frame cost? --preset=cqb:foot --cqbtown=1 --towertest
+var _tw_test := false
+
+## --sunland (with --preset=sundock): H autoland, into each kind of slot in
+## turn: SOVEREIGN's deck, then lift and into the carrier docked in her.
+var _sun_land := 0
+var _sun_land_t := 0.0
+var _sun_land_into := ""
+func _tick_sun_land() -> void:
+	var ship: Starship = world.rocket as Starship
+	if not is_instance_valid(ship) or Time.get_ticks_msec() < 6000:
+		return
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if _sun_land_t == 0.0:
+		_sun_land_t = now
+		var picks: Array = CapitalShip.landing_choices(ship._s, ship.away, CapitalShip.PARKED_BOX)
+		var names: Array = []
+		for pk in picks:
+			names.append("%s %.0f" % [(pk[0] as CapitalShip).title, float(pk[2])])
+		print("SUNLAND choices: ", names)
+		# the carrier inside her, if it is offered
+		var want := -1
+		for i in picks.size():
+			if _sun_land == 2 and is_instance_valid((picks[i][0] as CapitalShip).host):
+				want = i
+				break
+			if _sun_land == 1 and not is_instance_valid((picks[i][0] as CapitalShip).host):
+				want = i
+				break
+		if want < 0:
+			print("SUNLAND FAIL: no slot of that kind offered")
+			_sun_land = 0
+			return
+		ship._land_pick = want - 1
+		ship._land_let_go = now
+		ship.engage()
+		_sun_land_into = (picks[want][0] as CapitalShip).title
+		print("SUNLAND into ", _sun_land_into, " legs ", ship._land_legs.size())
+	var el: float = now - _sun_land_t
+	if int(el * 10.0) % 50 == 0 and is_instance_valid(ship._land_cap):
+		var lc: CapitalShip = ship._land_cap
+		print("SUNLAND t=%.1f docked=%s legs=%d at %s v %s att %s" % [el, ship.docked, ship._land_legs.size(),
+			lc.local_of(ship._s), Orbit.vel_of(ship._s).length(), ship._att.z])
+	if ship.docked:
+		print("SUNLAND PASS %d: down in the %s after %.0f s, alive %s" % [_sun_land, ship._dock_cap.title, el, ship.alive])
+		if _sun_land == 1:
+			# lift off and go again, for the carrier inside
+			ship.docked = false
+			ship._dock_cap = null
+			ship.start_near(Starship.sovereign(), 4000.0)
+			_sun_land = 2
+			_sun_land_t = 0.0
+		else:
+			_sun_land = 0
+			world.get_tree().quit()
+	elif not ship.alive or el > 400.0:
+		print("SUNLAND FAIL: alive %s after %.0f s, legs %d" % [ship.alive, el, ship._land_legs.size()])
+		_sun_land = 0
+		world.get_tree().quit()
+
+func tick_tower_test() -> void:
+	if _sun_land > 0:
+		_tick_sun_land()
+	if _lineup != "" and Time.get_ticks_msec() > 9000:
+		var lp := _lineup
+		_lineup = ""
+		_run_lineup(lp)
+	if _sound_test and is_instance_valid(world.walker) and Time.get_ticks_msec() > 12000:
+		_sound_test = false
+		_run_sound_test()
+	if _gather_test and is_instance_valid(world.walker) and Time.get_ticks_msec() > 14000:
+		_gather_test = false
+		_run_gather_test()
+	if _crag_test and is_instance_valid(world.walker):
+		_crag_test = false
+		_run_crag_test()
+	if _cs_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_cs_test = false
+		_run_car_stage_test()
+	if _tw_show and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_tw_show = false
+		_run_tower_show()
+	if not _tw_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_tw_test = false
+	_run_tower_test()
+
+var _cs_test := false
+var _crag_test := false
+var _crag_shot := ""
+
+func _crag_picture(cam: Camera3D, path: String) -> void:
+	for i in 240:
+		cam.make_current()
+		await world.get_tree().process_frame
+	var img: Image = world.get_viewport().get_texture().get_image()
+	img.save_png(path)
+	print("[crag] picture %s" % path)
+
+## Rock out of the ground: how many masses round him, what a tile costs to lay
+## out, and a stacked cliff mass blown: it breaks to rubble and the one on it
+## comes down too. --preset=ground:foot --cragtest
+func _run_crag_test() -> void:
+	for i in 120:
+		await world.get_tree().physics_frame
+	var me: Vector3 = world.walker.global_position
+	var b: Vector3 = Sim.world_to_boot(me)
+	var t0: int = Time.get_ticks_usec()
+	var n := 0
+	var cliffs := 0
+	var stacked: Array = []
+	var tiles := 0
+	var r := 12
+	for j in range(-r, r + 1):
+		for i in range(-r, r + 1):
+			var tx: int = floori(b.x / Crags.TILE) + i
+			var tz: int = floori(b.z / Crags.TILE) + j
+			Crags._plans.erase(Vector2i(tx, tz))
+			var pl: Array = Crags.plan(tx, tz)
+			tiles += 1
+			n += pl.size()
+			for m in pl:
+				if (m[2] as Vector3).x >= 10.0:
+					cliffs += 1
+				if String(m[6]) != "" and stacked.is_empty():
+					stacked = m
+	var per: float = float(Time.get_ticks_usec() - t0) / float(tiles)
+	var sls: Array = []
+	var prs: Array = []
+	var rng := RandomNumberGenerator.new()
+	for i in 4000:
+		var q := me + Vector3(rng.randf_range(-6000, 6000), 0, rng.randf_range(-6000, 6000))
+		sls.append(1.0 - Sim.normal_at(q.x, q.z).y)
+		prs.append(Crags.prominence(q))
+	sls.sort()
+	prs.sort()
+	var pick := func(a: Array) -> String:
+		return "50%% %.4f  90%% %.4f  97%% %.4f  99%% %.4f  max %.4f" % [a[2000], a[3600], a[3880], a[3960], a[3999]]
+	print("[crag] slope: %s" % pick.call(sls))
+	print("[crag] prominence m: %s" % pick.call(prs))
+	print("[crag] %d tiles round him: %d masses, %d cliff-sized, %.0f us a tile to lay out" % [tiles, n, cliffs, per])
+	if stacked.is_empty():
+		print("[crag] no stacked cliff within 2 km\n[crag] RESULT: FAIL")
+		world.get_tree().quit()
+		return
+	var below: Array = []
+	for m in Crags.plan(Crags._key_of(stacked[0]).x, Crags._key_of(stacked[0]).y):
+		if String(m[0]) == String(stacked[6]):
+			below = m
+	var foot: Vector3 = Sim.boot_to_world(below[1])
+	print("[crag] blowing %s (%.0f m across, %.0f up) with %s on it" % [below[0], (below[2] as Vector3).x,
+		(below[2] as Vector3).y, stacked[0]])
+	var cam: Camera3D = null
+	if _crag_shot != "":
+		if is_instance_valid(world.hud):
+			world.hud.visible = false
+		for c in world.find_children("*", "Control", true, false):
+			if (c as Control).is_visible_in_tree() and String(c.name).to_lower().contains("deploy"):
+				(c as Control).visible = false
+		cam = Camera3D.new()
+		world.add_child(cam)
+		var sz0: Vector3 = below[2]
+		var eye: Vector3 = foot + Vector3(sz0.x * 2.2, sz0.y * 1.6 + 6.0, sz0.x * 2.6)
+		eye.y = maxf(eye.y, Sim.height_at(eye.x, eye.z) + 3.0)
+		cam.far = 4000.0
+		cam.look_at_from_position(eye, foot + Vector3(0, sz0.y * 0.8, 0), Vector3.UP)
+		await _crag_picture(cam, _crag_shot + "_before.png")
+		var cgd: Crags = Crags.current
+		var inst := 0
+		var vis := 0
+		for k2 in cgd._tiles:
+			for mmi in cgd._tiles[k2]["mms"]:
+				inst += (mmi as MultiMeshInstance3D).multimesh.instance_count
+				if (mmi as MultiMeshInstance3D).is_visible_in_tree():
+					vis += 1
+		print("[crag] drawn: %d tiles, %d instances, %d visible mmis; crags node in tree %s; cam %s current %s" % [
+			cgd._tiles.size(), inst, vis, str(cgd.is_inside_tree()), str(cam.global_position),
+			str(world.get_viewport().get_camera_3d() == cam)])
+	var cg: Crags = Crags.current
+	var k := 0
+	while float(Crags._hp.get(below[0], float(below[5]))) > 0.0 and k < 40:
+		Effects.explosion(world, foot + Vector3(0, 1.0, 0), 8.0)
+		k += 1
+		await world.get_tree().physics_frame
+	if cam != null:
+		for i in 150:
+			await world.get_tree().physics_frame
+		await _crag_picture(cam, _crag_shot + "_after.png")
+	var top_gone: bool = float(Crags._hp.get(stacked[0], 1.0)) <= 0.0
+	var lumps: int = cg._rubble.pieces.size() if is_instance_valid(cg._rubble) else 0
+	print("[crag] down after %d charges; the one on it down %s; %d lumps lying" % [k, str(top_gone), lumps])
+	print("[crag] RESULT: %s" % ("PASS" if top_gone and lumps > 0 else "FAIL"))
+	world.get_tree().quit()
+
+## What a collapse left that it should not have: debris resting on nothing,
+## and boxes standing with nothing drawn for them. Every box within 220 m of
+## `o` over 3 m off the ground is put down to what owns it; what nothing owns
+## is listed.
+func _collapse_leftovers(o: Vector3) -> void:
+	var owned := {}
+	for tv in TownSet.live:
+		if not is_instance_valid(tv):
+			continue
+		for h in (tv as TownSet)._hollowed:
+			if h.size() > 6 and is_instance_valid(h[6]):
+				for b in (h[6] as BuildingShell).boxes():
+					owned[int(b)] = "shell"
+				var sh0: BuildingShell = h[6]
+				var bid0: int = sh0.block_id
+				if bid0 >= 0:
+					# held up, or not: the walls of the storeys under it
+					var alive := 0
+					var all_w := 0
+					for st0 in sh0.storeys:
+						for pp in (st0 as Dictionary)["parts"]:
+							if String(pp[4]) == "wall" and int(pp[2]) != bid0:
+								all_w += 1
+								if bool(pp[3]):
+									alive += 1
+					owned[bid0] = "shell-block %d/%d walls%s" % [alive, all_w, " (toppling)" if sh0._toppling else ""]
+		for rs in (tv as TownSet).ruin_shells:
+			if is_instance_valid(rs):
+				for b in (rs as BuildingShell).boxes():
+					owned[int(b)] = "ruin"
+	for fr in FallenRubble.live:
+		for pc in (fr as FallenRubble).pieces:
+			owned[int(pc[3])] = "slab"
+	for b in Door.by_box:
+		owned[int(b)] = "door"
+	for l in Lift.all:
+		if is_instance_valid(l):
+			for d in (l as Lift)._doors:
+				owned[int(d[0])] = "lift-dead" if (l as Lift)._broken else "lift"
+	var by := {}
+	var odd: Array = []
+	for id in Obstacles.ids_in(Vector2(o.x - 220, o.z - 220), Vector2(o.x + 220, o.z + 220)):
+		if Obstacles.gone(id):
+			continue
+		var c: Vector3 = Obstacles.centre_of(id)
+		var g: float = Sim.height_at(c.x, c.z)
+		var top: float = Obstacles.top_of(id)
+		if top < g + 3.0:
+			continue
+		var k: String = str(owned.get(id, "heap" if Obstacles.is_rubble(id) else ("block" if Obstacles._squash.has(id) else "?")))
+		by[k.split(" ")[0]] = int(by.get(k.split(" ")[0], 0)) + 1
+		if k == "?" or k.begins_with("shell-block"):
+			odd.append([id, k, snappedf(c.y - g, 0.1), snappedf(top - g, 0.1), Obstacles.half_of(id)])
+	print("[tower] boxes over 3 m within 220 m, by owner: %s" % str(by))
+	for e in odd.slice(0, 12):
+		print("[tower]   %s" % str(e))
+	# debris lying on nothing
+	var floating := 0
+	var lying := 0
+	for n in world.get_tree().get_nodes_in_group("wreckage"):
+		if not (n is Effects.Debris) or not (n as Effects.Debris).at_rest():
+			continue
+		lying += 1
+		var p: Vector3 = (n as Node3D).global_position
+		var under: float = maxf(Sim.height_at(p.x, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
+		if p.y - (n as Effects.Debris).rest_offset > under + 0.6:
+			floating += 1
+	var sl_float := 0
+	for fr in FallenRubble.live:
+		var f: FallenRubble = fr
+		for pc in f.pieces:
+			var y: float = f._rest_y(pc[0], pc[1], float(pc[2]), int(pc[3]))
+			Obstacles.move_box(int(pc[3]), pc[0], (pc[1] as Vector3).x * 0.5, (pc[1] as Vector3).y,
+				(pc[1] as Vector3).z * 0.5, float(pc[2]))
+			if (pc[0] as Vector3).y > y + 0.6:
+				sl_float += 1
+	print("[tower] debris at rest %d, in the air %d; slabs in the air %d" % [lying, floating, sl_float])
+
+## A parked car and grenades: one beside it dents it and takes the glass, a
+## second cripples it, a third burns it out -- not nothing and then nothing
+## left. --preset=cqb:foot --cqbtown=1 --carstagetest
+func _run_car_stage_test() -> void:
+	for i in 90:
+		await world.get_tree().physics_frame
+	var me: Vector3 = world.walker.global_position
+	var best: Array = []
+	var bd := INF
+	for c in CarWreck.cars:
+		if is_instance_valid(c[0]):
+			var d: float = (c[0] as Node3D).global_position.distance_to(me)
+			if d < bd:
+				bd = d
+				best = c
+	if best.is_empty():
+		print("[carstage] no car found\n[carstage] RESULT: FAIL")
+		world.get_tree().quit()
+		return
+	var mi: MeshInstance3D = best[0]
+	var id: int = best[1]
+	var at: Vector3 = Obstacles.centre_of(id) + Vector3(2.6, 0.4, 0.0)
+	var seen: Array = []
+	for k in 3:
+		Effects.explosion(world, at, 4.0)
+		for i in 20:
+			await world.get_tree().physics_frame
+		seen.append("hp %.0f stage %d gone %s" % [float(best[2]), int(best[3]), str(Obstacles.gone(id))])
+		print("[carstage] blast %d: %s" % [k + 1, seen[k]])
+	var ok: bool = int(best[3]) >= 1 and Obstacles.gone(id) == false or Obstacles.gone(id)
+	print("[carstage] car %s, %d tracked" % [mi.name, CarWreck.cars.size()])
+	print("[carstage] RESULT: %s" % ("PASS" if ok else "FAIL"))
+	world.get_tree().quit()
+
+## To watch, not to measure: the tallest tower near the arena, a camera off
+## its side, and after a few seconds its ground floor blown out along the far
+## side -- it leans away to the right, falls across the street and onto what
+## is there. Runs on until closed. --preset=cqb:foot --cqbtown=1 --towershow
+var _tw_show := false
+
+func _run_tower_show() -> void:
+	var ts: TownSet = world.cqb.dressing
+	var best := -1
+	var best_h := 0.0
+	for id in Obstacles.ids_in(ts.centre - Vector2(450, 450), ts.centre + Vector2(450, 450)):
+		var hh: float = Obstacles.height_of(id)
+		if hh > best_h and minf(Obstacles.half_of(id).x, Obstacles.half_of(id).y) >= 12.0:
+			best_h = hh
+			best = id
+	if best < 0 or best_h < 100.0:
+		print("[towershow] no tower near this town -- try --cqbtown=1")
+		return
+	ts._hollow(best)
+	var sh: BuildingShell = null
+	for h in ts._hollowed:
+		if int(h[0]) == best and (h as Array).size() > 6 and is_instance_valid(h[6]):
+			sh = h[6]
+	if sh == null:
+		print("[towershow] the tower could not be opened")
+		return
+	var c: Vector3 = sh.frame.origin
+	print("[towershow] a %d m tower at %s: down in 5 s" % [int(best_h), str(c.round())])
+	# the man out of the way, and the camera off the tower's -z side, back far
+	# enough to see all of it fall to +x
+	world.walker.global_position = c + Vector3(-60.0, 0.0, -260.0)
+	world.walker.set_physics_process(false)
+	var cam := Camera3D.new()
+	cam.name = "TowerShowCam"
+	cam.fov = 60.0
+	cam.far = 20000.0
+	world.add_child(cam)
+	# high and well back, over the roofs, looking at where it will land
+	var eye: Vector3 = c + Vector3(90.0, best_h * 0.75, -best_h * 2.1)
+	cam.look_at_from_position(eye, c + Vector3(best_h * 0.45, best_h * 0.25, 0.0), Vector3.UP)
+	if is_instance_valid(world.hud):
+		world.hud.visible = false
+	cam.current = true
+	var hold := func() -> void:
+		if is_instance_valid(cam) and not cam.current:
+			cam.current = true
+	world.get_tree().process_frame.connect(hold)
+	await world.get_tree().create_timer(5.0).timeout
+	# the charges along the far face, one after another
+	var gy: float = sh._gfy
+	var z := -sh.half.y + 1.5
+	while is_instance_valid(sh) and not sh._toppling and z < sh.half.y:
+		var at: Vector3 = sh.frame * Vector3(sh.half.x, gy + 1.6, z)
+		Effects.explosion(world, at, 3.0, true, false, -1.0, false)
+		if is_instance_valid(sh) and not sh._toppling:
+			sh.blast(at, 2.6)
+		z += 3.0
+		await world.get_tree().create_timer(0.08).timeout
+	print("[towershow] the charges are off; it is coming down")
+
+
+func _run_tower_test() -> void:
+	var ts: TownSet = world.cqb.dressing
+	var best := -1
+	var best_d := INF
+	for site in world.scenery.sites:
+		var c: Vector2 = site["c"]
+		for id in Obstacles.ids_in(c - Vector2(700, 700), c + Vector2(700, 700)):
+			if Obstacles.height_of(id) < 100.0 or minf(Obstacles.half_of(id).x, Obstacles.half_of(id).y) < 12.0:
+				continue
+			var cc: Vector3 = Obstacles.centre_of(id)
+			var d: float = Vector2(cc.x - ts.centre.x, cc.z - ts.centre.y).length()
+			if d < best_d:
+				best_d = d
+				best = id
+	if best < 0:
+		print("[tower] RESULT: FAIL -- no tower over 100 m anywhere")
+		world.get_tree().quit()
+		return
+	print("[tower] tower %d m tall, %.0f m from the arena" % [int(Obstacles.height_of(best)), best_d])
+	ts._hollow(best)
+	var sh: BuildingShell = null
+	for h in ts._hollowed:
+		if int(h[0]) == best and (h as Array).size() > 6 and is_instance_valid(h[6]):
+			sh = h[6]
+	if sh == null:
+		print("[tower] RESULT: FAIL -- it was not opened: %s" % str(ts.stats))
+		world.get_tree().quit()
+		return
+	var t0: int = Time.get_ticks_usec()
+	print("[tower] opened: %d storeys planned, %d gone into, interior %s, lift %s (%d us)" % [
+		sh._plan_n, sh._inside_n, str(sh.interior), str(is_instance_valid(sh.lift)), Time.get_ticks_usec() - t0])
+	var worst := 0
+	for i in 4:
+		var e0: int = Time.get_ticks_usec()
+		sh.extend_to(sh._inside_n + BuildingShell.EXTEND_STEP)
+		worst = maxi(worst, Time.get_ticks_usec() - e0)
+	print("[tower] climbed: %d floors gone into, %d storeys, lift stops %d, worst step %d us" % [
+		sh._inside_n, sh.storeys.size(), sh.lift.tops.size() if is_instance_valid(sh.lift) else 0, worst])
+	var o: Vector3 = sh.frame.origin
+	var bid: int = sh.block_id
+	var foot_inv: Transform3D = sh.frame.affine_inverse()
+	var foot_half: Vector2 = sh.half
+	var doors_in := func() -> int:
+		var n := 0
+		for d in Door.all:
+			if is_instance_valid(d) and (d as Door).state != Door.GONE:
+				var lp: Vector3 = foot_inv * (d as Node3D).global_position
+				if absf(lp.x) < foot_half.x + 0.6 and absf(lp.z) < foot_half.y + 0.6:
+					n += 1
+		return n
+	var doors_before: int = doors_in.call()
+	# the x+ face of the ground floor, blown out a bay at a time
+	var gy: float = sh._gfy
+	var b0: int = Time.get_ticks_usec()
+	var z := -sh.half.y + 1.5
+	while z < sh.half.y and not sh._toppling:
+		sh.blast(sh.frame * Vector3(sh.half.x, gy + 1.6, z), 2.6)
+		z += 3.0
+	print("[tower] blown out in %d us: toppling %s" % [Time.get_ticks_usec() - b0, str(sh._toppling)])
+	var standing_near := 0
+	for id in Obstacles.ids_in(Vector2(o.x - 200, o.z - 200), Vector2(o.x + 200, o.z + 200)):
+		if Obstacles.height_of(id) > 6.0:
+			standing_near += 1
+	var slow := 0.0
+	var t_end: int = Time.get_ticks_msec() + 40000
+	var last: int = Time.get_ticks_usec()
+	var t_down := -1
+	var t_fall: int = Time.get_ticks_msec()
+	var slabs := 0
+	while Time.get_ticks_msec() < t_end:
+		if t_down < 0 and (Obstacles.gone(bid) or Obstacles.is_rubble(bid)):
+			t_down = Time.get_ticks_msec()
+			t_end = t_down + 3000
+			print("[tower] down %.1f s after toppling began" % [float(t_down - t_fall) / 1000.0])
+		await world.get_tree().process_frame
+		var now: int = Time.get_ticks_usec()
+		slow = maxf(slow, float(now - last) / 1000.0)
+		last = now
+	var after := 0
+	for id in Obstacles.ids_in(Vector2(o.x - 200, o.z - 200), Vector2(o.x + 200, o.z + 200)):
+		if Obstacles.height_of(id) > 6.0:
+			after += 1
+	var down: bool = Obstacles.gone(bid) or Obstacles.is_rubble(bid)
+	for fr in FallenRubble.live:
+		slabs += (fr as FallenRubble).pieces.size()
+	print("[tower] slabs lying: %d" % slabs)
+	print("[tower] after: down %s; structures over 6 m within 200 m %d -> %d; worst frame %.0f ms" % [
+		str(down), standing_near, after, slow])
+	_collapse_leftovers(o)
+	var doors_after: int = doors_in.call()
+	print("[tower] doors hung in it: %d before, %d left after" % [doors_before, doors_after])
+	print("[tower] RESULT: %s" % ("PASS" if down and doors_after == 0 else "FAIL"))
 	world.get_tree().quit()
 #endregion
 
@@ -9651,3 +10150,210 @@ func tick_hang_test() -> void:
 	print("[hang] RESULT: %s" % ("ok" if not f.is_empty() and up == 0 else "FAILED"))
 	world.get_tree().quit()
 #endregion
+
+var _gather_test := false
+
+## --gathertest: up to the nearest tree and the axe into it till it is down,
+## then up to the nearest crag and the pick into it.
+func _run_gather_test() -> void:
+	var w: Node3D = world.walker
+	var me: Vector3 = w.global_position
+	# to the nearest tree the world laid out, and a moment for the scatter
+	# near him to be made solid
+	var sc: Scenery = Scenery.current
+	var near_t := Vector3.INF
+	for mmi in sc._nature_xf:
+		if not String((mmi as Node).name).begins_with("tree"):
+			continue
+		for t in (sc._nature_xf[mmi] as Array):
+			var o: Vector3 = Sim.boot_to_world((t as Transform3D).origin)
+			if (t as Transform3D).basis.x.length() > 0.01 and o.distance_to(me) < near_t.distance_to(me):
+				near_t = o
+	if near_t != Vector3.INF:
+		w.global_position = near_t + Vector3(-3, 0, 0)
+		me = w.global_position
+		await world.get_tree().create_timer(1.5).timeout
+	var tid := -1
+	var bd := INF
+	for id in NearScatter._kinds:
+		var e: Array = NearScatter._kinds[id]
+		if String(e[0]) != "rock" and (e[1] as Vector3).distance_to(me) < bd:
+			bd = (e[1] as Vector3).distance_to(me)
+			tid = id
+	if tid < 0:
+		print("[gather] no tree near him  RESULT: FAIL")
+		return
+	var e2: Array = NearScatter._kinds[tid]
+	var at: Vector3 = e2[1]
+	var face := Vector3(1, 0, 0)
+	w.global_position = at - face * 1.3
+	w.set("yaw", atan2(-face.x, -face.z))
+	var swings := 0
+	while NearScatter._kinds.has(tid) and swings < 12:
+		Gathering.strike(w, face)
+		swings += 1
+	var ug_gone := true
+	await world.get_tree().create_timer(2.0).timeout
+	for id2 in NearScatter._kinds:
+		if ((NearScatter._kinds[id2] as Array)[1] as Vector3).distance_to(at) < 0.3:
+			ug_gone = false
+	print("[gather] %s down after %d swings; wood %d; gone from the scatter %s" % [
+		String(e2[0]), swings, int(Gathering.pouch["wood"]), str(ug_gone)])
+	# the crag
+	var cg: Crags = Crags.current
+	var best: Array = []
+	bd = INF
+	for key in cg._tiles:
+		for m in Crags.plan(key.x, key.y):
+			if float(Crags._hp.get(m[0], float(m[5]))) <= 0.0 or (m[2] as Vector3).x < 4.0:
+				continue
+			var f: Vector3 = Sim.boot_to_world(m[1])
+			if f.distance_to(me) < bd:
+				bd = f.distance_to(me)
+				best = m
+	var stone0: int = int(Gathering.pouch["stone"])
+	var hp0 := 0.0
+	var hits := 0
+	if not best.is_empty():
+		var foot: Vector3 = Sim.boot_to_world(best[1])
+		var sz: Vector3 = best[2]
+		var stand: Vector3 = foot + face * -(maxf(sz.x, sz.z) * 0.5 + 1.4)
+		stand.y = Sim.height_at(stand.x, stand.z)
+		w.global_position = stand
+		hp0 = float(Crags._hp.get(best[0], float(best[5])))
+		for i in 6:
+			# toward the middle of it, whichever way that is
+			var to := Vector3(foot.x - stand.x, 0, foot.z - stand.z).normalized()
+			if Gathering.strike(w, to):
+				hits += 1
+	var hp1 := float(Crags._hp.get(best[0], float(best[5]))) if not best.is_empty() else 0.0
+	print("[gather] crag %s %.0f m off: %d of 6 swings struck, hp %.0f -> %.0f, stone %d -> %d, ore %d" % [
+		"none" if best.is_empty() else String(best[0]), bd, hits, hp0, hp1, stone0,
+		int(Gathering.pouch["stone"]), int(Gathering.pouch["ore"])])
+	var ok: bool = ug_gone and int(Gathering.pouch["wood"]) > 0 and hits > 0 and hp1 < hp0 \
+		and int(Gathering.pouch["stone"]) > stone0
+	print("[gather] line: %s" % Gathering.line())
+	print("[gather] RESULT: %s" % ("PASS" if ok else "FAIL"))
+
+var _lineup := ""
+
+## --gunlineup=PATH (windowed): the older weapons side by side, from the
+## right, lit, and photographed to PATH.
+func _run_lineup(path: String) -> void:
+	var ids := ["mosin", "enfield", "m16a1", "m14", "ak47", "m60", "m79", "fal", "g3", "uzi", "svd", "rpk", "bow"]
+	if is_instance_valid(world.hud):
+		world.hud.visible = false
+	for c in world.find_children("*", "Control", true, false):
+		(c as Control).visible = false
+	var stage := Node3D.new()
+	world.add_child(stage)
+	stage.global_position = Vector3(0, 4000, 0)
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.62, 0.66, 0.70)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.55, 0.55, 0.58)
+	env.environment = e
+	stage.add_child(env)
+	var sun := DirectionalLight3D.new()
+	sun.light_energy = 1.4
+	stage.add_child(sun)
+	sun.look_at_from_position(Vector3(1, 1, 0.5), Vector3.ZERO)
+	for i in ids.size():
+		var g: Dictionary = Firearm.spec(ids[i])
+		var gun: Node3D = GunModel.build(g, false)
+		stage.add_child(gun)
+		var col: int = i % 2
+		var row: int = floori(float(i) / 2.0)
+		# side on, muzzle to the left
+		gun.position = Vector3(0, -float(row) * 0.30, -0.6 + float(col) * 1.25)
+		var lb := Label3D.new()
+		lb.text = String(g["name"])
+		lb.font_size = 18
+		lb.pixel_size = 0.0006
+		lb.modulate = Color(0.05, 0.05, 0.05)
+		lb.outline_size = 0
+		stage.add_child(lb)
+		lb.position = gun.position + Vector3(0.05, 0.10, 0)
+		lb.rotation = Vector3(0, PI * 0.5, 0)
+	var cam := Camera3D.new()
+	stage.add_child(cam)
+	cam.position = Vector3(2.6, -0.95, 0.03)
+	cam.rotation = Vector3(0, PI * 0.5, 0)
+	cam.fov = 48.0
+	cam.near = 0.05
+	cam.environment = e
+	for i in 30:
+		cam.make_current()
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png(path)
+	print("[lineup] picture %s" % path)
+
+var _sound_test := false
+
+## --soundtest: the new voices and the incoming sounds are not silent; a
+## rocket coming down near him is heard, and loud; a Mosin, a bow and an M79
+## are reloaded, each stage heard in turn, and come out loaded.
+func _run_sound_test() -> void:
+	var ok := true
+	var quiet: Array = []
+	var ids: Array = ["incoming_shell", "incoming_rocket", "incoming_warhead"]
+	for gid in ["mosin", "enfield", "m16a1", "m14", "ak47", "m60", "m79", "fal", "g3", "uzi", "svd", "rpk", "bow"]:
+		ids.append("gun:%s#0" % gid)
+	for id in ids:
+		var wav: AudioStreamWAV = Sfx.get_clip(id)
+		var peak := 0
+		var data: PackedByteArray = wav.data
+		for i in range(0, data.size() - 1, 2):
+			peak = maxi(peak, absi(data.decode_s16(i)))
+		if peak < 3000:
+			quiet.append(id)
+	print("[sound] %d clips baked, silent: %s" % [ids.size(), str(quiet)])
+	ok = ok and quiet.is_empty()
+	# a rocket coming down 400 m off, toward him
+	var cam: Camera3D = world.get_viewport().get_camera_3d()
+	var shell := GunShell.new()
+	shell.rocket = true
+	shell.harmless = true
+	shell.vel = Vector3(60.0, -260.0, 0.0)
+	world.add_child(shell)
+	shell.global_position = cam.global_position + Vector3(-120.0, 380.0, 0.0)
+	var heard := -INF
+	var playing := false
+	for i in 60:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(shell):
+			break
+		for c in shell.get_children():
+			if c is Incoming and (c as Incoming).playing:
+				playing = true
+				heard = maxf(heard, (c as Incoming).volume_db)
+	print("[sound] rocket coming down: heard %s, loudest %.1f dB" % [str(playing), heard])
+	ok = ok and playing and heard > -6.0
+	if is_instance_valid(shell):
+		shell.queue_free()
+	# the reloads
+	var w: Walker = world.walker
+	var heard_ids: Array = []
+	Sfx.listen = func(id: String, _at: Vector3) -> void: heard_ids.append(id)
+	for gid in ["mosin", "bow", "m79"]:
+		var c: Dictionary = (Firearm.CLASSES[0] as Dictionary).duplicate()
+		c["primary"] = gid
+		c["second"] = "smg"
+		w.apply_class(c)
+		w._take_up(Firearm.index_of(gid), false)
+		w.ammo = 0
+		w.spare = 20
+		heard_ids.clear()
+		w.arms._begin_reload(w.gun_spec())
+		var t0 := Time.get_ticks_msec()
+		while w.reloading > 0.0 and Time.get_ticks_msec() - t0 < 12000:
+			await world.get_tree().physics_frame
+		var g: Dictionary = w.gun_spec()
+		var want: int = mini(int(g["mag"]), int(g.get("clip", g["mag"])))
+		print("[sound] %s reload: %d rounds in (want %d), heard %s" % [gid, w.ammo, want, str(heard_ids)])
+		ok = ok and w.ammo >= want and heard_ids.size() >= 2
+	Sfx.listen = Callable()
+	print("[sound] RESULT: %s" % ("PASS" if ok else "FAIL"))

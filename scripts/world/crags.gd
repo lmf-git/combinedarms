@@ -1,0 +1,433 @@
+class_name Crags
+extends Node3D
+## Rock that stands up out of the ground: cliff bands along the steep slopes,
+## a mass on a mass up the mountainside, outcrops on the high bare ground,
+## boulders out on the rocky plains. The ground is a height field and cannot
+## overhang, so a cliff is drawn as rock stood on it, broken rock, as the
+## country's rocks are (`NatureMeshes.crag_mesh`).
+##
+## And it comes apart as a building does. A blast wears a mass down by how
+## near and how big; when it is gone it breaks into lumps that lie where they
+## fell (`FallenRubble`, in rock), and whatever was stood on it -- the mass
+## above it on the cliff -- has nothing under it and comes down after it,
+## onto the slope below. A pick at it (`Gathering`) takes stone a blow at a
+## time.
+##
+## Where every mass stands comes from where it is, alone: a tile of the
+## country laid out from its own seed is the same on every machine, whenever
+## it is laid out. What has been done to them is kept by name (`_hp`), so a
+## mass knocked down while nobody was near it is down when somebody comes,
+## and every machine, replaying the same blasts (`Effects.explosion`), keeps
+## the same.
+
+static var current: Crags = null
+
+const TILE := 160.0
+## Laid out and drawn this far from the eye; solid this near.
+const VIEW := 1500.0
+const SOLID := 320.0
+const PER_TICK := 6
+const VARIANTS := 4
+
+## Mass name -> the health it has left (absent: whole). Below zero: gone.
+static var _hp: Dictionary = {}
+## Tile key -> its masses (`_lay_out`), kept once worked out.
+static var _plans: Dictionary = {}
+## Every box a crag is solid with: not something built where the next tile's
+## rocks would go.
+static var _ours: Dictionary = {}
+
+## Tile key -> {"node", "mms", "boxes": {mass name -> id}}
+var _tiles: Dictionary = {}
+var _rubble: FallenRubble = null
+var _t := 0.0
+var _gen := -1
+
+func _enter_tree() -> void:
+	current = self
+
+func _exit_tree() -> void:
+	if current == self:
+		current = null
+	for k in _tiles.keys():
+		_drop(k)
+
+## Everything mended for a new match: every rock whole again.
+static func mend() -> void:
+	_hp.clear()
+	if current != null and is_instance_valid(current):
+		for k in current._tiles.keys():
+			current._drop(k)
+		if is_instance_valid(current._rubble):
+			current._rubble.queue_free()
+		current._rubble = null
+
+# ------------------------------------------------------------ laying out
+## A tile's masses: [name, foot (boot frame), size (across, up, along), yaw,
+## variant, full health, what it stands on (name, or "")].
+static func plan(tx: int, tz: int) -> Array:
+	var key := Vector2i(tx, tz)
+	if _plans.has(key):
+		return _plans[key]
+	var out: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector2i(tx * 92821 + 7, tz * 68917 + 3))
+	var x0: float = float(tx) * TILE
+	var z0: float = float(tz) * TILE
+	var n := 7
+	# where each would stand, and the ground round each 120 m off, asked
+	# for all at once
+	var pts := PackedVector2Array()
+	var wps: Array = []
+	var rolls: Array = []
+	for j in n:
+		for i in n:
+			var bx: float = x0 + (float(i) + rng.randf()) * TILE / n
+			var bz: float = z0 + (float(j) + rng.randf()) * TILE / n
+			var w := Sim.boot_to_world(Vector3(bx, 0, bz))
+			wps.append(w)
+			rolls.append([rng.randf(), rng.randf(), rng.randf(), rng.randi() % VARIANTS])
+			pts.append(Vector2(w.x, w.z))
+			for k in 6:
+				var a: float = TAU * float(k) / 6.0
+				pts.append(Vector2(w.x + cos(a) * 120.0, w.z + sin(a) * 120.0))
+	var hs: PackedFloat32Array = Sim.native.grounds_at(pts, Sim.G_ALL)
+	for si in wps.size():
+		var w: Vector3 = wps[si]
+		var roll: float = rolls[si][0]
+		var sz_r: float = rolls[si][1]
+		var yaw_r: float = rolls[si][2]
+		var v: int = rolls[si][3]
+		var y: float = hs[si * 7]
+		if y < 2.0:
+			continue
+		var ring := 0.0
+		for k in 6:
+			ring += hs[si * 7 + 1 + k]
+		var prom: float = y - ring / 6.0
+		# most of it is nothing: only what stands up, or is rough, goes on
+		if prom < 1.5 and roll > 0.04:
+			continue
+		var nrm: Vector3 = Sim.normal_at(w.x, w.z)
+		var slope: float = 1.0 - nrm.y
+		var kind: String = Sim.biomes.kind(w.x, w.z, y, slope)
+		if true:
+			var mname := "%d:%d:%d" % [tx, tz, out.size()]
+			var down := Vector3(nrm.x, 0.0, nrm.z)
+			var yaw: float = atan2(down.x, down.z) if down.length() > 0.01 else yaw_r * TAU
+			var size := Vector3.ZERO
+			var stack := 0
+			if (slope > 0.05 or prom > 4.0) and roll < 0.14:
+				# a cliff band: broad across the slope, and steeper, stacked
+				size = Vector3(lerpf(10.0, 22.0, sz_r), lerpf(7.0, 16.0, rng.randf()), lerpf(6.0, 11.0, rng.randf()))
+				stack = 2 if (slope > 0.12 or prom > 8.0) else 1
+			elif (slope > 0.012 or prom > 2.0 or kind == "rock" or kind == "snow") and roll < 0.06:
+				size = Vector3(lerpf(4.0, 10.0, sz_r), lerpf(3.0, 8.0, rng.randf()), lerpf(4.0, 9.0, rng.randf()))
+			elif (kind == "rock" or kind == "steppe" or kind == "grass" or kind == "snow") and roll < 0.035:
+				size = Vector3.ONE * lerpf(1.6, 4.2, sz_r) * Vector3(1.0, 0.7, 0.9)
+			else:
+				continue
+			if not _clear_at(w, maxf(size.x, size.z) * 0.6 + 6.0):
+				continue
+			# sunk into the slope: its foot at the low side of where it stands
+			var foot_y: float = _low_ground(w, size, yaw) - 0.6
+			var foot := Sim.world_to_boot(Vector3(w.x, foot_y, w.z))
+			out.append([mname, foot, size, yaw + (yaw_r - 0.5) * 0.4, v, _full(size), ""])
+			# the next up the slope, standing on this one's top
+			var under: String = mname
+			var at: Vector3 = foot
+			var sz: Vector3 = size
+			for k in stack:
+				var up_slope := Vector3(-down.x, 0.0, -down.z).normalized()
+				var nsz := Vector3(sz.x * rng.randf_range(0.6, 0.9), sz.y * rng.randf_range(0.6, 0.9),
+					sz.z * rng.randf_range(0.7, 1.0))
+				# down into the top of the one under it: no daylight between
+				var nat: Vector3 = at + up_slope * sz.z * 0.3 + Vector3(0, sz.y * 0.62, 0)
+				var nm := "%d:%d:%d" % [tx, tz, out.size()]
+				out.append([nm, nat, nsz, yaw + rng.randf_range(-0.25, 0.25), (v + k + 1) % VARIANTS, _full(nsz), under])
+				under = nm
+				at = nat
+				sz = nsz
+	_plans[key] = out
+	return out
+
+## How far the ground at `w` stands over the ground round it, 120 m off:
+## a crest or a knoll, where the rock shows through.
+static func prominence(w: Vector3) -> float:
+	var y: float = Sim.height_at(w.x, w.z)
+	var s := 0.0
+	for k in 6:
+		var a: float = TAU * float(k) / 6.0
+		s += Sim.height_at(w.x + cos(a) * 120.0, w.z + sin(a) * 120.0)
+	return y - s / 6.0
+
+static func _full(size: Vector3) -> float:
+	return clampf(size.x * size.y * size.z * 0.5, 30.0, 3000.0)
+
+static func _low_ground(w: Vector3, size: Vector3, yaw: float) -> float:
+	var b := Basis(Vector3.UP, yaw)
+	var lo := INF
+	for u in [-0.45, 0.45]:
+		for v in [-0.45, 0.45]:
+			var q: Vector3 = w + b * Vector3(size.x * float(u), 0, size.z * float(v))
+			lo = minf(lo, Sim.height_at(q.x, q.z))
+	return lo
+
+## Nothing built there, and no road through it.
+static func _clear_at(w: Vector3, r: float) -> bool:
+	for id in Obstacles.ids_in(Vector2(w.x - r, w.z - r), Vector2(w.x + r, w.z + r)):
+		# what the town built, standing or knocked down since: the same answer
+		# whenever and wherever the tile is laid out
+		if Obstacles.height_of(id) > 1.0 and not NearScatter.owns(id) and not _ours.has(id) \
+				and not FallenRubble.owns(id):
+			return false
+	if Sim.roads != null and Sim.roads.has_method("road_distances"):
+		var d: PackedFloat32Array = Sim.roads.road_distances(PackedVector2Array([Vector2(w.x, w.z)]))
+		if d.size() > 0 and d[0] < r + 8.0:
+			return false
+	return true
+
+# ------------------------------------------------------------ drawing
+func _physics_process(delta: float) -> void:
+	_t -= delta
+	if _t > 0.0:
+		return
+	_t = 0.2
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var eye: Vector3 = cam.global_position
+	if Sim.altitude(eye) > 20000.0:
+		return
+	if Obstacles.generation != _gen:
+		_gen = Obstacles.generation
+		for k in _tiles.keys():
+			(_tiles[k] as Dictionary)["boxes"] = {}
+	var eb: Vector3 = Sim.world_to_boot(eye)
+	var r: int = ceili(VIEW / TILE)
+	var cx: int = floori(eb.x / TILE)
+	var cz: int = floori(eb.z / TILE)
+	var want := {}
+	var todo: Array = []
+	for j in range(cz - r, cz + r + 1):
+		for i in range(cx - r, cx + r + 1):
+			var mid := Vector2((float(i) + 0.5) * TILE, (float(j) + 0.5) * TILE)
+			var dd: float = mid.distance_to(Vector2(eb.x, eb.z))
+			if dd > VIEW:
+				continue
+			var key := Vector2i(i, j)
+			want[key] = true
+			if not _tiles.has(key):
+				todo.append([dd, key])
+	# the nearest first: what is in front of him before what is on the skyline
+	todo.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
+	for e in todo.slice(0, PER_TICK):
+		var key2: Vector2i = e[1]
+		_tiles[key2] = {"node": null, "mms": [], "boxes": {}}
+		_draw(key2)
+	for k in _tiles.keys():
+		if not want.has(k):
+			_drop(k)
+	# solid near, not far
+	for k in _tiles:
+		var mid2 := Vector2((float(k.x) + 0.5) * TILE, (float(k.y) + 0.5) * TILE)
+		var near: bool = mid2.distance_to(Vector2(eb.x, eb.z)) < SOLID + TILE
+		_solid(k, near)
+
+func _draw(key: Vector2i) -> void:
+	var t: Dictionary = _tiles[key]
+	if t["node"] == null:
+		var n := Node3D.new()
+		n.name = "Crag%d_%d" % [key.x, key.y]
+		add_child(n)
+		t["node"] = n
+		for v in VARIANTS:
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_colors = true
+			mm.mesh = NatureMeshes.crag_mesh(v)
+			var mmi := MultiMeshInstance3D.new()
+			mmi.multimesh = mm
+			n.add_child(mmi)
+			(t["mms"] as Array).append(mmi)
+	var lists: Array = []
+	for v in VARIANTS:
+		lists.append([])
+	for m in plan(key.x, key.y):
+		var hp: float = _hp.get(m[0], float(m[5]))
+		if hp <= 0.0:
+			continue
+		(lists[int(m[4])] as Array).append([m, hp / float(m[5])])
+	for v in VARIANTS:
+		var mmi: MultiMeshInstance3D = t["mms"][v]
+		var mm: MultiMesh = mmi.multimesh
+		var l: Array = lists[v]
+		mm.instance_count = l.size()
+		var lo := Vector3(INF, INF, INF)
+		var hi := -lo
+		for i in l.size():
+			var m: Array = l[i][0]
+			var foot: Vector3 = Sim.boot_to_world(m[1])
+			var sz: Vector3 = m[2]
+			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(m[3])) * Basis.from_scale(sz), foot))
+			# knocked about: paler where the weathered face has come off
+			var k: float = float(l[i][1])
+			mm.set_instance_color(i, Color(1, 1, 1).lerp(Color(1.25, 1.2, 1.12), 1.0 - k))
+			lo = lo.min(foot - sz)
+			hi = hi.max(foot + sz)
+		if l.size() > 0:
+			mmi.custom_aabb = AABB(lo, hi - lo)
+
+func _solid(key: Vector2i, yes: bool) -> void:
+	var t: Dictionary = _tiles[key]
+	var boxes: Dictionary = t["boxes"]
+	if not yes:
+		for nm in boxes:
+			Obstacles.remove(int(boxes[nm]))
+			_ours.erase(int(boxes[nm]))
+		boxes.clear()
+		return
+	for m in plan(key.x, key.y):
+		var alive: bool = float(_hp.get(m[0], float(m[5]))) > 0.0
+		if alive and not boxes.has(m[0]):
+			var foot: Vector3 = Sim.boot_to_world(m[1])
+			var sz: Vector3 = m[2]
+			# a little inside what is drawn: it is a rough lump, not a box
+			boxes[m[0]] = Obstacles.add_box(foot, sz.x * 0.42, sz.y * 0.92, sz.z * 0.42, float(m[3]))
+			_ours[int(boxes[m[0]])] = true
+		elif not alive and boxes.has(m[0]):
+			Obstacles.remove(int(boxes[m[0]]))
+			_ours.erase(int(boxes[m[0]]))
+			boxes.erase(m[0])
+
+func _drop(key: Vector2i) -> void:
+	if not _tiles.has(key):
+		return
+	_solid(key, false)
+	var n: Variant = _tiles[key]["node"]
+	if is_instance_valid(n):
+		(n as Node).queue_free()
+	_tiles.erase(key)
+
+# ------------------------------------------------------------ damage
+## A blast of reach `r` at `pos` (world): on every machine alike.
+static func blast_all(pos: Vector3, r: float) -> void:
+	if current != null and is_instance_valid(current):
+		current.blast(pos, r)
+
+func blast(pos: Vector3, r: float) -> void:
+	var big: float = pow(maxf(r, 1.0) / 7.0, 2.0)
+	var reach: float = r + 2.0
+	for m in _near(pos, reach + 30.0):
+		var d: float = _dist(m, pos)
+		if d > reach:
+			continue
+		hurt(m, 90.0 * big * (1.0 - d / reach), pos)
+
+## Take `amount` off mass `m` ([name, ...] as `plan` gives); if that is the
+## last of it, it breaks up and what stood on it comes down. Returns whether
+## it went.
+func hurt(m: Array, amount: float, from: Vector3) -> bool:
+	var nm: String = m[0]
+	var hp: float = _hp.get(nm, float(m[5]))
+	if hp <= 0.0:
+		return false
+	hp -= amount
+	_hp[nm] = hp
+	var key: Vector2i = _key_of(nm)
+	if hp > 0.0:
+		if _tiles.has(key):
+			_draw(key)
+		return false
+	# what stood on it has nothing under it now, and what stood on that
+	var falls: Array = []
+	var gone := {nm: true}
+	var more := true
+	while more:
+		more = false
+		for t in _plans.get(key, []):
+			if gone.has(String(t[6])) and not gone.has(String(t[0])) \
+					and float(_hp.get(t[0], float(t[5]))) > 0.0:
+				_hp[t[0]] = -1.0
+				gone[String(t[0])] = true
+				falls.append(t)
+				more = true
+	# out of the field first, so what it breaks into lies on the ground
+	# and not on its own ghost
+	if _tiles.has(key):
+		_draw(key)
+		_solid(key, true)
+	_break(m, from)
+	for t in falls:
+		_break(t, from, true)
+	return true
+
+## A mass in lumps: lying round where it stood, the ones off a mass that fell
+## from up the cliff thrown down the slope from it.
+func _break(m: Array, from: Vector3, fell := false) -> void:
+	var world: Node = get_tree().current_scene if is_inside_tree() else null
+	if world == null:
+		return
+	if not is_instance_valid(_rubble):
+		_rubble = FallenRubble.make(self, null)
+		_rubble.rock = true
+	var foot: Vector3 = Sim.boot_to_world(m[1])
+	var sz: Vector3 = m[2]
+	var yaw: float = m[3]
+	var nrm: Vector3 = Sim.normal_at(foot.x, foot.z)
+	var down := Vector3(nrm.x, 0.0, nrm.z)
+	down = down.normalized() if down.length() > 0.01 else (foot - from).normalized()
+	var n: int = clampi(int(sz.x * sz.z / 30.0) + 2, 2, 7)
+	var h: String = String(m[0])
+	for i in n:
+		var u: float = fmod(float(hash(h + str(i))) * 0.000123, 1.0)
+		var v: float = fmod(float(hash(str(i) + h)) * 0.000317, 1.0)
+		var off := Vector3((u - 0.5) * sz.x, 0, (v - 0.5) * sz.z)
+		var thrown: float = (sz.y * (0.8 + u) if fell else sz.y * 0.2 * v)
+		var at: Vector3 = foot + Basis(Vector3.UP, yaw) * off + down * thrown
+		var ps := Vector3(sz.x, sz.y, sz.z) * (0.32 + 0.18 * v)
+		ps.y = minf(ps.y, maxf(ps.x, ps.z) * 0.8)
+		_rubble.add_piece(at, ps, yaw + u * TAU, Color(0.42, 0.40, 0.37))
+	Effects.wake_near(foot, maxf(sz.x, sz.z) + 6.0)
+	CollapseDust.burst(world, Transform3D(Basis(Vector3.UP, yaw), foot), Vector2(sz.x, sz.z) * 0.5,
+		0.0, sz.y * 1.2, clampf(sz.y / 12.0, 0.3, 1.0), down * 4.0)
+	Sfx.play_at(world, "thump", foot + Vector3(0, sz.y * 0.5, 0), 4.0 + sz.y * 0.3,
+		randf_range(0.4, 0.6), 1500.0)
+
+static func _key_of(nm: String) -> Vector2i:
+	var p: PackedStringArray = nm.split(":")
+	return Vector2i(int(p[0]), int(p[1]))
+
+## The masses within `r` of `pos` (world), whole ones only.
+func _near(pos: Vector3, r: float) -> Array:
+	var out: Array = []
+	var b: Vector3 = Sim.world_to_boot(pos)
+	for tz in range(floori((b.z - r) / TILE), floori((b.z + r) / TILE) + 1):
+		for tx in range(floori((b.x - r) / TILE), floori((b.x + r) / TILE) + 1):
+			for m in plan(tx, tz):
+				if float(_hp.get(m[0], float(m[5]))) <= 0.0:
+					continue
+				var f: Vector3 = m[1]
+				if Vector2(f.x - b.x, f.z - b.z).length() < r + maxf((m[2] as Vector3).x, (m[2] as Vector3).z):
+					out.append(m)
+	return out
+
+## How far `pos` (world) is from a mass's box.
+static func _dist(m: Array, pos: Vector3) -> float:
+	var foot: Vector3 = Sim.boot_to_world(m[1])
+	var sz: Vector3 = m[2]
+	var lp: Vector3 = Basis(Vector3.UP, float(m[3])).inverse() * (pos - foot)
+	var q := Vector3(clampf(lp.x, -sz.x * 0.5, sz.x * 0.5), clampf(lp.y, 0.0, sz.y),
+		clampf(lp.z, -sz.z * 0.5, sz.z * 0.5))
+	return lp.distance_to(q)
+
+## The mass whose face `p` (world) is at or in, within `reach`: for a pick.
+func mass_at(p: Vector3, reach: float) -> Array:
+	var best: Array = []
+	var bd: float = reach
+	for m in _near(p, reach + 2.0):
+		var d: float = _dist(m, p)
+		if d <= bd:
+			bd = d
+			best = m
+	return best

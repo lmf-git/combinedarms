@@ -329,26 +329,14 @@ static func upright(m: ArrayMesh) -> ArrayMesh:
 
 ## A broad leafy crown, fullest a third of the way up.
 static func tree_mesh() -> ArrayMesh:
-	return leafy(0.42, 4.2, 3.6, 6.0, Color(0.21, 0.15, 0.11), Color(0.15, 0.27, 0.12), 7,
-		[[Vector2(0.45, 0.0), Vector2(0.92, 0.18), Vector2(1.0, 0.42), Vector2(0.82, 0.70),
-			Vector2(0.42, 0.92), Vector2(0.08, 1.0)]])
+	return NatureMeshes.tree()
 
 ## Three tiers of boughs, each a skirt narrowing to the next.
 static func pine_mesh() -> ArrayMesh:
-	return leafy(0.34, 5.0, 2.7, 10.0, Color(0.19, 0.14, 0.10), Color(0.10, 0.21, 0.13), 7,
-		[[Vector2(0.25, 0.0), Vector2(1.0, 0.08), Vector2(0.35, 0.42)],
-		[Vector2(0.25, 0.30), Vector2(0.78, 0.38), Vector2(0.25, 0.72)],
-		[Vector2(0.2, 0.60), Vector2(0.55, 0.66), Vector2(0.03, 1.0)]], 0.4)
+	return NatureMeshes.pine()
 
 static func rock_mesh() -> ArrayMesh:
-	var st := MeshKit.begin()
-	var rings := [
-		MeshKit.ring(1.4, 0.9, 0.0, -2.0, 2.4, 6),
-		MeshKit.ring(2.6, 1.9, 0.6, 0.0, 2.0, 6),
-		MeshKit.ring(1.2, 0.8, 0.2, 2.2, 2.4, 6),
-	]
-	MeshKit.loft(st, rings, Vector3(0, 0.8, 0))
-	return MeshKit.finish(st, MeshKit.mat(Color(0.33, 0.31, 0.29), 0.98, 0.0))
+	return NatureMeshes.rock()
 
 static func truck_mesh() -> ArrayMesh:
 	var st := MeshKit.begin()

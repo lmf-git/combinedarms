@@ -7,8 +7,12 @@ extends Node3D
 ## and is named as it gets there, and it crawls through each one; out the far
 ## side, how hard he took it (`Organs.harm`).
 ##
-## Made once, at the moment of the hit, where everything was then: held in
-## the world while the camera rides through and holds on it, and gone. Only
+## Made once, at the moment of the hit, where everything was then, and then
+## kept on him: each bone and organ on the joint it belongs to, and the round's
+## way through him on the joint it went in by (`_follow`). Made and left where
+## he was, it stood there upright while he flinched, staggered and fell -- and
+## in a shared match, where nothing is slowed, walked on without it. When the
+## round kills him it goes on with the body he falls as (`Ragdoll`). Only
 ## for the round being ridden, so it costs nothing anywhere else. Its clock is
 ## the screen's, not the game's: the game is already slowed.
 
@@ -49,10 +53,23 @@ var _round: Node3D = null
 const XRAY_LAYER := 1 << 18
 ## The names down the side of the screen.
 var _names: CanvasLayer = null
+## Whose insides these are, followed: the figure (`Pilot`), or the body he
+## fell as (`Ragdoll`), either answering `Organs.frames`' keys.
+var _src: Node = null
+## The joint the round went in by, and its frame at the hit: everything not on
+## a bone of its own (the ride, the trail, the wounds) moves with it.
+var _anchor_key := ""
+## This node's place in that joint's frame.
+var _anchor_off := Transform3D()
+## [mesh, joint key, its place in that joint's frame].
+var _bones: Array = []
 
 func _ready() -> void:
 	# after whoever gives the screen to a camera or takes it back
 	process_priority = 1000
+	# Placed every frame onto him as he is drawn (`_follow`): interpolated as
+	# well, it was drawn between two of its own frames, a step behind him.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 
 static var _mats: Dictionary = {}
 
@@ -81,17 +98,93 @@ static func _mat(col: Color, alpha: float, vcol := false) -> StandardMaterial3D:
 static func show_hit(parent: Node, fig: Pilot, k: float) -> WoundView:
 	if not is_instance_valid(fig) or fig.last_part == "":
 		return null
-	return show_path(parent, fig.last_path, fig.last_entry, fig.last_dir, Organs.frames(fig), k)
+	return show_path(parent, fig.last_path, fig.last_entry, fig.last_dir, Organs.frames(fig), k, fig)
 
 ## Shown for a round that went in at `entry` going `dir` through `path`
 ## (`Organs.trace_in`) of a man whose insides are in `frs` (`Organs.frames`).
-static func show_path(parent: Node, path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> WoundView:
+## `src`, when given, is whose they are: followed as he moves (`_follow`).
+static func show_path(parent: Node, path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float,
+		src: Node = null) -> WoundView:
 	var v := WoundView.new()
 	v.name = "WoundView"
 	v.top_level = true
 	parent.add_child(v)
+	v._src = src
+	v._frames0 = frs
 	v._build(path, entry, dir, frs, k)
+	v._pin(entry)
 	return v
+
+var _frames0: Array = []
+
+## The key of the joint in `frs` whose frame is nearest `at`.
+static func _nearest(frs: Array, at: Vector3) -> int:
+	var best := -1
+	var bd := INF
+	for i in frs.size():
+		var d: float = ((frs[i][1] as Transform3D).origin).distance_squared_to(at)
+		if d < bd:
+			bd = d
+			best = i
+	return best
+
+## Each piece onto its joint, and the rest onto the one the round went in by.
+## Built while this sits at the origin, so the world is its own frame here.
+func _pin(entry: Vector3) -> void:
+	if _src == null or _frames0.is_empty():
+		return
+	var ai := _nearest(_frames0, entry)
+	_anchor_key = String(_frames0[ai][3])
+	_anchor_off = (_frames0[ai][1] as Transform3D).affine_inverse()
+	for b in _bones:
+		var mi := b[0] as MeshInstance3D
+		var fi: int = _nearest(_frames0, b[1] as Vector3) if b[1] is Vector3 else int(b[1])
+		var fxf: Transform3D = _frames0[fi][1]
+		b[1] = String(_frames0[fi][3])
+		b.append(fxf.affine_inverse() * mi.global_transform)
+
+## Onto where he is now. A figure that has fallen is followed into the body
+## it fell as; one with nothing left to follow is left where it last was.
+func _follow() -> void:
+	if _src == null or _anchor_key == "":
+		return
+	var rebase := false
+	if is_instance_valid(_src) and _src.has_meta(&"ragdoll"):
+		var rd: Variant = _src.get_meta(&"ragdoll")
+		if is_instance_valid(rd) and (rd as Node).is_inside_tree():
+			_src = rd
+			rebase = true
+	if not is_instance_valid(_src):
+		_src = null
+		return
+	# as he is drawn this frame: the raw physics pose moves in ticks while
+	# the body on the screen glides between them
+	var frs: Array = Organs.frames(_src as Pilot, true) if _src is Pilot else _src.call("frames", true)
+	var now := {}
+	for fr in frs:
+		now[String(fr[3])] = fr[1]
+	if now.is_empty():
+		return
+	if rebase:
+		# Onto the body he fell as from exactly where everything is: its
+		# joints are not quite where the figure's were, and taken as they
+		# came, everything jumped as he went down.
+		if now.has(_anchor_key):
+			_anchor_off = (now[_anchor_key] as Transform3D).affine_inverse() * global_transform
+		for b in _bones:
+			var bm := b[0] as MeshInstance3D
+			if b.size() > 2 and is_instance_valid(bm) and now.has(b[1]):
+				bm.scale = bm.get_meta("base", bm.scale)
+				b[2] = (now[b[1]] as Transform3D).affine_inverse() * bm.global_transform
+		return
+	if now.has(_anchor_key):
+		global_transform = (now[_anchor_key] as Transform3D) * _anchor_off
+	for b in _bones:
+		var mi := b[0] as MeshInstance3D
+		if b.size() > 2 and is_instance_valid(mi) and now.has(b[1]):
+			mi.global_transform = (now[b[1]] as Transform3D) * (b[2] as Transform3D)
+			if mi.has_meta("base"):
+				mi.set_meta("base", mi.scale)
 
 func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> void:
 	_path = path
@@ -104,7 +197,8 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 	_len = LEAD + entry.distance_to(_end) + TAIL
 	# his skeleton and organs round the wound, faint: every joint the line
 	# comes near
-	for fr in frs:
+	for fi in frs.size():
+		var fr: Array = frs[fi]
 		var xf: Transform3D = fr[1]
 		var c: Vector3 = xf * Vector3(0, 0.2, 0)
 		var near: Vector3 = Geometry3D.get_closest_point_to_segment(c, entry - _dir * 0.3, _end + _dir * 0.3)
@@ -116,6 +210,7 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 		mi.global_transform = xf
+		_bones.append([mi, fi])
 	# the ones it goes through: lit as it gets to them, and named the first
 	# time it meets each
 	# named, as it gets to each, in a list beside the wound: one line a thing
@@ -140,6 +235,7 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 	for p in path:
 		var mi2 := _shape(p, 0.85)
 		mi2.visible = false
+		_bones.append([mi2, (p[7] as Transform3D).origin])
 		var line := ""
 		if not named.has(p[0]):
 			named[p[0]] = true
@@ -225,7 +321,7 @@ func _light(e: Array) -> void:
 			w.mesh = sm
 			w.material_override = _mat(Insides.WOUND, 0.95)
 			add_child(w)
-			w.global_position = at
+			w.position = at
 	# on their own layer from the moment they are there: left to the next
 	# frame, each was seen for one by every camera there is
 	_layers(self)
@@ -306,7 +402,7 @@ func _place_ride() -> void:
 	var at: Vector3 = _entry - _dir * LEAD + _dir * _s
 	if not is_instance_valid(_ride):
 		return
-	_ride.global_transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT), at)
+	_ride.transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT), at)
 	# the line behind it, from where it went in
 	var into: float = _s - LEAD
 	if into > 0.002:
@@ -315,7 +411,7 @@ func _place_ride() -> void:
 		var b: Vector3 = _entry + _dir * into
 		var up: Vector3 = _dir
 		var sd: Vector3 = up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
-		_trail.global_transform = Transform3D(Basis(sd, up * a.distance_to(b), sd.cross(up)), (a + b) * 0.5)
+		_trail.transform = Transform3D(Basis(sd, up * a.distance_to(b), sd.cross(up)), (a + b) * 0.5)
 
 ## Splinters, flying: [node, velocity (metres a real second), spin].
 var _shards: Array = []
@@ -334,7 +430,7 @@ func _shatter(p: Array) -> void:
 		sh.mesh = bm
 		sh.material_override = _mat(Organs.BONE, 1.0)
 		add_child(sh)
-		sh.global_position = at
+		sh.position = at
 		sh.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU)
 		var v: Vector3 = (_dir * rng.randf_range(0.4, 1.0) + Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1),
 			rng.randf_range(-1, 1)) * 0.6).normalized() * rng.randf_range(0.02, 0.07)
@@ -347,7 +443,7 @@ func _shatter(p: Array) -> void:
 	c.mesh = cm
 	c.material_override = _mat(Insides.CRACK, 1.0)
 	add_child(c)
-	c.global_transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT)
+	c.transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT)
 		* Basis(Vector3.RIGHT, PI * 0.5), at)
 
 func _process(delta: float) -> void:
@@ -364,6 +460,7 @@ func _process(delta: float) -> void:
 		_hand_back()
 		queue_free()
 		return
+	_follow()
 	# the screen's seconds: the game's are slowed
 	var real: float = delta / Engine.time_scale if Engine.time_scale > 0.0 else delta
 	real = minf(real, 0.1)
@@ -383,7 +480,7 @@ func _process(delta: float) -> void:
 	for sd in _shards:
 		var sn := sd[0] as Node3D
 		if is_instance_valid(sn):
-			sn.global_position += (sd[1] as Vector3) * real
+			sn.position += (sd[1] as Vector3) * real
 			sn.rotation += (sd[2] as Vector3) * real
 			sd[1] = (sd[1] as Vector3) * (1.0 - minf(real * 0.6, 1.0))
 	# the lit ones beat

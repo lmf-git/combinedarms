@@ -28,6 +28,10 @@ shader_type spatial;
 render_mode unshaded, cull_disabled, fog_disabled;
 
 uniform vec3 sun_dir = vec3(1.0, 0.0, 0.0);
+// the planet, from the moon's middle, in moon radii, and its size in them:
+// what is behind it from the sun is in its shadow
+uniform vec3 earth_rel = vec3(0.0, -221.0, 0.0);
+uniform float earth_r = 3.67;
 // how much of it shows through a daytime sky
 uniform float show = 1.0;
 varying vec3 onorm;
@@ -78,8 +82,23 @@ void fragment() {
 	vec3 col = mix(high, low, mare) * (0.82 + rough * 0.30);
 	// No air to soften the terminator: the lit side is lit and the rest is
 	// very nearly not there, with only earthshine to say it is a ball.
-	float lit = smoothstep(-0.02, 0.10, dot(normalize(wnorm), sun_dir));
-	ALBEDO = col * (0.012 + lit * 1.25) * show;
+	vec3 wn = normalize(wnorm);
+	float lit = smoothstep(-0.02, 0.10, dot(wn, sun_dir));
+	// The planet's shadow: the line from here to the sun goes past the
+	// planet by less than its radius. Soft at the edge by as much as the
+	// sun's disc is wide from here; and in the thick of it not black but
+	// the red of every sunset on the planet's rim bent in onto it.
+	vec3 q = earth_rel - wn;
+	float s = dot(q, sun_dir);
+	float shade = 1.0;
+	if (s > 0.0) {
+		float miss = length(q - sun_dir * s);
+		float soft = 0.00465 * s * 2.0 + 0.02;
+		shade = smoothstep(earth_r - soft, earth_r + soft, miss);
+	}
+	vec3 blood = vec3(0.30, 0.09, 0.04);
+	vec3 light = mix(blood, vec3(1.0), shade);
+	ALBEDO = col * (0.012 + lit * 1.25 * light) * show;
 }
 """
 
@@ -126,6 +145,11 @@ func follow(cam: Camera3D, sun: Vector3) -> void:
 	if absf(back.dot(up)) < 0.99:
 		_mi.global_basis = Basis.looking_at(-back, up).scaled(_mi.scale)
 	_mat.set_shader_parameter("sun_dir", sun.normalized())
+	# where the planet is from the moon, the same way the sun is given: as
+	# the world's frame has the planet's directions
+	_mat.set_shader_parameter("earth_rel",
+		Sim.planet_to_world_dir(-Sim.moon_dir()) * (Sim.MOON_DIST / Sim.MOON_R))
+	_mat.set_shader_parameter("earth_r", Sim.PLANET_R / Sim.MOON_R)
 	# A daytime moon is a pale thing seen through the lit air; from above the
 	# air, or at night, it is as bright as it is. The air shell hazes it by
 	# only as much air as fits inside the far plane, so the rest is done here.

@@ -216,6 +216,25 @@ func _ramp() -> void:
 	elif link.is_host:
 		rpc_id(keeper, "net_ramp")
 
+## The gear, the same way: worked by the machine that has the ship.
+func ask_gear() -> void:
+	if link.is_host:
+		_gear()
+	else:
+		rpc_id(1, "net_gear")
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_gear() -> void:
+	_gear()
+
+func _gear() -> void:
+	if mine():
+		var s := ship()
+		if s != null and s.alive:
+			s.toggle_gear()
+	elif link.is_host:
+		rpc_id(keeper, "net_gear")
+
 # -------------------------------------------------------------- other people
 ## The machine the ship is seen out of the air from has the planet drawn round
 ## it: an aeroplane at its own place in the world would be hanging beside it.

@@ -494,12 +494,19 @@ static func _spot(sh: BuildingShell, k: int, fy: float, plan: Plan, pc: Dictiona
 		# not a doorway, not a window where it stands tall, not a corner
 		# with a door just round it
 		var need: int = Plan.KNEE
-		if tall > 1.0:
+		# up past the sill (`BuildingShell.SILL`): not in front of the glass
+		if tall > BuildingShell.SILL - 0.05:
 			need |= Plan.CHEST
 		if tall > 1.75:
 			need |= Plan.HEAD
-		for s in [-half_w - 0.55, -half_w * 0.5, 0.0, half_w * 0.5, half_w + 0.55]:
-			var b2: Vector3 = c + along * float(s) + back * (half_d + 0.13)
+		# Felt for every third of a metre along it. It was five points, and
+		# along a wide piece they were further apart than a window is wide:
+		# a wardrobe could stand with a window between two of them.
+		var reach: float = half_w + 0.55
+		var n_s: int = maxi(4, ceili(reach * 2.0 / 0.3))
+		for i in n_s + 1:
+			var sv: float = -reach + reach * 2.0 * float(i) / float(n_s)
+			var b2: Vector3 = c + along * sv + back * (half_d + 0.13)
 			if (plan.at(b2.x, b2.z) & need) != need:
 				return []
 		# room in front of it to use it, and not a corridor
@@ -551,6 +558,7 @@ static func _put(sh: BuildingShell, parts: Array, pc: Dictionary, c: Vector3, ba
 	var yaw: float = sh.frame.basis.get_euler().y
 	var id: int = Obstacles.add_box(sh.frame * (mid - Vector3(0, h * 0.5, 0)), size.x * 0.5, h, size.z * 0.5, yaw)
 	sh.town._boxes.append(id)
+	sh.own_furniture(id)
 	parts.append([size, mid, id, true, "furn", {"look": look, "top": bool(pc["top"])}])
 
 ## Draw the furniture of a storey's parts into `st`, in its colours.

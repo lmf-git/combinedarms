@@ -1159,14 +1159,7 @@ func _tick_walk_p(delta: float) -> void:
 			var out: Vector3 = (Obstacles.face_of(held_by, was)["n"] as Vector3)
 			global_position = Vector3(was.x, global_position.y, was.z) + out * delta * 1.5
 	elif Obstacles.blocks(global_position, BODY_R) >= 0:
-		var try_x := Vector3(global_position.x, global_position.y, was.z)
-		var try_z := Vector3(was.x, global_position.y, global_position.z)
-		if Obstacles.blocks(try_x, BODY_R) < 0:
-			global_position = try_x
-		elif Obstacles.blocks(try_z, BODY_R) < 0:
-			global_position = try_z
-		else:
-			global_position = Vector3(was.x, global_position.y, was.z)
+		global_position = _slide_past(was, global_position)
 		# flat out into something waist high: he does not stop and think
 		if (_sprint or _slide > 0.0) and on_floor and wish.dot(fwd) > 0.5 \
 				and climb._begin_traverse(fwd, true):
@@ -1826,7 +1819,8 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.in_reload = (1.0 - clampf(reloading / _reload_span, 0.0, 1.0)) if reloading > 0.0 else -1.0
 	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
 	body.in_drum = arms.drum_stage if reloading > 0.0 else ""
-	body.in_spent = bool(g.get("warhead", false)) and ammo <= 0
+	# a launcher's round, or the arrow on the string, gone with the shot
+	body.in_spent = bool(g.get("warhead", false) or g.get("bow", false)) and ammo <= 0
 	body.in_pump = _pump_t
 	body.in_rounds = ammo
 	if _trav == "":
@@ -2281,3 +2275,46 @@ func scope_fov(g: Dictionary) -> float:
 ## See `WalkerArms.scoped`.
 func scoped() -> bool:
 	return arms.scoped()
+
+## A step from `was` to `to` ran into something: where he gets to instead.
+##
+## It was the world's x or z of the step, whichever was clear, or nothing.
+## Along a wall square to the world that slides; brushing the jamb of a
+## doorway, or any wall a building has been turned off square, both halves of
+## the step were into it and he stopped dead -- a man the width of most of
+## a doorway had to come at it straight to get through. So the step is laid
+## along the face he met first, and if that is blocked too and he is at the
+## end of the face -- the edge of a jamb -- he is eased round it, toward the
+## opening, as a body is.
+func _slide_past(was: Vector3, to: Vector3) -> Vector3:
+	var step := Vector3(to.x - was.x, 0.0, to.z - was.z)
+	var len_s: float = step.length()
+	var hit: int = Obstacles.blocks(to, BODY_R)
+	if hit >= 0 and len_s > 1e-5:
+		var n: Vector3 = Obstacles.face_of(hit, was)["n"]
+		n.y = 0.0
+		if n.length() > 0.5:
+			n = n.normalized()
+			var along: Vector3 = step - n * step.dot(n)
+			var p1 := Vector3(was.x + along.x, to.y, was.z + along.z)
+			if along.length() > 1e-5 and Obstacles.blocks(p1, BODY_R) < 0:
+				return p1
+			# at the end of the face: round its edge, the nearer way
+			var t := Vector3(-n.z, 0.0, n.x)
+			var c: Vector3 = Obstacles.centre_of(hit)
+			var hv: Vector2 = Obstacles.half_of(hit)
+			var off: float = (was - c).dot(t)
+			var ext: float = absf(t.dot(Basis(Vector3.UP, Obstacles.yaw_of(hit)) * Vector3(hv.x, 0.0, 0.0))) \
+				+ absf(t.dot(Basis(Vector3.UP, Obstacles.yaw_of(hit)) * Vector3(0.0, 0.0, hv.y)))
+			if ext - absf(off) < BODY_R + 0.35 and step.dot(-n) > len_s * 0.3:
+				var round_it: Vector3 = t * signf(off if absf(off) > 0.01 else 1.0) * len_s * 0.8
+				var p2 := Vector3(was.x + round_it.x, to.y, was.z + round_it.z)
+				if Obstacles.blocks(p2, BODY_R) < 0:
+					return p2
+	var try_x := Vector3(to.x, to.y, was.z)
+	var try_z := Vector3(was.x, to.y, to.z)
+	if Obstacles.blocks(try_x, BODY_R) < 0:
+		return try_x
+	if Obstacles.blocks(try_z, BODY_R) < 0:
+		return try_z
+	return Vector3(was.x, to.y, was.z)

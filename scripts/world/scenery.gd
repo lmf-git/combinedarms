@@ -1035,6 +1035,7 @@ func damage_area(pos_in: Vector3, radius: float, spare_shelled := false) -> int:
 	# The field is in the chart there is now; what was built is recorded where
 	# it was built.
 	Obstacles.kill_near(pos_in, radius, spare_shelled)
+	FallenRubble.blast_all(pos_in, radius)
 	return _fell(pos_in, radius, false)
 
 ## Buildings coming down, soonest first: [drawn transform, size, obstacle id,
@@ -1140,6 +1141,10 @@ func _fell(pos_in: Vector3, radius: float, boxed_only: bool) -> int:
 		_heaps_due.sort_custom(func(a: Array, c2: Array) -> bool: return int(a[6]) < int(c2[6]))
 	return hits
 
+## How tall a city's downtown towers stand, at its edge and at its middle.
+const TOWER_LOW := 110.0
+const TOWER_HIGH := 260.0
+
 ## Where every building in one town goes.
 ##
 ## Ten towns of these cost four and a half seconds -- every candidate site asks
@@ -1158,6 +1163,33 @@ func _town_plan(idx: int) -> Array:
 	rng.seed = 4111 + idx * 6907
 	var buckets := [[], [], []]
 	var block := 128.0
+	# A city's downtown: towers, one to a block, in the middle of the blocks
+	# nearest the centre -- a hundred metres and more, up to a quarter of a
+	# kilometre. Laid first, with a generator of their own, so the rest of the
+	# town is laid as it was, less what would stand in them.
+	var towers: Array = []
+	if tallest >= 60.0:
+		var trng := RandomNumberGenerator.new()
+		trng.seed = 9173 + idx * 3301
+		var core_r: float = radius * 0.3
+		var nb := int(core_r / block) + 1
+		for bx in range(-nb, nb):
+			for bz in range(-nb, nb):
+				var tx: float = centre.x + (float(bx) + 0.5) * block
+				var tz: float = centre.y + (float(bz) + 0.5) * block
+				var td: float = Vector2(tx - centre.x, tz - centre.y).length()
+				if td > core_r or trng.randf() > lerpf(0.85, 0.35, td / core_r):
+					continue
+				var tw: float = trng.randf_range(30.0, 44.0)
+				var tdp: float = trng.randf_range(30.0, 44.0)
+				var k: float = 1.0 - td / core_r
+				var th: float = lerpf(TOWER_LOW, TOWER_HIGH, k * k) * trng.randf_range(0.72, 1.0)
+				if not Sim.buildable(tx, tz, 0.90, 6.0, maxf(tw, tdp) * 0.5):
+					continue
+				towers.append([Vector2(tx, tz), Vector2(tw, tdp) * 0.5])
+				var txf := Transform3D(Basis().scaled(Vector3(tw, th, tdp)),
+					Vector3(tx, Sim.height_at(tx, tz) - 0.5, tz))
+				buckets[trng.randi() % 3].append(txf)
 	# buildings, packed into the blocks with a setback from the kerb
 	var step := 30.0
 	var n := int(radius / step)
@@ -1181,6 +1213,15 @@ func _town_plan(idx: int) -> Array:
 			# road depends on how big the building is, and half of a wide one
 			# is most of the carriageway.
 			if not Sim.buildable(px, pz, 0.90, 6.0, maxf(w, dep) * 0.5):
+				continue
+			var under_tower := false
+			for tw2 in towers:
+				var tc: Vector2 = tw2[0]
+				var th2: Vector2 = tw2[1]
+				if absf(px - tc.x) < th2.x + w * 0.5 + 6.0 and absf(pz - tc.y) < th2.y + dep * 0.5 + 6.0:
+					under_tower = true
+					break
+			if under_tower:
 				continue
 			var xf := Transform3D(Basis(Vector3.UP, rng.randf_range(-0.015, 0.015)).scaled(
 				Vector3(w, h, dep)), Vector3(px, Sim.height_at(px, pz) - 0.5, pz))

@@ -77,6 +77,9 @@ static func _fall(world: Node, feet: Transform3D, velocity: Vector3, suit: Color
 		rs.life = lasts
 		if is_instance_valid(fig):
 			rs.dress_as(fig)
+			# where he went, for an X-ray of him still on the screen to follow
+			# (`WoundView`): the figure is gone at the end of this frame
+			fig.set_meta(&"ragdoll", rs)
 		Effects.gore_burst(world, at + Vector3(0, 1.55 if head else (0.7 if low else 1.2), 0),
 			from_dir, 3, 3.0)
 		Effects.blood_pool(world, at, randf_range(0.8, 1.3))
@@ -401,21 +404,23 @@ const SEG := {
 
 ## The frame of limb `k` as the joint it was: its body, at the size he was
 ## drawn.
-func joint_xf(k: String) -> Transform3D:
+func joint_xf(k: String, shown := false) -> Transform3D:
 	var b: RigidBody3D = bodies.get(k, null)
 	if b == null or not is_instance_valid(b):
 		return Transform3D.IDENTITY
 	var sc: float = float((_posed.get(k, {}) as Dictionary).get("s", 1.0))
-	return b.global_transform * Transform3D(Basis.from_scale(Vector3.ONE * sc), Vector3.ZERO)
+	var bx: Transform3D = b.get_global_transform_interpolated() if shown else b.global_transform
+	return bx * Transform3D(Basis.from_scale(Vector3.ONE * sc), Vector3.ZERO)
 
-## The frames his insides are in (`Organs.frames`), as he lies.
-func frames() -> Array:
+## The frames his insides are in (`Organs.frames`), as he lies; `shown` as
+## drawn this frame, between physics ticks.
+func frames(shown := false) -> Array:
 	var out: Array = []
 	for k in bodies:
 		if not SEG.has(k) or not is_instance_valid(bodies[k]):
 			continue
 		var sg: Array = SEG[k]
-		out.append([sg[0], Organs.frame_of(joint_xf(k), String(sg[0]), _ts, _hs), int(sg[1]), "%s%d" % [sg[0], sg[1]]])
+		out.append([sg[0], Organs.frame_of(joint_xf(k, shown), String(sg[0]), _ts, _hs), int(sg[1]), "%s%d" % [sg[0], sg[1]]])
 	return out
 
 ## A round into limb `k` at `at` going `dir`, as into a live man (`Wounds`):
@@ -646,10 +651,12 @@ func _ready() -> void:
 	_floor_next += 1
 	if not _posed.is_empty():
 		_build_posed(vel)
-		_unstick_all()
-		return
-	_build_boxes(xf, vel)
+	else:
+		_build_boxes(xf, vel)
 	_unstick_all()
+	# drawn from where the limbs were put, not slid there from wherever they
+	# were made: an X-ray following him (`WoundView`) snapped with them
+	reset_physics_interpolation()
 
 ## Carried by a ship under way, lying on her deck: every limb with her, and
 ## the floor under him.

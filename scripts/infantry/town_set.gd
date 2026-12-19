@@ -152,6 +152,8 @@ func _solid(at: Vector3, size: Vector3, yaw: float, kind := "") -> void:
 	if kind != "" and is_instance_valid(_last_mesh):
 		Obstacles.set_breakable(id, PROP_HEAP)
 		_box_mesh[id] = [_last_mesh, kind]
+		if kind == "car" or kind == "truck":
+			CarWreck.track(_last_mesh, id)
 
 ## The battens of a crate `size` across at `c`: up its four corners, round its
 ## top and bottom, and a band round its middle, standing a little proud.

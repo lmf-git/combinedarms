@@ -1121,7 +1121,7 @@ func _draw() -> void:
 		# and the walls inside it. The block is the building's footprint; what
 		# is thinner than a metre across is a wall, a partition or a fence,
 		# and is left off.
-		for f in Obstacles.footprints(centre - half_w, centre + half_w, 1500, 0.5):
+		for f in BuildingShell.map_footprints(centre - half_w, centre + half_w, 1500, 0.5):
 			var fc: Vector2 = f[0]
 			var fh: Vector2 = f[1]
 			# Too small to read is hidden, not drawn: a few pixels across is a

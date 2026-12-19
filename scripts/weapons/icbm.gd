@@ -61,6 +61,7 @@ var _trail: GPUParticles3D
 var _ribbon: GeometryInstance3D
 var _glow_rv: Effects.Plasma = null
 var _said_reentry := false
+var _incoming: Incoming = null
 var _nose := Vector3.UP
 
 ## Stand one on a launcher and light it. `from` is where it is in the world;
@@ -413,12 +414,15 @@ func _reentry(h: float) -> void:
 	if _glow_rv == null and heat > 0.01:
 		# drawn a good deal bigger than the warhead itself, which is a cone
 		# half a metre across: the glow is what you see of it from anywhere
-		_glow_rv = Effects.plasma(self, 0.75)
+		_glow_rv = Effects.plasma(self, 0.75, [_body])
 		# a thread of fire, not a band: see the note on the stack's smoke
 		_ribbon = Effects.ribbon(Color(1.0, 0.62, 0.32, 0.3), 0.14, 0.7, 30.0, true, 1)
 		if _ribbon != null:
 			add_child(_ribbon)
 			_ribbon.call(&"clear")
+	if _incoming == null and h < 60000.0:
+		# the roar of it coming down, for whoever is under it
+		_incoming = Incoming.attach(self, "warhead")
 	if _glow_rv != null:
 		_glow_rv.feed(get_global_transform_interpolated().origin, vel, heat)
 		if _ribbon != null:

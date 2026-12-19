@@ -1168,7 +1168,7 @@ func _rag_wound(rd: Ragdoll, k: String, at: Vector3, dir: Vector3, power: float)
 	if cam == null or cam.weapon_cam != self:
 		return
 	var part: String = String((Ragdoll.SEG.get(k, ["", 0, "", "torso"]) as Array)[3])
-	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(), Organs.harm(part, path))
+	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(), Organs.harm(part, path), rd)
 	if v != null:
 		v.ride_on(cam, self)
 

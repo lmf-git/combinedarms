@@ -342,6 +342,10 @@ func _ready() -> void:
 	var near_scatter := NearScatter.new()
 	near_scatter.name = "NearScatter"
 	add_child(near_scatter)
+	# rock standing up out of the ground, that comes apart: see `Crags`
+	var crags := Crags.new()
+	crags.name = "Crags"
+	add_child(crags)
 	# routes across the whole map, for everything the AI moves: see `Nav`
 	var nav := Nav.new()
 	nav.name = "Nav"
@@ -1062,7 +1066,10 @@ func _tick_world(delta: float) -> void:
 				var _pf2 := Sim.prof_at()
 				terrain.recentre(focus)
 				Sim.prof_end(&"terrain.recentre", _pf2)
-			elif not is_instance_valid(planet) or not planet.dormant:
+			elif Sim.away == "" and (not is_instance_valid(planet) or not planet.dormant):
+				# (and nothing while a starship is away: the eye is out
+				# there, and the ground pulled out after it left the field
+				# with nothing under the parked aircraft)
 				var _pr := Sim.prof_at()
 				terrain.recentre(eye3.global_position + lead)
 				Sim.prof_end(&"terrain.recentre", _pr)
@@ -1434,7 +1441,7 @@ func _start(id: String, mission: String) -> void:
 			missions.setup_launch("orbital")
 		"moon":
 			missions.setup_launch("lunar")
-		"starship":
+		"starship", "dock", "sundock":
 			missions.setup_launch("starship")
 		"strike":
 			missions.setup_strike()

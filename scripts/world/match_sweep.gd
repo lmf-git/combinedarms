@@ -84,6 +84,7 @@ func sweep() -> void:
 ## down, the craters still open, the bridge still in the river. Like the
 ## fleet's refit below: furniture, not state.
 func mend_world() -> void:
+	Crags.mend()
 	var fixed: int = Obstacles.mend()
 	var towns: int = world.street_fight.mend_towns() if world.street_fight != null else 0
 	var holes: int = Craters.list.size()

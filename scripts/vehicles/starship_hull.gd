@@ -115,7 +115,8 @@ static func _normal(p: Vector3, s: Array) -> Vector3:
 	var n := Vector3(signf(u) * pow(absf(u), k) / float(s[0]), signf(v) * pow(absf(v), k) / float(s[1]), 0.0)
 	return n.normalized() if n.length_squared() > 1e-12 else Vector3.UP
 
-## Builds it. Returns {"root", "engine" (the glowing material), "legs"}.
+## Builds it. Returns {"root", "engine" (the glowing material), "legs" (the
+## gear: {"struts": [pivot nodes], "doors": [[hinge, closed angle, side], ...]})}.
 static func build(hull: Material) -> Dictionary:
 	var dark := MeshKit.panelled(Color(0.17, 0.18, 0.21), 0.5, 0.4, 2.4)
 	var trim := MeshKit.mat(Color(0.62, 0.20, 0.12), 0.5, 0.2)
@@ -176,14 +177,7 @@ static func build(hull: Material) -> Dictionary:
 	var pane: MeshInstance3D = MeshKit.mi(MeshKit.finish(gs, _glass()), "Glass")
 	pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(pane)
-	var legs := Node3D.new()
-	legs.name = "Legs"
-	var lg := MeshKit.begin()
-	for at in [Vector3(-13, 0, 42), Vector3(13, 0, 42), Vector3(-10, 0, -30), Vector3(10, 0, -30)]:
-		MeshKit.box(lg, Vector3(1.3, 5.2, 1.3), at + Vector3(0, -3.4, 0))
-		MeshKit.box(lg, Vector3(4.6, 0.5, 5.6), at + Vector3(0, -6.0, 0))
-	legs.add_child(MeshKit.mi(MeshKit.finish(lg, dark), "Gear"))
-	root.add_child(legs)
+	var legs := _gear(root, dark)
 	return {"root": root, "engine": glow, "legs": legs}
 
 static func _glass() -> StandardMaterial3D:
@@ -240,6 +234,9 @@ static func _skin(st: SurfaceTool) -> void:
 			for e in [[a[j], secs[i]], [a[k], secs[i]], [b[k], secs[i + 1]], [b[j], secs[i + 1]]]:
 				var vn: Vector3 = _normal(e[0], e[1]) * flat + Vector3(0, 0, f.z)
 				ns.append(vn.normalized() if vn.dot(f) > 0.6 and not under else f)
+			if j >= top_n and _near_well(a[j], a[k], b[k], b[j]):
+				_holed_quad(st, [a[j], a[k], b[k], b[j]], ns)
+				continue
 			MeshKit.tri_smooth(st, a[j], a[k], b[k], ns[0], ns[1], ns[2])
 			MeshKit.tri_smooth(st, a[j], b[k], b[j], ns[0], ns[2], ns[3])
 	# the tail's blunt end
@@ -311,3 +308,156 @@ static func _tail_inside(st: SurfaceTool) -> void:
 	for sx in [-1.0, 1.0]:
 		MeshKit.tri_n(st, Vector3(sx * x, 0, z0), Vector3(sx * x, y, z1), Vector3(sx * x, y, z0), Vector3(-sx, 0, 0))
 	MeshKit.quad_n(st, Vector3(-x, y, z0), Vector3(x, y, z0), Vector3(x, y, z1), Vector3(-x, y, z1), Vector3.DOWN)
+
+# ---------------------------------------------------------------------- gear
+## The four legs: where each strut hinges (x, z) in the ship's frame. Each
+## folds forward, wheels first, into a well cut in the belly, and two doors
+## shut over it.
+const GEAR := [Vector2(-13.0, 46.0), Vector2(13.0, 46.0), Vector2(-10.0, -24.0), Vector2(10.0, -24.0)]
+## The hinge's height, the strut from it to the axle, and the wheels.
+const GEAR_PIVOT_Y := -1.2
+const WHEEL_R := 0.8
+const STRUT := 6.25 - 1.2 - WHEEL_R
+## A well, about its leg's hinge: half its width, and how far it runs fore and
+## aft of the hinge. The strut lies forward, so most of it is ahead.
+const WELL_HALF := 1.35
+const WELL_FORE := 5.5
+const WELL_AFT := 0.7
+## How high the roof of a well is: under the cargo deck.
+const WELL_ROOF := -0.35
+
+## The belly's height under (x, z).
+static func belly_y(x: float, z: float) -> float:
+	var s: Array = section(z)
+	var h: float = pow(maxf(1.0 - pow(clampf(absf(x) / float(s[0]), 0.0, 1.0), float(s[3])), 0.0),
+		1.0 / float(s[3]))
+	return float(s[2]) - float(s[1]) * h
+
+## A well's opening, in the belly's plan (x, z).
+static func well_rect(g: Vector2) -> Rect2:
+	return Rect2(g.x - WELL_HALF, g.y - WELL_FORE, WELL_HALF * 2.0, WELL_FORE + WELL_AFT)
+
+static func _in_well(x: float, z: float) -> bool:
+	for g in GEAR:
+		if well_rect(g).has_point(Vector2(x, z)):
+			return true
+	return false
+
+static func _near_well(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> bool:
+	var r := Rect2(Vector2(a.x, a.z), Vector2.ZERO).expand(Vector2(b.x, b.z)).expand(
+		Vector2(c.x, c.z)).expand(Vector2(d.x, d.z))
+	for g in GEAR:
+		if r.intersects(well_rect(g).grow(0.1)):
+			return true
+	return false
+
+## A quad of the belly with the wells left out of it: cut into cells a few
+## hand's breadths across, and the cells over a well not drawn. The doors are
+## a little bigger than the wells and cover what is ragged at the edge.
+static func _holed_quad(st: SurfaceTool, q: Array, ns: Array) -> void:
+	var a: Vector3 = q[0]
+	var b: Vector3 = q[1]
+	var c: Vector3 = q[2]
+	var d: Vector3 = q[3]
+	var nu: int = clampi(ceili(maxf(a.distance_to(b), d.distance_to(c)) / 0.3), 1, 80)
+	var nv: int = clampi(ceili(maxf(a.distance_to(d), b.distance_to(c)) / 0.3), 1, 120)
+	var at := func(u: float, v: float) -> Vector3:
+		return a.lerp(b, u).lerp(d.lerp(c, u), v)
+	var nat := func(u: float, v: float) -> Vector3:
+		return ((ns[0] as Vector3).lerp(ns[1], u).lerp((ns[3] as Vector3).lerp(ns[2], u), v)).normalized()
+	for i in nu:
+		for k in nv:
+			var u0: float = float(i) / float(nu)
+			var u1: float = float(i + 1) / float(nu)
+			var v0: float = float(k) / float(nv)
+			var v1: float = float(k + 1) / float(nv)
+			var m: Vector3 = at.call((u0 + u1) * 0.5, (v0 + v1) * 0.5)
+			if _in_well(m.x, m.z):
+				continue
+			var p00: Vector3 = at.call(u0, v0)
+			var p10: Vector3 = at.call(u1, v0)
+			var p11: Vector3 = at.call(u1, v1)
+			var p01: Vector3 = at.call(u0, v1)
+			MeshKit.tri_smooth(st, p00, p10, p11, nat.call(u0, v0), nat.call(u1, v0), nat.call(u1, v1))
+			MeshKit.tri_smooth(st, p00, p11, p01, nat.call(u0, v0), nat.call(u1, v1), nat.call(u0, v1))
+
+## The wells, their legs and their doors, hung on `root`.
+static func _gear(root: Node3D, dark: Material) -> Dictionary:
+	var lining := StandardMaterial3D.new()
+	lining.albedo_color = Color(0.11, 0.12, 0.13)
+	lining.roughness = 0.8
+	lining.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var wl := MeshKit.begin()
+	for g in GEAR:
+		var r: Rect2 = well_rect(g)
+		var x0: float = r.position.x
+		var x1: float = r.end.x
+		var z0: float = r.position.y
+		var z1: float = r.end.y
+		var y := WELL_ROOF
+		# the roof, and the walls down to the skin, which slopes under them
+		MeshKit.quad_n(wl, Vector3(x0, y, z0), Vector3(x1, y, z0), Vector3(x1, y, z1), Vector3(x0, y, z1), Vector3.DOWN)
+		var lo := func(x: float, z: float) -> float:
+			return belly_y(x, z) - 0.05
+		for z in [z0, z1]:
+			MeshKit.quad_n(wl, Vector3(x0, lo.call(x0, z), z), Vector3(x1, lo.call(x1, z), z),
+				Vector3(x1, y, z), Vector3(x0, y, z), Vector3(0, 0, 1.0 if z == z0 else -1.0))
+		for x in [x0, x1]:
+			MeshKit.quad_n(wl, Vector3(x, lo.call(x, z0), z0), Vector3(x, lo.call(x, z1), z1),
+				Vector3(x, y, z1), Vector3(x, y, z0), Vector3(1.0 if x == x0 else -1.0, 0, 0))
+	root.add_child(MeshKit.mi(MeshKit.finish(wl, lining), "Wells"))
+	var legs := Node3D.new()
+	legs.name = "Legs"
+	root.add_child(legs)
+	var struts: Array = []
+	var doors: Array = []
+	var tyre := MeshKit.mat(Color(0.06, 0.06, 0.06), 0.9, 0.0)
+	var hub := MeshKit.mat(Color(0.55, 0.56, 0.58), 0.4, 0.7)
+	for g in GEAR:
+		var pv := Node3D.new()
+		pv.name = "Strut"
+		pv.position = Vector3(g.x, GEAR_PIVOT_Y, g.y)
+		legs.add_child(pv)
+		var sm := MeshKit.begin()
+		# the oleo, the torque link and the axle
+		MeshKit.box(sm, Vector3(0.45, STRUT * 0.55, 0.45), Vector3(0, -STRUT * 0.275, 0))
+		MeshKit.box(sm, Vector3(0.3, STRUT * 0.5, 0.3), Vector3(0, -STRUT * 0.72, 0))
+		MeshKit.box(sm, Vector3(0.12, STRUT * 0.35, 0.5), Vector3(0, -STRUT * 0.6, 0.25))
+		MeshKit.box(sm, Vector3(1.9, 0.2, 0.2), Vector3(0, -STRUT, 0))
+		pv.add_child(MeshKit.mi(MeshKit.finish(sm, dark), "Oleo"))
+		# two wheels on the axle, turned to roll fore and aft
+		var wm := MeshKit.begin()
+		var hb := MeshKit.begin()
+		for sx in [-0.62, 0.62]:
+			MeshKit.cone(wm, WHEEL_R, WHEEL_R, -0.22, 0.22, Vector3(0, 0, 0), 18)
+			MeshKit.cone(hb, WHEEL_R * 0.5, WHEEL_R * 0.5, -0.24, 0.24, Vector3.ZERO, 12)
+			var w := Node3D.new()
+			w.position = Vector3(sx, -STRUT, 0)
+			w.rotation.y = PI * 0.5
+			pv.add_child(w)
+			w.add_child(MeshKit.mi(MeshKit.finish(wm, tyre), "Tyre"))
+			w.add_child(MeshKit.mi(MeshKit.finish(hb, hub), "Hub"))
+			wm = MeshKit.begin()
+			hb = MeshKit.begin()
+		struts.append(pv)
+		# the doors, hinged along the well's long sides, a little bigger than it
+		var r: Rect2 = well_rect(g)
+		var zc: float = r.get_center().y
+		var dl: float = r.size.y + 0.5
+		var dw: float = WELL_HALF + 0.2
+		for side in [-1.0, 1.0]:
+			var hx: float = g.x + side * (WELL_HALF + 0.2)
+			var hy: float = belly_y(hx, zc) - 0.04
+			var cy: float = belly_y(g.x, zc) - 0.04
+			var hn := Node3D.new()
+			hn.name = "Door"
+			hn.position = Vector3(hx, hy, zc)
+			legs.add_child(hn)
+			var dm := MeshKit.begin()
+			MeshKit.box(dm, Vector3(dw, 0.1, dl), Vector3(-side * dw * 0.5, -0.05, 0))
+			hn.add_child(MeshKit.mi(MeshKit.finish(dm, dark), "Panel"))
+			# shut, the panel lies along the belly from the hinge to the middle
+			var shut: float = atan2(cy - hy, dw) * -side
+			hn.rotation.z = shut
+			doors.append([hn, shut, side])
+	return {"node": legs, "struts": struts, "doors": doors}

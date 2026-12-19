@@ -237,7 +237,30 @@ func setup_launch(which := "orbital") -> void:
 	world.add_child(world.rocket)
 	var in_orbit: bool = LaunchVehicle.orbit_start
 	LaunchVehicle.orbit_start = false
-	if in_orbit:
+	var approach: bool = big and String(Sim.mission) == "dock"
+	var sun_approach: bool = big and String(Sim.mission) == "sundock"
+	if big:
+		# the carrier, holding station over the field: the same place on
+		# every machine, since the pad is
+		var cap := CapitalShip.new()
+		cap.setup(Sim.world_to_space(Vector3(at.x, ground, at.z)).normalized())
+		world.add_child(cap)
+		pad.tree_exiting.connect(cap.queue_free)
+		# and SOVEREIGN out by the sun, with a carrier docked in her: the
+		# warp drive's last stop
+		var sov := CapitalShip.new()
+		sov.setup_sovereign()
+		world.add_child(sov)
+		pad.tree_exiting.connect(sov.queue_free)
+		var inner := CapitalShip.new()
+		inner.setup_nested(sov)
+		world.add_child(inner)
+		pad.tree_exiting.connect(inner.queue_free)
+	if approach:
+		(world.rocket as Starship).start_near(CapitalShip.live)
+	elif sun_approach:
+		(world.rocket as Starship).go_to_sovereign()
+	elif in_orbit:
 		world.rocket.put_in_orbit(LaunchVehicle.ORBIT_START_H)
 	if big and is_instance_valid(world.net) and world.net.active and not world.net.is_host:
 		# the one the host is flying: aboard it, on the bridge
@@ -247,7 +270,17 @@ func setup_launch(which := "orbital") -> void:
 			world.net.name_of(1), Sim.Ev.GOOD)
 		return
 	enter_rocket()
-	if in_orbit:
+	if approach:
+		Sim.report("SPACE APPROACH — the %s is 2.4 km ahead, her hangar open. Fly in and set down on the deck" %
+			CapitalShip.NAME, Sim.Ev.GOOD)
+		Sim.report("SHIFT the engine, R/F up and down, X the dampers to stop, G the gear. Under 4 m/s on the wheels",
+			Sim.Ev.INFO)
+	elif sun_approach:
+		Sim.report("SUN APPROACH — SOVEREIGN is 4 km ahead, sixteen kilometres of her, her hangar open with a carrier docked inside",
+			Sim.Ev.GOOD)
+		Sim.report("Fly in and set down on her deck, or on into the carrier's mouth and onto hers. SHIFT the engine, R/F, X the dampers, G the gear",
+			Sim.Ev.INFO)
+	elif in_orbit:
 		Sim.report("in orbit, %d km up over the field. Burn against the way you are going to come down" %
 			int(LaunchVehicle.ORBIT_START_H / 1000.0), Sim.Ev.INFO)
 
@@ -269,7 +302,7 @@ func enter_rocket() -> void:
 	world.rocket.mount(true)
 	world.hud.rocket = world.rocket
 	if world.rocket is Starship:
-		Sim.report("STARSHIP — R lifts it off the pad, SHIFT the main engine, G the gravity field, X the dampers",
+		Sim.report("STARSHIP — R lifts it off the pad, SHIFT the main engine, G the gear, V the gravity field, X the dampers",
 			Sim.Ev.GOOD)
 		Sim.report("P the view from the seat or from outside, B the cargo ramp, U up out of the seat to walk about",
 			Sim.Ev.INFO)

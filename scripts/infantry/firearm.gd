@@ -233,7 +233,112 @@ const KIT := [
 		"len": 0.62, "stock": 0.0, "mag_len": 0.0, "sight": 0.085, "dot": false,
 		"launcher": "rocket", "warhead": true,
 		"grip_l": Vector3(0.0, -0.08, -0.20), "move": 0.87, "reach": 200.0},
+	# --- the older ones (`guns/classic.gd`) ---
+	# Bolt actions: a round, then the bolt up, back, forward and down.
+	# The Mosin-Nagant: five rounds off a clip, a long heavy rifle, and a
+	# 7.62x54R that drops a man at any range he can be seen at.
+	{"id": "mosin", "name": "MOSIN-NAGANT M91/30", "mag": 5, "spare": 6, "cd": 1.35,
+		"auto": false, "dmg": 92.0, "muzzle": 865.0, "pellets": 1,
+		"hip": 0.05, "ads": 0.0004, "fov": 50.0, "reload": 3.2, "kick": 0.052,
+		"side": 0.008, "sound": "dmr", "db": 1.0, "work": "bolt", "cycle": "bolt",
+		"len": 0.80, "stock": 0.30, "mag_len": 0.0, "sight": 0.026, "dot": false,
+		"clip": 5,
+		"grip_l": Vector3(0.0, -0.045, -0.36), "move": 0.92, "reach": 100.0},
+	# The Lee-Enfield: ten rounds and the quickest bolt there was.
+	{"id": "enfield", "name": "LEE-ENFIELD No.4", "mag": 10, "spare": 5, "cd": 0.85,
+		"auto": false, "dmg": 84.0, "muzzle": 745.0, "pellets": 1,
+		"hip": 0.045, "ads": 0.0005, "fov": 50.0, "reload": 3.0, "kick": 0.045,
+		"side": 0.008, "sound": "dmr", "db": 0.0, "work": "bolt", "cycle": "bolt",
+		"len": 0.70, "stock": 0.30, "mag_len": 0.0, "sight": 0.026, "dot": false,
+		"clip": 5,
+		"grip_l": Vector3(0.0, -0.045, -0.33), "move": 0.93, "reach": 90.0},
+	# Vietnam. The M16A1: twenty rounds, light, fast, and a carrying handle
+	# the sights are in.
+	{"id": "m16a1", "name": "M16A1 RIFLE", "mag": 20, "spare": 7, "cd": 0.075,
+		"auto": true, "dmg": 25.0, "muzzle": 990.0, "pellets": 1,
+		"hip": 0.021, "ads": 0.0017, "fov": 48.0, "reload": 2.2, "kick": 0.012,
+		"side": 0.007, "sound": "carbine", "db": -2.0, "work": "bolt",
+		"len": 0.58, "stock": 0.26, "mag_len": 0.12, "sight": 0.070, "dot": false,
+		"grip_l": Vector3(0.0, -0.040, -0.30), "move": 0.99, "reach": 45.0},
+	# The M14: wood, 7.62 and twenty rounds, and a handful on automatic.
+	{"id": "m14", "name": "M14 RIFLE", "mag": 20, "spare": 5, "cd": 0.10,
+		"auto": true, "dmg": 40.0, "muzzle": 850.0, "pellets": 1,
+		"hip": 0.028, "ads": 0.0012, "fov": 46.0, "reload": 2.7, "kick": 0.026,
+		"side": 0.011, "sound": "dmr", "db": -1.0, "work": "bolt",
+		"len": 0.66, "stock": 0.28, "mag_len": 0.10, "sight": 0.044, "dot": false,
+		"grip_l": Vector3(0.0, -0.040, -0.32), "move": 0.93, "reach": 60.0},
+	# The AK-47: thirty of the heavier 7.62x39, wood, and it always fires.
+	{"id": "ak47", "name": "AK-47 RIFLE", "mag": 30, "spare": 5, "cd": 0.10,
+		"auto": true, "dmg": 33.0, "muzzle": 715.0, "pellets": 1,
+		"hip": 0.024, "ads": 0.0022, "fov": 46.0, "reload": 2.5, "kick": 0.019,
+		"side": 0.011, "sound": "carbine", "db": -1.0, "work": "bolt",
+		"len": 0.48, "stock": 0.25, "mag_len": 0.19, "sight": 0.060, "dot": false,
+		"grip_l": Vector3(0.0, -0.045, -0.28), "move": 0.97, "reach": 38.0},
+	# The M60: a belt of 7.62 from the box on its side, and a bipod.
+	{"id": "m60", "name": "M60 MACHINE GUN", "mag": 100, "spare": 2, "cd": 0.10,
+		"auto": true, "dmg": 36.0, "muzzle": 853.0, "pellets": 1,
+		"hip": 0.040, "ads": 0.0030, "fov": 48.0, "reload": 6.0, "kick": 0.016,
+		"side": 0.012, "sound": "dmr", "db": 1.0, "work": "bolt",
+		"len": 0.70, "stock": 0.26, "mag_len": 0.0, "sight": 0.074, "dot": false,
+		"box": true,
+		"grip_l": Vector3(0.0, -0.040, -0.30), "move": 0.82, "reach": 60.0},
+	# The M79: one 40 mm grenade at a time, broken open and loaded by hand.
+	{"id": "m79", "name": "M79 GRENADE LAUNCHER", "mag": 1, "spare": 14, "cd": 0.5,
+		"auto": false, "dmg": 60.0, "muzzle": 76.0, "pellets": 1,
+		"hip": 0.030, "ads": 0.005, "fov": 46.0, "reload": 1.6, "kick": 0.050,
+		"side": 0.010, "sound": "shotgun", "db": -6.0, "work": "bolt", "cycle": "",
+		"len": 0.42, "stock": 0.26, "mag_len": 0.0, "sight": 0.090, "dot": false,
+		"launcher": "gl", "shells": true, "break": true,
+		"grip_l": Vector3(0.0, -0.045, -0.13), "move": 0.96, "reach": 300.0},
+	# The Cold War. The FAL and the G3: twenty rounds of 7.62 NATO apiece,
+	# the right arm of half the armies there were.
+	{"id": "fal", "name": "FN FAL", "mag": 20, "spare": 5, "cd": 0.09,
+		"auto": true, "dmg": 39.0, "muzzle": 840.0, "pellets": 1,
+		"hip": 0.026, "ads": 0.0014, "fov": 46.0, "reload": 2.6, "kick": 0.024,
+		"side": 0.010, "sound": "dmr", "db": -1.0, "work": "bolt",
+		"len": 0.58, "stock": 0.26, "mag_len": 0.10, "sight": 0.050, "dot": false,
+		"grip_l": Vector3(0.0, -0.040, -0.30), "move": 0.94, "reach": 60.0},
+	{"id": "g3", "name": "HK G3", "mag": 20, "spare": 5, "cd": 0.10,
+		"auto": true, "dmg": 39.0, "muzzle": 800.0, "pellets": 1,
+		"hip": 0.026, "ads": 0.0014, "fov": 46.0, "reload": 2.6, "kick": 0.025,
+		"side": 0.010, "sound": "dmr", "db": -1.0, "work": "bolt",
+		"len": 0.56, "stock": 0.26, "mag_len": 0.10, "sight": 0.050, "dot": false,
+		"grip_l": Vector3(0.0, -0.040, -0.30), "move": 0.94, "reach": 60.0},
+	# The Uzi: a box of 9 mm through the grip, small enough to go anywhere.
+	{"id": "uzi", "name": "UZI SMG", "mag": 32, "spare": 4, "cd": 0.10,
+		"auto": true, "dmg": 18.0, "muzzle": 400.0, "pellets": 1,
+		"hip": 0.017, "ads": 0.0040, "fov": 54.0, "reload": 1.9, "kick": 0.008,
+		"side": 0.008, "sound": "smg", "db": -4.0, "work": "bolt",
+		"len": 0.26, "stock": 0.22, "mag_len": 0.14, "sight": 0.040, "dot": false,
+		"grip_l": Vector3(0.0, -0.040, -0.17), "move": 1.07, "reach": 15.0},
+	# The Dragunov: ten rounds of 7.62x54R as fast as the trigger is pulled,
+	# and the PSO glass on its side mount.
+	{"id": "svd", "name": "SVD DRAGUNOV", "mag": 10, "spare": 4, "cd": 0.28,
+		"auto": false, "dmg": 78.0, "muzzle": 830.0, "pellets": 1,
+		"hip": 0.036, "ads": 0.0004, "fov": 15.0, "reload": 2.9, "kick": 0.034,
+		"side": 0.009, "sound": "dmr", "db": 0.0, "work": "bolt",
+		"len": 0.74, "stock": 0.28, "mag_len": 0.11, "sight": 0.095, "scope": true, "zoom_max": 2.5,
+		"grip_l": Vector3(0.0, -0.040, -0.32), "move": 0.92, "reach": 90.0},
+	# The RPK: an AK with a long heavy barrel, a bipod and a forty.
+	{"id": "rpk", "name": "RPK MACHINE GUN", "mag": 40, "spare": 5, "cd": 0.10,
+		"auto": true, "dmg": 33.0, "muzzle": 745.0, "pellets": 1,
+		"hip": 0.032, "ads": 0.0024, "fov": 48.0, "reload": 2.8, "kick": 0.015,
+		"side": 0.010, "sound": "carbine", "db": -1.0, "work": "bolt",
+		"len": 0.62, "stock": 0.25, "mag_len": 0.23, "sight": 0.060, "dot": false,
+		"grip_l": Vector3(0.0, -0.045, -0.30), "move": 0.90, "reach": 45.0},
+	# A recurve bow. An arrow on the string, loosed with no sound to speak of
+	# and nothing to see but the arrow; slow enough to be seen going, and to
+	# drop a long way over a hundred metres. It stays where it lands
+	# (`Arrows`). Each one is nocked by hand.
+	{"id": "bow", "name": "RECURVE BOW", "mag": 1, "spare": 24, "cd": 0.4,
+		"auto": false, "dmg": 70.0, "muzzle": 68.0, "pellets": 1,
+		"hip": 0.030, "ads": 0.0030, "fov": 54.0, "reload": 0.95, "kick": 0.010,
+		"side": 0.006, "sound": "suppressed", "db": -14.0, "work": "bolt", "cycle": "",
+		"len": 0.70, "stock": 0.0, "mag_len": 0.0, "sight": 0.012, "dot": false,
+		"bow": true,
+		"grip_l": Vector3(0.0, -0.04, -0.63), "move": 1.02, "reach": 60.0},
 ]
+
 
 ## Every hand gun on the table, for the sidearm slot.
 const SIDEARMS := ["pistol", "glock", "m1911", "deagle", "revolver", "makarov", "fiveseven", "qsz92"]
@@ -280,6 +385,19 @@ const CLASSES := [
 	{"id": "pyro", "equip": "c4", "name": "FLAMETHROWER", "primary": "flamer", "second": "smg",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "Fifteen metres of fire. Burns whoever is in front of it and the ground they stand on, round no corners."},
+	# the older ones: a turn-bolt, Vietnam, the Cold War, and a bow
+	{"id": "boltman", "equip": "claymore", "name": "BOLT ACTION", "primary": "mosin", "second": "uzi",
+		"sight": "irons", "quiet": false, "grip": false, "mag": false,
+		"note": "A Mosin-Nagant: five rounds, a bolt between each, and any one of them is enough."},
+	{"id": "vietnam", "equip": "claymore", "name": "VIETNAM", "primary": "m16a1", "second": "m79",
+		"sight": "irons", "quiet": false, "grip": false, "mag": false,
+		"note": "An M16A1 and the M79 \"thumper\": one 40 mm grenade at a time, broken open and loaded by hand."},
+	{"id": "coldwar", "equip": "mine", "name": "COLD WAR", "primary": "fal", "second": "uzi",
+		"sight": "irons", "quiet": false, "grip": false, "mag": false,
+		"note": "Twenty rounds of 7.62 NATO in an FN FAL, and an Uzi for inside."},
+	{"id": "hunter", "equip": "claymore", "name": "HUNTER", "primary": "bow", "second": "uzi",
+		"sight": "irons", "quiet": true, "grip": false, "mag": false,
+		"note": "A recurve bow: silent, slow, and the arrow drops. Aim high past fifty metres."},
 	{"id": "amr", "name": "ANTI-MATERIEL", "primary": "fifty", "second": "smg",
 		"sight": "scope", "quiet": false, "grip": false, "mag": false,
 		"note": "A .50 rifle. It goes through walls, cars and whoever is standing behind them."},
@@ -321,7 +439,9 @@ static func setup_for(c: Dictionary, id: String, make := false) -> Dictionary:
 const PEN := {"pistol": 0.10, "glock": 0.10, "m1911": 0.12, "deagle": 0.30, "revolver": 0.20,
 	"makarov": 0.08, "fiveseven": 0.24, "qsz92": 0.10, "smg": 0.14, "vector": 0.12, "shotgun": 0.05,
 	"carbine": 0.34, "ak": 0.36, "lmg": 0.34, "scar": 0.50, "dmr": 0.55, "sniper": 0.85,
-	"fifty": 1.7, "aa20": 0.05}
+	"fifty": 1.7, "aa20": 0.05,
+	"mosin": 0.70, "enfield": 0.62, "m16a1": 0.32, "m14": 0.50, "ak47": 0.40, "m60": 0.50,
+	"fal": 0.50, "g3": 0.50, "uzi": 0.10, "svd": 0.62, "rpk": 0.40, "bow": 0.04}
 
 static func pen_of(g: Dictionary) -> float:
 	if g.get("slug", false):
@@ -401,12 +521,14 @@ const IRON_Y := {
 	"shotgun": 0.030, "aa20": 0.076, "lmg": 0.086, "fifty": 0.106, "sniper": 0.066,
 	"pistol": 0.0400, "glock": 0.0390, "m1911": 0.0375, "makarov": 0.0370, "fiveseven": 0.0430,
 	"qsz92": 0.0395, "deagle": 0.0600, "revolver": 0.0390,
+	"mosin": 0.026, "enfield": 0.026, "m16a1": 0.070, "m14": 0.044, "ak47": 0.060, "m60": 0.074,
+	"fal": 0.050, "g3": 0.050, "uzi": 0.040, "svd": 0.060, "rpk": 0.060,
 }
 
 static func fitted(id: String, c: Dictionary) -> Dictionary:
 	var g: Dictionary = spec(id).duplicate()
 	g["quiet"] = bool(c.get("quiet", false)) and can_suppress(g)
-	if g.has("launcher"):
+	if g.has("launcher") or g.get("bow", false):
 		return g
 	if g.get("hand", false):
 		_fit_hand(g, c)
@@ -580,7 +702,9 @@ const DRAG := {"carbine": 0.0011, "ak": 0.0012, "scar": 0.0008, "smg": 0.0018,
 	"vector": 0.0022, "shotgun": 0.006, "dmr": 0.0008, "sniper": 0.0005,
 	"pistol": 0.0022, "glock": 0.0022, "m1911": 0.0026, "deagle": 0.0016, "revolver": 0.0018,
 	"makarov": 0.0026, "fiveseven": 0.0014, "qsz92": 0.0022, "lmg": 0.0011, "gl": 0.0006, "fifty": 0.0004,
-	"aa20": 0.006}
+	"aa20": 0.006,
+	"mosin": 0.0007, "enfield": 0.0008, "m16a1": 0.0012, "m14": 0.0008, "ak47": 0.0014, "m60": 0.0008,
+	"fal": 0.0008, "g3": 0.0008, "uzi": 0.0024, "svd": 0.0007, "rpk": 0.0014, "bow": 0.0011}
 
 ## What each weapon fires, for the range's ballistics page and the round the
 ## bullet camera rides: the cartridge, the bullet's diameter and length in
@@ -605,6 +729,20 @@ const CAL := {
 	"vector": {"name": ".45 ACP", "d": 0.0115, "len": 0.017, "gr": 230.0, "col": Color(0.78, 0.52, 0.28)},
 	"shotgun": {"name": "12 ga 00 buck pellet", "d": 0.0084, "len": 0.0084, "gr": 53.8, "col": Color(0.42, 0.42, 0.44), "ball": true},
 	"aa20": {"name": "12 ga 00 buck pellet", "d": 0.0084, "len": 0.0084, "gr": 53.8, "col": Color(0.42, 0.42, 0.44), "ball": true},
+	"mosin": {"name": "7.62x54R LPS", "d": 0.0079, "len": 0.032, "gr": 148.0, "col": Color(0.55, 0.62, 0.40)},
+	"svd": {"name": "7.62x54R 7N1", "d": 0.0079, "len": 0.032, "gr": 151.0, "col": Color(0.55, 0.62, 0.40)},
+	"enfield": {"name": ".303 British Mk VII", "d": 0.0079, "len": 0.031, "gr": 174.0, "col": Color(0.80, 0.55, 0.30)},
+	"m16a1": {"name": "5.56x45 mm M193", "d": 0.0057, "len": 0.019, "gr": 55.0, "col": Color(0.78, 0.52, 0.28)},
+	"m14": {"name": "7.62x51 mm M80", "d": 0.0078, "len": 0.029, "gr": 147.0, "col": Color(0.78, 0.52, 0.28)},
+	"m60": {"name": "7.62x51 mm M80", "d": 0.0078, "len": 0.029, "gr": 147.0, "col": Color(0.78, 0.52, 0.28)},
+	"fal": {"name": "7.62x51 mm NATO", "d": 0.0078, "len": 0.029, "gr": 147.0, "col": Color(0.78, 0.52, 0.28)},
+	"g3": {"name": "7.62x51 mm NATO", "d": 0.0078, "len": 0.029, "gr": 147.0, "col": Color(0.78, 0.52, 0.28)},
+	"ak47": {"name": "7.62x39 mm M43", "d": 0.0079, "len": 0.026, "gr": 123.0, "col": Color(0.55, 0.62, 0.40)},
+	"rpk": {"name": "7.62x39 mm M43", "d": 0.0079, "len": 0.026, "gr": 123.0, "col": Color(0.55, 0.62, 0.40)},
+	"uzi": {"name": "9x19 mm", "d": 0.0090, "len": 0.016, "gr": 124.0, "col": Color(0.78, 0.52, 0.28)},
+	# an arrow: a 400 grain shaft three quarters of a metre long
+	"bow": {"name": "Carbon arrow, 400 gr broadhead", "d": 0.0080, "len": 0.75, "gr": 400.0,
+		"col": Color(0.15, 0.15, 0.15)},
 }
 
 ## The bullet's mass in kilograms.
@@ -680,7 +818,7 @@ const CAN_LEN := 0.16
 ## Everything but the shotguns takes a suppressor.
 static func can_suppress(g: Dictionary) -> bool:
 	return not g.get("shells", false) and not g.has("launcher") and int(g["pellets"]) == 1 \
-		and not g.get("revolver", false)
+		and not g.get("revolver", false) and not g.get("bow", false)
 
 ## How far forward of the origin the muzzle is.
 static func muzzle_z(g: Dictionary) -> float:
@@ -754,6 +892,12 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 			rnd.chip = chip_k
 			# a ball of shot, its size, for the wound it makes (`Wounds`)
 			rnd.ball_d = float(g.get("ball_d", 0.0))
+			if g.get("bow", false):
+				Arrows.dress(rnd)
+	if g.get("bow", false):
+		# the string, and nothing else: no flash, no crack, nothing carries
+		Sfx.play_at(world, GunVoices.clip_for("bow"), muzzle, -4.0, randf_range(0.95, 1.05), 40.0)
+		return
 	if quiet:
 		# no flash to speak of, no crack, and nothing that carries
 		Effects.muzzle_flash(world, muzzle + dir * 0.05, dir, flash_of(g, true))

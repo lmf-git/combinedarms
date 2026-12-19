@@ -1080,12 +1080,15 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
 	TownSet.facade_blast(pos, breach if shell else radius * 0.75)
 	CarLids.blast(pos, radius)
+	CarWreck.blast(pos, radius * 1.6)
+	Crags.blast_all(pos, radius * 1.6)
 	CarPanels.blast(pos, radius)
 	CarParts.blast(pos, radius)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
 	# and the ground it went off on, and whatever stood on that
 	if dig:
 		Craters.blast(pos, radius)
+	wake_near(pos, radius * 2.0 + 2.0)
 	# anything standing inside the blast comes down
 	if flatten and Scenery.current != null and is_instance_valid(Scenery.current) and radius > 5.0:
 		var flattened := Scenery.current.damage_area(pos, breach * 2.0, true) if shell \
@@ -1290,9 +1293,16 @@ static func reentry_heat(alt: float, speed: float) -> float:
 ## plasma bunched on the face meeting the air, a trail of it streaming off
 ## behind, and the light it throws. Hung on whatever is coming in and told
 ## each frame how fast, which way and how hot; it points itself.
-static func plasma(on: Node3D, size: float) -> Plasma:
+##
+## Given `hull` (the nodes it is built of), the sheath is the shape of the
+## thing itself: each of its meshes drawn again a little outside itself, the
+## faces meeting the air pushed out into a bow wave and brightest, the faces
+## away from it drawn back along the flight into a wake -- a warhead's cone,
+## a ship's flank, a rocket's fins each with their own glow, not one ball.
+static func plasma(on: Node3D, size: float, hull: Array = []) -> Plasma:
 	var p := Plasma.new()
 	p.size = size
+	p.hull = hull
 	on.add_child(p)
 	return p
 
@@ -1337,8 +1347,57 @@ void fragment() {
 	}
 }
 """
+	## The shell over the hull's own meshes, in world space so the flow can
+	## be given as it is.
+	const SHELL := """
+shader_type spatial;
+render_mode blend_add, unshaded, cull_disabled, depth_draw_never, fog_disabled, world_vertex_coords;
+uniform vec3 flow = vec3(0.0, 0.0, -1.0);
+uniform float heat = 0.0;
+uniform float thick = 0.1;
+uniform float wake = 1.0;
+varying float facing;
+varying vec3 wp;
+void vertex() {
+	vec3 n = normalize(NORMAL);
+	facing = dot(n, flow);
+	float wind = max(facing, 0.0);
+	float lee = max(-facing, 0.0);
+	// the bow wave stands off the face meeting the air; the wake is drawn
+	// back off the faces away from it, longer the hotter
+	VERTEX += n * thick * (0.25 + 0.75 * wind) + flow * thick * 1.6 * wind * wind
+		- flow * wake * lee * lee;
+	wp = VERTEX;
+}
+vec3 ramp(float h) {
+	vec3 c = mix(vec3(0.5, 0.05, 0.01), vec3(1.0, 0.36, 0.05), smoothstep(0.0, 0.4, h));
+	return mix(c, vec3(1.0, 0.7, 0.32), smoothstep(0.45, 1.0, h));
+}
+float n3(vec3 p) {
+	return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+void fragment() {
+	float edge = 1.0 - abs(dot(normalize(NORMAL), normalize(VIEW)));
+	float wind = max(facing, 0.0);
+	float lee = max(-facing, 0.0);
+	float flick = 0.82 + 0.18 * sin(TIME * 41.0 + dot(wp, flow) * 3.0)
+		+ 0.18 * (n3(floor(wp * 4.0 + TIME * 18.0)) - 0.5);
+	// hottest square on to the air, a rim along the sides, thin in the wake
+	float a = pow(wind, 1.4) * 1.1 + pow(edge, 2.0) * (0.35 + 0.5 * wind) + lee * 0.12;
+	float h = heat * (0.55 + 0.45 * wind);
+	ALBEDO = mix(ramp(h), vec3(1.0, 0.9, 0.78), smoothstep(0.8, 1.0, h * wind) * 0.6)
+		* heat * a * flick * 1.8;
+}
+"""
 	var size := 1.0
 	var heat := 0.0
+	## The nodes of what is coming in: their meshes are what the sheath is
+	## the shape of. Empty: the old cap and trail, sized `size`.
+	var hull: Array = []
+	var _shells: Array = []
+	var _shell_mat: ShaderMaterial
+	var _shelled: Dictionary = {}
+	var _scan_t := 0.0
 	var _sheath: MeshInstance3D
 	var _plume: MeshInstance3D
 	var _light: OmniLight3D
@@ -1378,12 +1437,86 @@ void fragment() {
 		_light.light_color = Color(1.0, 0.6, 0.3)
 		_light.shadow_enabled = false
 		add_child(_light)
+		if not hull.is_empty():
+			var ssh := Shader.new()
+			ssh.code = SHELL
+			_shell_mat = ShaderMaterial.new()
+			_shell_mat.shader = ssh
+			_shell_mat.render_priority = 6
 		visible = false
+
+	func _exit_tree() -> void:
+		for sh in _shells:
+			if is_instance_valid(sh):
+				(sh as Node).queue_free()
+		_shells.clear()
+		_shelled.clear()
+
+	## How wide the hull is across the flight `fwd`, from `at`, and how far
+	## back it reaches along it: the corners of each shelled mesh's box.
+	func _across(at: Vector3, fwd: Vector3) -> Vector2:
+		var wide := 0.0
+		var back := 0.0
+		for sh in _shells:
+			if not is_instance_valid(sh):
+				continue
+			var mi := sh as MeshInstance3D
+			var bb: AABB = mi.get_aabb()
+			var xf: Transform3D = mi.global_transform
+			for k in 8:
+				var c: Vector3 = xf * bb.get_endpoint(k) - at
+				var along: float = c.dot(fwd)
+				wide = maxf(wide, (c - fwd * along).length())
+				back = maxf(back, -along)
+		return Vector2(wide, back)
+
+	## The hull's meshes, each given a shell, the biggest first and no more
+	## than `MAX_SHELLS` of them: the small fittings glow with what they are
+	## on. Looked over again now and then: a stage let go takes its shells
+	## with it, being their parent.
+	const MAX_SHELLS := 28
+	func _scan() -> void:
+		var found: Array = []
+		for root in hull:
+			if not is_instance_valid(root):
+				continue
+			var stack: Array = [root]
+			while not stack.is_empty():
+				var n: Node = stack.pop_back()
+				if n is MeshInstance3D and not (n as Node).has_meta("plasma_shell"):
+					var mi := n as MeshInstance3D
+					if mi.mesh != null and mi.is_visible_in_tree():
+						var sz: Vector3 = mi.get_aabb().size * mi.global_basis.get_scale()
+						found.append([sz.x * sz.y + sz.y * sz.z + sz.z * sz.x, mi])
+				for c in n.get_children():
+					stack.append(c)
+		found.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) > float(b[0]))
+		for e in found.slice(0, MAX_SHELLS):
+			var mi2: MeshInstance3D = e[1]
+			if _shelled.has(mi2.get_instance_id()):
+				continue
+			var sh := MeshInstance3D.new()
+			sh.set_meta("plasma_shell", true)
+			sh.mesh = mi2.mesh
+			sh.material_override = _shell_mat
+			sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sh.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+			# no bigger than it, or the cull drops the wake drawn back off it
+			sh.extra_cull_margin = size * 40.0
+			mi2.add_child(sh)
+			_shells.append(sh)
+			_shelled[mi2.get_instance_id()] = true
 
 	## Where the body is, which way the air is coming from, and how hot.
 	func feed(at: Vector3, vel: Vector3, h: float) -> void:
 		heat = lerpf(heat, h, 0.25)
 		visible = heat > 0.01 and vel.length() > 1.0
+		var shaped: bool = _shell_mat != null
+		if shaped:
+			var on: bool = visible
+			for sh in _shells:
+				if is_instance_valid(sh):
+					(sh as Node3D).visible = on
 		if not visible:
 			return
 		var fwd: Vector3 = vel.normalized()
@@ -1398,6 +1531,34 @@ void fragment() {
 		_plume.scale = Vector3(r * 0.85, r * 0.85, long)
 		_ms.set_shader_parameter("heat", heat)
 		_mp.set_shader_parameter("heat", heat)
+		if shaped:
+			_scan_t -= get_physics_process_delta_time() if is_inside_tree() else 0.0
+			if _scan_t <= 0.0:
+				_scan_t = 1.0
+				_scan()
+			# how far off he is, in the thing's own size: close, it is the
+			# shape of the thing; far, a point of light, and the ball is that
+			var cam: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
+			var far := 0.0
+			if cam != null:
+				far = cam.global_position.distance_to(at) / maxf(r, 0.1)
+			var near_k: float = 1.0 - smoothstep(250.0, 900.0, far)
+			for sh in _shells:
+				if is_instance_valid(sh):
+					(sh as Node3D).visible = near_k > 0.01
+			_shell_mat.set_shader_parameter("flow", fwd)
+			_shell_mat.set_shader_parameter("heat", heat * near_k)
+			_shell_mat.set_shader_parameter("thick", r * (0.06 + heat * 0.12))
+			_shell_mat.set_shader_parameter("wake", r * (0.5 + heat * 4.0))
+			# the old cap only from afar, where it is all that shows
+			_sheath.visible = near_k < 0.99
+			_ms.set_shader_parameter("heat", heat * (1.0 - near_k))
+			# the trail as wide as the thing is across the flight, from its
+			# back, not a tube the width of a ball
+			var span: Vector2 = _across(at, fwd)
+			if span.x > 0.0:
+				_plume.position = Vector3(0.0, 0.0, span.y)
+				_plume.scale = Vector3(span.x, span.x, long * (span.x / maxf(r, 0.01)) + span.x * 6.0)
 		_light.light_color = Color(1.0, 0.45 + heat * 0.4, 0.25 + heat * 0.55)
 		_light.light_energy = heat * 18.0
 		_light.omni_range = r * 40.0 + 60.0
@@ -1857,6 +2018,21 @@ class Boom extends Node3D:
 ## above `above` there (in its frame), falls again: whatever floor it was lying
 ## on -- a storey that has come down, a slab that has gone -- is not there.
 ## Left asleep, the pieces stayed where the floor had been, in the air.
+## Every piece lying within `r` of `at`: what it was lying on may have gone
+## (a crater opened under it, a heap or slab blown away), and it is asked
+## again what is under it and falls if there is nothing. Left, it hung in the
+## air over the hole where the ground had been.
+static func wake_near(at: Vector3, r: float) -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return
+	var r2: float = r * r
+	for n in tree.get_nodes_in_group("wreckage"):
+		if n is Debris:
+			var p: Vector3 = (n as Node3D).global_position
+			if Vector2(p.x - at.x, p.z - at.z).length_squared() <= r2:
+				(n as Debris).wake()
+
 static func wake_debris(xf: Transform3D, half: Vector2, above: float) -> void:
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:

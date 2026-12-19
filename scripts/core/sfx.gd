@@ -83,6 +83,50 @@ static func _bake(id: String) -> AudioStreamWAV:
 	if id.begins_with("gun:"):
 		return _wav(GunVoices.bake(id), false)
 	match id:
+		"incoming_shell":
+			# the whistle of a shell coming down: a clear falling note (the
+			# fall is the player's pitch, `Incoming`), a little unsteady as
+			# the round yaws, over the hiss of the air off it
+			var n := RATE * 2
+			var b := PackedFloat32Array()
+			b.resize(n)
+			var air := _noise(n, 0.45, 601, 0.15)
+			var ph := 0.0
+			for i in n:
+				var secs := float(i) / RATE
+				ph += TAU * (1050.0 + 18.0 * sin(TAU * 7.0 * secs)) / RATE
+				b[i] = sin(ph) * 0.6 + sin(ph * 2.0) * 0.12 + air[i] * 0.35
+			return _wav(_norm(_seamless(b, int(RATE * 0.15)), 0.8), true)
+		"incoming_rocket":
+			# rockets: a ripping, crackling tear and the roar under it
+			var n := RATE * 2
+			var tear := _noise(n, 0.55, 607, 0.1)
+			var roar := _noise(n, 0.06, 611)
+			var crackle := _noise(n, 0.9, 613, 0.4)
+			var b := PackedFloat32Array()
+			b.resize(n)
+			for i in n:
+				var secs := float(i) / RATE
+				var flutter: float = 0.6 + 0.4 * sin(TAU * 23.0 * secs) * sin(TAU * 3.0 * secs)
+				var pop: float = 1.0 if crackle[i] > 0.55 else 0.0
+				b[i] = tear[i] * flutter * 0.8 + roar[i] * 1.6 + crackle[i] * pop * 0.5
+			return _wav(_norm(_seamless(b, int(RATE * 0.2)), 0.9), true)
+		"incoming_warhead":
+			# out of space at seven kilometres a second: a deep roar, the
+			# shock tearing at it, and a scream over the top
+			var n := RATE * 3
+			var lo := _noise(n, 0.025, 617)
+			var mid := _noise(n, 0.18, 619)
+			var hi := _noise(n, 0.7, 623, 0.35)
+			var b := PackedFloat32Array()
+			b.resize(n)
+			var ph := 0.0
+			for i in n:
+				var secs := float(i) / RATE
+				ph += TAU * (640.0 + 25.0 * sin(TAU * 2.0 * secs)) / RATE
+				var tremble: float = 0.75 + 0.25 * sin(TAU * 11.0 * secs)
+				b[i] = lo[i] * 2.4 + mid[i] * 0.7 * tremble + hi[i] * 0.35 + sin(ph) * 0.15
+			return _wav(_norm(_seamless(b, int(RATE * 0.3)), 0.95), true)
 		"siren":
 			# the wail: up and down between two notes, four seconds round,
 			# with the phase carried through so the sweep is smooth
@@ -497,6 +541,19 @@ static func _bake(id: String) -> AudioStreamWAV:
 			return _wav(_norm(b, 1.0), false)
 		_:
 			return _wav(PackedFloat32Array([0.0]), false)
+
+## A loop with no click where it goes round: its last `fade` samples are
+## blended into its first, and it is cut short by that much.
+static func _seamless(b: PackedFloat32Array, fade: int) -> PackedFloat32Array:
+	var n: int = b.size() - fade
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		out[i] = b[i]
+	for i in fade:
+		var k: float = float(i) / float(fade)
+		out[i] = b[n + i] * (1.0 - k) + b[i] * k
+	return out
 
 ## A gunshot. `crack` and `body` are filter cutoffs for the two noise layers,
 ## `weight` how much chest there is to it, `thump_hz` the low knock of the

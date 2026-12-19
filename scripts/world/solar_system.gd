@@ -23,6 +23,8 @@ extends Node3D
 const AU := 1.495978707e11
 ## No planet is drawn smaller than this, radians across the eye.
 const MIN_ANG := 0.0022
+## How far out from the sun SOVEREIGN keeps, in AU (`CapitalShip`).
+const SUN_ORBIT_AU := 0.3
 ## name, radius (m), distance from the sun (AU), year (days), where it starts
 ## (radians), the look (`KINDS`), two colours, and a ring.
 const PLANETS := [
@@ -252,11 +254,17 @@ func follow(cam: Camera3D, sun: Vector3) -> void:
 	var sun_p: Vector3 = Sim.world_to_planet_dir(sun.normalized())
 	var days: float = Sim.space_time / 86400.0
 	var at_i: int = index_of(visiting) if visiting != "" else 2
-	var here: Vector3 = helio(at_i, sun_p, days)
-	# the eye, when away: above the planet being visited, down being `visit_down`
-	var eye_p := here
-	if visiting != "":
-		eye_p = here - Sim.world_to_planet_dir(visit_down) * float(PLANETS[at_i][1]) * (1.0 + visit_alt)
+	var eye_p: Vector3
+	if at_i < 0:
+		# somewhere that is not a planet: SOVEREIGN's orbit, a third of the
+		# way in from home to the sun, along the line to home
+		eye_p = helio(2, sun_p, days) * SUN_ORBIT_AU
+	else:
+		var here: Vector3 = helio(at_i, sun_p, days)
+		# the eye, when away: above the planet being visited, down being `visit_down`
+		eye_p = here
+		if visiting != "":
+			eye_p = here - Sim.world_to_planet_dir(visit_down) * float(PLANETS[at_i][1]) * (1.0 + visit_alt)
 	var eye: Vector3 = cam.global_position
 	var carry_most: float = cam.far * 0.9
 	_ring.visible = false

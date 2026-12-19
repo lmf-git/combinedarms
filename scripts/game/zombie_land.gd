@@ -164,7 +164,7 @@ func record() -> Dictionary:
 	var r := {"name": Sim.net.my_name if Sim.net != null else "", "kit": kit.duplicate(true),
 		"yaw": yaw, "car": in_car, "kills": kills, "deaths": deaths, "lives": lives,
 		"life_t": life_t, "best_t": best_t, "dead": _dead_t >= 0.0 or at == Vector3.INF,
-		"chart": SurvivalSave.chart_tag()}
+		"chart": SurvivalSave.chart_tag(), "pouch": Gathering.save()}
 	if at != Vector3.INF:
 		r["pos"] = SurvivalSave.vec(at)
 	_last_rec = r.duplicate(true)
@@ -253,6 +253,7 @@ func _new_life(rec: Dictionary = {}) -> void:
 		deaths = int(rec.get("deaths", deaths))
 		lives = int(rec.get("lives", lives))
 		best_t = float(rec.get("best_t", best_t))
+	Gathering.load_from(rec.get("pouch"))
 	var back: bool = not rec.is_empty() and not bool(rec.get("dead", true)) and rec.has("pos") \
 		and SurvivalSave.same_chart(rec) and _kit_ok(rec.get("kit"))
 	if not back:

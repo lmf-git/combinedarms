@@ -17,8 +17,9 @@ signal deploy(what: String)
 signal side_picked(abs_side: int)
 
 const LONG := ["carbine", "ak", "scar", "smg", "vector", "shotgun", "aa20", "lmg", "dmr", "sniper",
-	"fifty"]
-const SECOND := ["smg", "vector", "glock", "carbine", "shotgun", "aa20", "gl", "law", "rpg", "stinger", "mortar"]
+	"fifty", "mosin", "enfield", "m16a1", "m14", "ak47", "fal", "g3", "svd", "m60", "rpk", "uzi", "bow"]
+const SECOND := ["smg", "vector", "glock", "carbine", "shotgun", "aa20", "gl", "law", "rpg", "stinger", "mortar",
+	"uzi", "m79", "bow"]
 
 # ------------------------------------------------------------------ the look
 const BG := Color(0.035, 0.045, 0.06, 0.94)

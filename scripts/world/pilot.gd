@@ -3599,6 +3599,9 @@ var _mag_box := AABB()
 ## is inside an M4's magazine, in front of an AK's and nowhere near an MP7's
 ## (in its grip), so the hand went through whichever it was.
 func _mag_hold() -> Vector3:
+	if gun.get("break", false):
+		# the open breech, tipped down in front of the receiver
+		return Vector3(0.0, -0.012, -0.050)
 	if gun.get("shells", false):
 		# under the loading port, a shell pushed up into it
 		return Vector3(0.0, -0.075, -0.10)
@@ -3623,6 +3626,33 @@ func _reload_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
 	var aside := Vector3(-0.045, -0.06, 0.0)
 	if _drum != null:
 		return _drum.hand(self, fore, pouch)
+	if gun.has("clip"):
+		# the right hand has the bolt open; the left to the pouch for a clip,
+		# into the guides over the open action, the rounds thumbed down off
+		# it, and back to the fore-end
+		var top := Vector3(0.0, 0.070, -0.015)
+		var pushed := Vector3(0.0, 0.030, -0.015)
+		var over := Vector3(-0.05, 0.05, 0.0)
+		if p < 0.18:
+			return [fore, Vector3.ZERO, ""]
+		if p < 0.40:
+			return [_arc(fore, pouch, aside, smoothstep(0.18, 0.40, p)), Vector3.ZERO, ""]
+		if p < 0.58:
+			return [_arc(pouch, top, over, smoothstep(0.40, 0.58, p)), Vector3.ZERO, "clip"]
+		if p < 0.74:
+			return [top.lerp(pushed, smoothstep(0.58, 0.72, p)), Vector3.ZERO, "clip"]
+		return [_arc(pushed, fore, over, smoothstep(0.74, 1.0, p)), Vector3.ZERO, ""]
+	if gun.get("bow", false):
+		# an arrow from the quiver at his hip, its nock to the string, and
+		# the hand back to the riser with it lying on the rest
+		var nock := Vector3(0.0, 0.0, -0.06)
+		if p < 0.12:
+			return [fore, null, ""]
+		if p < 0.40:
+			return [_arc(fore, pouch, aside, smoothstep(0.12, 0.40, p)), null, ""]
+		if p < 0.70:
+			return [_arc(pouch, nock, Vector3(-0.08, 0.06, 0.0), smoothstep(0.40, 0.70, p)), null, "arrow"]
+		return [_arc(nock, fore, aside, smoothstep(0.70, 1.0, p)), Vector3.ZERO, ""]
 	if gun.get("revolver", false):
 		# the thumb to the cylinder to push it out, the ejector rod pressed,
 		# down to the pouch for the speedloader, it into the chambers, and
@@ -3960,6 +3990,13 @@ func _bolt_t() -> float:
 ## [how far the firing hand is off the grip and onto the knob, how far the
 ## bolt is lifted, how far it is drawn back], each 0 to 1.
 func _bolt_worked() -> Vector3:
+	if in_reload >= 0.0 and gun.has("clip"):
+		# loaded through the top: the bolt held open the whole time
+		var p: float = clampf(in_reload, 0.0, 1.0)
+		var on: float = smoothstep(0.0, 0.04, p) * (1.0 - smoothstep(0.13, 0.18, p)) \
+			+ smoothstep(0.80, 0.85, p) * (1.0 - smoothstep(0.96, 1.0, p))
+		return Vector3(on, smoothstep(0.03, 0.07, p) * (1.0 - smoothstep(0.91, 0.95, p)),
+			smoothstep(0.07, 0.12, p) * (1.0 - smoothstep(0.86, 0.91, p)))
 	var u: float = _bolt_t()
 	if u < 0.0:
 		return Vector3.ZERO
@@ -3970,6 +4007,10 @@ func _bolt_worked() -> Vector3:
 ## The knob of the bolt where it is now, in the weapon's frame.
 func _bolt_knob(wk: Vector3) -> Vector3:
 	var rel: Vector3 = GunModel.MODELS["sniper"].BOLT_KNOB - _bolt_home
+	var own: Variant = (GunModel.MODELS.get(String(gun.get("id", "")), GunModel.MODELS["sniper"]) as GDScript) \
+		.get_script_constant_map().get("BOLT_KNOB")
+	if own is Vector3:
+		rel = (own as Vector3) - _bolt_home
 	return _bolt_home + rel.rotated(Vector3(0, 0, 1), BOLT_LIFT * wk.y) + Vector3(0, 0, BOLT_DRAW * wk.z)
 
 const SLIDE_TRAVEL := 0.030
@@ -4017,6 +4058,15 @@ func _work_action() -> void:
 		_drum.work(self, _cyl_turns, t)
 	elif is_instance_valid(_cyl_n):
 		_work_revolver(t)
+	elif gun.get("break", false) and is_instance_valid(_crane_n):
+		_work_break()
+
+## A break-open launcher: the barrel tipped down on its hinge to load, and
+## shut again.
+const BREAK_OPEN := 0.62
+func _work_break() -> void:
+	var p: float = clampf(in_reload, 0.0, 1.0) if in_reload >= 0.0 else 0.0
+	_crane_n.rotation = Vector3(-BREAK_OPEN * smoothstep(0.02, 0.14, p) * (1.0 - smoothstep(0.82, 0.92, p)), 0.0, 0.0)
 
 ## Shots since the magazine in it went in: what is left in it, for a man
 ## whose count nobody here has been told (another player's).
@@ -4162,6 +4212,32 @@ func _held_item(g: Dictionary) -> void:
 		MeshKit.cone(st, 0.019, 0.019, 0.012, 0.002, Vector3.ZERO, 14)
 		MeshKit.cone(st, 0.008, 0.008, 0.026, 0.012, Vector3.ZERO, 10)
 		_held.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.08, 0.08, 0.085), 0.6, 0.2)), "Loader"))
+	elif g.has("clip"):
+		# a stripper clip: the rounds one over another on a strip of steel
+		_held = Node3D.new()
+		var n: int = int(g["clip"])
+		var cm: ArrayMesh = GunModel.cartridge(String(g["id"]))
+		var d: float = float((Firearm.CAL.get(String(g["id"]), Firearm.CAL["carbine"]) as Dictionary)["d"])
+		var mm2 := MultiMesh.new()
+		mm2.transform_format = MultiMesh.TRANSFORM_3D
+		mm2.mesh = cm
+		mm2.instance_count = n
+		for i in n:
+			mm2.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(0.0, float(i) * d * 1.25, 0.0)))
+		var mmi2 := MultiMeshInstance3D.new()
+		mmi2.multimesh = mm2
+		_held.add_child(mmi2)
+		var cs := MeshKit.begin()
+		MeshKit.box(cs, Vector3(0.012, float(n) * d * 1.25 + 0.004, 0.004), Vector3(0.0, float(n - 1) * d * 0.62, 0.001))
+		_held.add_child(MeshKit.mi(MeshKit.finish(cs, MeshKit.mat(Color(0.30, 0.30, 0.30), 0.4, 0.8)), "Strip"))
+	elif g.get("bow", false):
+		_held = MeshKit.mi(Arrows.mesh(), "Arrow")
+	elif g.get("break", false):
+		# a 40 mm round: the grenade's ogive standing out of a short case
+		var gs := MeshKit.begin()
+		MeshKit.cone(gs, 0.0205, 0.0205, 0.0, -0.045, Vector3.ZERO, 12)
+		MeshKit.cone(gs, 0.0200, 0.006, -0.045, -0.095, Vector3.ZERO, 12)
+		_held = MeshKit.mi(MeshKit.finish(gs, MeshKit.mat(Color(0.55, 0.50, 0.25), 0.5, 0.5)), "Grenade")
 	elif Firearm.shell_gun(g) and g.get("shells", false):
 		_held = MeshKit.mi(GunModel.shotshell(Firearm.shell_col(g)), "Shell")
 	if _held == null:
@@ -4270,11 +4346,13 @@ func _hold_weapon() -> void:
 					hold = [gn * at, gb * Vector3(0.0, -1.0, 0.0), rad, gb * Vector3(1.0, 0.0, 0.0)]
 			"round":
 				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), 0.020, gb * Vector3(0.5, 1.0, 0.0).normalized()]
-			"shell", "loader":
-				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), 0.012 if String(r[2]) == "shell" else 0.018,
-					gb * Vector3(0.0, 1.0, 0.0)]
+			"shell", "loader", "clip", "arrow":
+				var rr: float = {"shell": 0.012, "loader": 0.018, "clip": 0.010, "arrow": 0.006}[String(r[2])]
+				if gun.get("break", false):
+					rr = 0.020
+				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), rr, gb * Vector3(0.0, 1.0, 0.0)]
 		if is_instance_valid(_held):
-			_held.visible = String(r[2]) in ["shell", "loader"]
+			_held.visible = String(r[2]) in ["shell", "loader", "clip", "arrow"]
 		var tgt: Vector3 = gn * at
 		if not hold.is_empty():
 			# the fist sits to the palm's side of what it holds, not in it

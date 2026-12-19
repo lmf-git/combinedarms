@@ -601,7 +601,7 @@ func _heat(h: float) -> void:
 	else:
 		heat = Effects.reentry_heat(h, Orbit.speed(_s))
 	if _glow_p == null and heat > 0.01:
-		_glow_p = Effects.plasma(self, float(stages[stage]["r"]) * 1.1)
+		_glow_p = Effects.plasma(self, float(stages[stage]["r"]) * 1.1, _hot_hull())
 	if _glow_p != null:
 		_glow_p.size = float(stages[stage]["r"]) * 1.1
 		# from the middle of what is left, out along the flight
@@ -611,6 +611,18 @@ func _heat(h: float) -> void:
 			_said["heat"] = true
 			Sim.report("re-entry: %.1f km/s, the heat shield is taking it" % (speed() * 0.001),
 				Sim.Ev.INFO)
+
+## What the heat is the shape of: the stack and what is left of it, not
+## what is inside it.
+func _hot_hull() -> Array:
+	var out: Array = []
+	for seg in _segs:
+		if is_instance_valid(seg):
+			out.append(seg)
+	var cap: Node = get_node_or_null("Capsule")
+	if cap != null and not out.has(cap):
+		out.append(cap)
+	return out
 
 ## The moon, met: stood on if it was gentle, and the end of the flight if not.
 func _meet_moon() -> void:

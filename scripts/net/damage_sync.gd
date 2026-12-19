@@ -19,7 +19,8 @@ extends RefCounted
 ## Events: ["w", town, building, storey, part, at, dir, amount] a wall;
 ## ["p", town, prop, at, dir, dmg] a prop; ["f", code, dir, dmg] a bench or a
 ## kiosk; ["d", town, x, z, at, dir, dmg] a door; ["l", batch, index] a street lamp; ["i", town, building, index] a
-## lamp indoors.
+## lamp indoors; ["x", town, building, floors] a tower built up to that many
+## floors as someone climbed it (`BuildingShell.extend_to`).
 
 static var out: Array = []
 ## Set while a remote event is being played: what it does is not sent back.
@@ -75,6 +76,10 @@ static func apply(events: Array) -> void:
 				var sh: BuildingShell = find_building(String(e[1]), e[2])
 				if sh != null:
 					sh.chip_remote(int(e[3]), int(e[4]), e[5], e[6], float(e[7]))
+			"x":
+				var sh3: BuildingShell = find_building(String(e[1]), e[2])
+				if sh3 != null:
+					sh3.extend_to(int(e[3]))
 			"p":
 				TownSet.prop_remote(String(e[1]), e[2], e[3], e[4], float(e[5]))
 			"f":
@@ -82,6 +87,8 @@ static func apply(events: Array) -> void:
 					Scenery.current.furniture_remote(int(e[1]), e[2], float(e[3]))
 			"d":
 				Door.shot_remote(String(e[1]), e[2], e[3], e[4], e[5], float(e[6]))
+			"t", "c":
+				Gathering.remote(e)
 			"l":
 				for s in StreetLamps.all:
 					if is_instance_valid(s) and String((s as Node).get_parent().name) == String(e[1]):

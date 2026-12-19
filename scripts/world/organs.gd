@@ -252,8 +252,10 @@ static func trunk_scale(l: Dictionary) -> Vector3:
 	return Vector3(bx, 1.0, bulk)
 
 ## The frame each joint's insides are in: [kind, frame (world, with his scale
-## and the trunk's widening), side, a key for it ("arm-1")].
-static func frames(fig: Pilot) -> Array:
+## and the trunk's widening), side, a key for it ("arm-1")]. `shown`: where
+## each is drawn this frame, between physics ticks, rather than where the last
+## tick left it -- for something drawn on him (`WoundView`).
+static func frames(fig: Pilot, shown := false) -> Array:
 	var out: Array = []
 	var ts: Vector3 = trunk_scale(fig.civilian_look)
 	var hs: Vector3 = hips_scale(fig.civilian_look)
@@ -261,7 +263,8 @@ static func frames(fig: Pilot) -> Array:
 		var j: Node3D = jn[1]
 		if not is_instance_valid(j) or not j.is_visible_in_tree():
 			continue
-		out.append([jn[0], frame_of(j.global_transform, String(jn[0]), ts, hs), int(jn[2]), "%s%d" % [jn[0], jn[2]]])
+		var jx: Transform3D = j.get_global_transform_interpolated() if shown else j.global_transform
+		out.append([jn[0], frame_of(jx, String(jn[0]), ts, hs), int(jn[2]), "%s%d" % [jn[0], jn[2]]])
 	return out
 
 ## A joint's frame, widened as its insides are (`trunk_scale`).

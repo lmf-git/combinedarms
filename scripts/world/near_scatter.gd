@@ -14,6 +14,9 @@ extends Node
 ## are left soft, as they were: walked and driven through.
 
 static var _ours: Dictionary = {}
+## Entry -> [kind, where it stands]: what a swing of the axe (`Gathering`)
+## is put into.
+static var _kinds: Dictionary = {}
 
 ## Whether entry `id` is one of these: what `Undergrowth` laying out a tile
 ## again is not to take for something built where the tree is.
@@ -80,6 +83,7 @@ func refresh(c: Vector3) -> void:
 		var id: int = _live[key]
 		Obstacles.remove(id)
 		_free.append(id)
+		_kinds.erase(id)
 		_live.erase(key)
 	# and take what he has come to
 	for key in want:
@@ -108,6 +112,7 @@ func refresh(c: Vector3) -> void:
 			_free.remove_at(_free.size() - 1)
 			Obstacles.move_box(id, p, hx, h, hx)
 		_ours[id] = true
+		_kinds[id] = [kind, p]
 		_live[key] = id
 
 func standing() -> int:

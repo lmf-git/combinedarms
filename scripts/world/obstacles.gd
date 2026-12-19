@@ -901,9 +901,16 @@ static func _face_of0(id: int, p: Vector3) -> Dictionary:
 ## of its middle -- a building's wall bays and partitions, a fence -- before
 ## the limit is counted, so a map is not handed a town's walls instead of its
 ## buildings.
-static func footprints(lo: Vector2, hi: Vector2, limit := 1500, thin := 0.0) -> Array:
+static func footprints(lo: Vector2, hi: Vector2, limit := 1500, thin := 0.0, skips: Array = []) -> Array:
 	var out: Array = []
 	for id in _ids_in(lo, hi):
+		var skipped := false
+		for sk in skips:
+			if (sk as Dictionary).has(id):
+				skipped = true
+				break
+		if skipped:
+			continue
 		var b: int = id * STRIDE
 		if minf(_ent[b + 3], _ent[b + 5]) < thin:
 			continue
@@ -1346,6 +1353,15 @@ static func sink(at: Vector3, reach: float, drop: Callable, dug_out: float) -> v
 		_edited(id)
 
 static var _shelled := {}
+## Boxes a blast does not simply take away: they have their own health and
+## take themselves away when it is gone (`CarWreck.blast`).
+static var _tough := {}
+
+static func set_tough(id: int) -> void:
+	_tough[id] = true
+
+static func untough(id: int) -> void:
+	_tough.erase(id)
 
 static func set_shelled(id: int) -> void:
 	_shelled[id] = true
@@ -1359,6 +1375,8 @@ static func kill_near(pos: Vector3, radius: float, spare_shelled := false) -> vo
 		if not _squash.has(id) or _dead[id] == GONE:
 			continue
 		if spare_shelled and _shelled.has(id):
+			continue
+		if _tough.has(id):
 			continue
 		var b: int = id * STRIDE
 		var dx: float = _ent[b] - pos.x
@@ -1379,7 +1397,8 @@ static func undermine(pos: Vector3, r: float) -> PackedInt32Array:
 		return down
 	var reach: float = r + 40.0
 	for id in _ids_in(Vector2(pos.x - reach, pos.z - reach), Vector2(pos.x + reach, pos.z + reach)):
-		if not _squash.has(id) or _dead[id] == GONE or _shelled.has(id) or _heap_ids.has(id):
+		if not _squash.has(id) or _dead[id] == GONE or _shelled.has(id) or _heap_ids.has(id) \
+				or _tough.has(id):
 			continue
 		var b: int = id * STRIDE
 		var hx: float = _ent[b + 3]

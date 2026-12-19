@@ -27,7 +27,7 @@ extends LaunchVehicle
 static var live: Starship = null
 
 const DESTS := ["EARTH ORBIT", "MOON ORBIT", "MERCURY", "VENUS", "MARS", "JUPITER", "SATURN",
-	"URANUS", "NEPTUNE"]
+	"URANUS", "NEPTUNE", "SOVEREIGN"]
 ## The orbits the drive drops it into, metres above the surface.
 const HOME_ORBIT := 420_000.0
 const MOON_ORBIT := 110_000.0
@@ -74,7 +74,9 @@ func _upright(up: Vector3) -> bool:
 	return _att.y.dot(up) > 0.8
 
 func _held() -> bool:
-	return away != ""
+	# out by SOVEREIGN it flies: home's pull, a billion metres off, is
+	# nothing, and there is a ship to fly into
+	return away != "" and away != CapitalShip.SUN_AWAY
 
 func display_name() -> String:
 	return "Starship"
@@ -95,6 +97,10 @@ func _build_hull() -> void:
 	_canopy = MeshInstance3D.new()
 	_canopy.visible = false
 	add_child(_canopy)
+
+## Its skin only: the decks inside are not meeting the air.
+func _hot_hull() -> Array:
+	return [_segs[0]] if not _segs.is_empty() and is_instance_valid(_segs[0]) else []
 
 func _build_fx() -> void:
 	super._build_fx()
@@ -141,9 +147,12 @@ func _controls(delta: float) -> Vector3:
 	if Sim.tapped(&"bay"):
 		toggle_ramp()
 	if Sim.tapped(&"gear"):
+		toggle_gear()
+	if Input.is_physical_key_pressed(KEY_V) and not _v_was:
 		antigrav = not antigrav
 		Sim.report("gravity field %s" % ("ON — it holds where it is left" if antigrav else "OFF — falling free"),
 			Sim.Ev.INFO)
+	_v_was = Input.is_physical_key_pressed(KEY_V)
 	if Input.is_physical_key_pressed(KEY_K) and not _k_was:
 		dest = (dest + 1) % DESTS.size()
 		Sim.report("warp to: %s — J to engage" % DESTS[dest], Sim.Ev.INFO)
@@ -160,12 +169,109 @@ var _j_was := false
 var _lift_in := 0.0
 var _damp_in := false
 
-## No stages: SPACE does nothing. And no autopilot: the drive is the long way.
+## No stages: SPACE does nothing.
 func next_stage() -> void:
 	pass
 
+# ------------------------------------------------------------------ autoland
+## H: set down in a hangar. The nearest slot it fits in, on any of the big
+## ships in reach (`CapitalShip.landing_choices`); H again within a few
+## seconds of letting go, the next one. Flown on the field: out to the open
+## side of her hangar, level with the middle of its mouth; in, over the
+## slot; and down onto the deck, slow, gear down. Into a carrier docked in
+## SOVEREIGN it goes in through SOVEREIGN's mouth first. The stick takes it
+## back. The warp drive is still the long way: K and J.
+var _land_legs: Array = []          # [ship, point in her frame] in turn
+var _land_cap: CapitalShip = null
+var _land_pick := -1
+var _land_let_go := -100.0
+var _land_face := Basis()
+const LAND_FAST := 140.0
+const LAND_ACC := 5.0
+const LAND_TOUCH := 1.6
+
 func engage() -> void:
-	Sim.report("no autopilot: K picks a destination, J takes you there", Sim.Ev.INFO)
+	var picks: Array = CapitalShip.landing_choices(_s, away, CapitalShip.PARKED_BOX)
+	if picks.is_empty():
+		Sim.report("no hangar in reach that takes a starship — K picks a destination, J takes you there",
+			Sim.Ev.INFO)
+		return
+	var now: float = Time.get_ticks_msec() / 1000.0
+	_land_pick = (_land_pick + 1) % picks.size() if now - _land_let_go < 6.0 else 0
+	var pick: Array = picks[_land_pick]
+	var cap: CapitalShip = pick[0]
+	var slot: Vector3 = pick[1]
+	_land_cap = cap
+	var lp: Vector3 = cap.local_of(_s)
+	var side: float = signf(lp.x) if absf(lp.x) > 1.0 else -1.0
+	var k: float = float(cap.design["k"])
+	var mid: float = (cap.deck_y + cap.roof_y) * 0.5
+	var out_x: float = side * (cap.beam + 300.0 * k)
+	_land_legs = []
+	if is_instance_valid(cap.host):
+		# in through the mouth of the one she is docked in, level with hers
+		var h: CapitalShip = cap.host
+		var hk: float = float(h.design["k"])
+		var in_h: Vector3 = CapitalShip.NESTED_AT + Vector3(out_x, mid, slot.z)
+		var hp: Vector3 = h.local_of(_s)
+		var hside: float = signf(hp.x) if absf(hp.x) > 1.0 else side
+		_land_legs.append([h, Vector3(hside * (h.beam + 300.0 * hk), in_h.y, in_h.z)])
+		_land_legs.append([h, Vector3(hside * (absf(in_h.x) + 200.0), in_h.y, in_h.z)])
+		side = hside
+		out_x = side * (cap.beam + 300.0 * k)
+	_land_legs.append([cap, Vector3(out_x, mid, slot.z)])
+	_land_legs.append([cap, Vector3(slot.x, mid, slot.z)])
+	_land_legs.append([cap, Vector3(slot.x, cap.deck_y + _below() + 0.5, slot.z)])
+	# facing into her across the hangar, nose to the far mouth
+	_land_face = Basis(Vector3.UP, -PI * 0.5 * -side)
+	docked = false
+	antigrav = true
+	gear_down = true
+	throttle = 0.0
+	program = "autoland"
+	autopilot = true
+	Sim.report("autoland: the %s, slot %d of %d in reach — %.1f km. H again for the next" % [
+		cap.title, _land_pick + 1, picks.size(), float(pick[2]) / 1000.0], Sim.Ev.GOOD)
+
+func release(why: String) -> void:
+	if program == "autoland":
+		_land_let_go = Time.get_ticks_msec() / 1000.0
+		_land_legs = []
+	super.release(why)
+
+func _auto() -> void:
+	if program != "autoland":
+		return
+	if docked or _land_legs.is_empty() or not is_instance_valid(_land_cap):
+		release("autoland: down on the %s's deck" % _land_cap.title if docked and is_instance_valid(_land_cap)
+			else "autoland: let go")
+		return
+	var leg: Array = _land_legs[0]
+	var cap: CapitalShip = leg[0]
+	var lp: Vector3 = cap.local_of(_s)
+	var to: Vector3 = (leg[1] as Vector3) - lp
+	var d: float = to.length()
+	var last: bool = _land_legs.size() == 1
+	# as fast as it can still stop by the next point, and slow at the end
+	var v: float = minf(LAND_FAST, sqrt(2.0 * LAND_ACC * d))
+	if _land_legs.size() <= 2:
+		v = minf(v, 25.0)
+	if last:
+		v = clampf(v, 0.4, LAND_TOUCH)
+	var want: Vector3 = to.normalized() * v if d > 0.05 else Vector3.ZERO
+	var dt: float = get_physics_process_delta_time()
+	var now_v: Vector3 = cap.turn.inverse() * Orbit.vel_of(_s)
+	var new_v: Vector3 = now_v.move_toward(want, LAND_ACC * 2.0 * dt)
+	var w: Vector3 = cap.turn * new_v
+	for i in 3:
+		_s[3 + i] = w[i]
+	# turned to face into her
+	var goal: Quaternion = (cap.turn * _land_face).get_rotation_quaternion()
+	_att = Basis(_att.orthonormalized().get_rotation_quaternion().slerp(goal, clampf(dt * 0.6, 0.0, 1.0)))
+	_rates = Vector3.ZERO
+	throttle = 0.0
+	if not last and d < maxf(3.0, v * dt * 2.0):
+		_land_legs.pop_front()
 
 ## The field, the lift and the dampers.
 func _assist(p: Vector3, up: Vector3, _delta: float) -> Vector3:
@@ -214,6 +320,8 @@ func _physics_process(delta: float) -> void:
 		return
 	_work_ramp(delta)
 	_work_legs(delta)
+	if not followed() and (away == "" or away == CapitalShip.SUN_AWAY):
+		_against_capital()
 	if _charge >= 0.0:
 		_charge += delta
 		var k: float = clampf(_charge / CHARGE, 0.0, 1.0)
@@ -260,6 +368,14 @@ func _arrive(where: String) -> void:
 				var sun_p: Vector3 = Sim.world_to_planet_dir(w.sun_toward().normalized())
 				dir = (sun_p * 0.8 + dir * 0.35).normalized()
 			_circular(dir, Orbit.MOON_R + MOON_ORBIT, Orbit.MOON_GM, m)
+		"SOVEREIGN":
+			# out by the sun, off the dreadnought's beam, facing her hangar
+			var sov: CapitalShip = sovereign()
+			if sov != null:
+				away = where
+				Sim.away = where
+				start_near(sov, 4000.0)
+				_away_up = Sim.planet_to_world_dir(sov.turn.y)
 		_:
 			# Out to another planet: held over it, home put away. The state is
 			# left in a high orbit round home, where none of home's ground is
@@ -321,6 +437,10 @@ func put_in_orbit(height: float) -> void:
 	_nose_down()
 	ramp_open = false
 	ramp_anim = 0.0
+	# stowed, as it would be up there
+	gear_down = false
+	_legs_up = 1.0
+	_doors_open = 0.0
 
 ## In a low orbit the edge of the planet is twenty degrees under the nose, and
 ## from the seat there was nothing out of the windows but stars. Tipped down to
@@ -397,9 +517,15 @@ func _exit_tree() -> void:
 # ---------------------------------------------------------------- the inside
 var _decks: Node3D = null
 var _ramp: Node3D = null
-var _legs: Node3D = null
+## The gear (`StarshipHull._gear`): struts and doors.
+var _legs: Dictionary = {}
 var _flame2: MeshInstance3D = null
+## How far up the gear is, 0 down to 1 stowed, and how far open its doors.
 var _legs_up := 0.0
+var _doors_open := 1.0
+## Whether the gear is wanted down (G). Down on the pad.
+var gear_down := true
+var _v_was := false
 ## Somebody up and about in it (`Walker.frame_owner`).
 var aboard := false
 var ramp_open := false
@@ -470,16 +596,42 @@ func _work_ramp(delta: float) -> void:
 	ramp_anim = move_toward(ramp_anim, 1.0 if ramp_open else 0.0, delta / 4.0)
 	_ramp.rotation.x = Walker._ramp_tilt(_decks, ramp_anim)
 
-## The gear, up into the belly once it is clear of the ground.
+## G: the gear up or down. Not up with its weight on it.
+func toggle_gear() -> void:
+	if followed():
+		_net().ask_gear()
+		return
+	if gear_down and (landed or on_moon or docked):
+		Sim.report("the gear stays down: the ship is standing on it", Sim.Ev.BAD)
+		return
+	gear_down = not gear_down
+	Sim.report("gear %s" % ("coming down" if gear_down else "coming up"), Sim.Ev.INFO)
+
+## The gear: the doors open, the struts swing down out of the wells or
+## forward up into them, and the doors shut behind them when they are in.
 func _work_legs(delta: float) -> void:
-	var up := true
 	if landed or on_moon:
-		up = false
-	elif away == "" and alt() < 12000.0:
-		var at: Vector3 = global_position
-		up = at.y - _below() - maxf(Sim.height_at(at.x, at.z), Sim.sea_at(at.x, at.z)) > 25.0
-	_legs_up = move_toward(_legs_up, 1.0 if up else 0.0, delta / 2.5)
-	_legs.position.y = 5.2 * smoothstep(0.0, 1.0, _legs_up)
+		gear_down = true
+	if _legs.is_empty():
+		return
+	if gear_down:
+		_doors_open = move_toward(_doors_open, 1.0, delta / 1.2)
+		if _doors_open >= 1.0:
+			_legs_up = move_toward(_legs_up, 0.0, delta / 3.0)
+	else:
+		_doors_open = move_toward(_doors_open, 1.0 if _legs_up < 1.0 else 0.0, delta / 1.2)
+		if _doors_open >= 1.0:
+			_legs_up = move_toward(_legs_up, 1.0, delta / 3.0)
+	var fold: float = smoothstep(0.0, 1.0, _legs_up) * PI * 0.5
+	for pv in _legs["struts"]:
+		(pv as Node3D).rotation.x = fold
+	var o: float = smoothstep(0.0, 1.0, _doors_open)
+	for d in _legs["doors"]:
+		(d[0] as Node3D).rotation.z = lerpf(float(d[1]), float(d[2]) * PI * 0.5, o)
+
+## Whether it has its wheels under it, for anything that sets it down.
+func gear_is_down() -> bool:
+	return _legs_up < 0.05
 
 ## Lost with people in it.
 func _wreck(hit: float) -> void:
@@ -575,7 +727,7 @@ func net_state() -> Array:
 		_visit_down = Sim.world_to_planet_dir(so.visit_down)
 		_visit_alt = so.visit_alt
 	var fl: int = (1 if antigrav else 0) | (2 if landed else 0) | (4 if on_moon else 0) \
-		| (8 if ramp_open else 0) | (16 if alive else 0) | (32 if _lifted else 0)
+		| (8 if ramp_open else 0) | (16 if alive else 0) | (32 if _lifted else 0) | (64 if gear_down else 0)
 	return [_s, _att.orthonormalized().get_rotation_quaternion(), fl, throttle, _charge, dest, away, _jumps,
 		Sim.space_time, Sim.space_rate if crewed() else 1.0, _moon_off, met, _wrecked_at, _visit_down, _visit_alt,
 		Sim.world_to_planet_dir(_away_up)]
@@ -599,6 +751,7 @@ func net_take(a: Array) -> void:
 	on_moon = fl & 4 != 0
 	ramp_open = fl & 8 != 0
 	_lifted = fl & 32 != 0
+	gear_down = fl & 64 != 0
 	throttle = a[3]
 	var ch: float = a[4]
 	if ch < 0.0 or absf(_charge - ch) > 0.25:
@@ -791,7 +944,7 @@ func _process(delta: float) -> void:
 
 # -------------------------------------------------------------------- readout
 func keys_line() -> String:
-	return "R/F lift, sink  SHIFT/CTRL engines  X dampers  W/S A/D Q/E attitude  G field  K/J warp  B ramp  P view  M map  U up out of the seat"
+	return "R/F lift, sink  SHIFT/CTRL engines  X dampers  W/S A/D Q/E attitude  G gear  V field  K/J warp  B ramp  P view  M map  U up out of the seat"
 
 func readout() -> PackedStringArray:
 	if away != "":
@@ -806,9 +959,153 @@ func readout() -> PackedStringArray:
 	for i in out.size():
 		if out[i].begins_with("THROTTLE"):
 			out[i] = "THROTTLE %d%%   DRIVE: NO PROPELLANT TO RUN OUT OF" % int(throttle * 100.0)
-	out.append("GRAVITY FIELD %s (G)   LIFT R / SINK F   DAMPERS X" % ("ON" if antigrav else "OFF"))
+	out.append("GRAVITY FIELD %s (V)   LIFT R / SINK F   DAMPERS X" % ("ON" if antigrav else "OFF"))
+	out.append("GEAR %s (G)" % ("DOWN" if _legs_up < 0.05 else ("UP" if _legs_up > 0.95 else "IN TRANSIT")))
 	var st := "WARP TO  %s   (K picks, J goes)" % DESTS[dest]
 	if _charge >= 0.0:
 		st = "WARP DRIVE CHARGING  %d%%" % int(_charge / CHARGE * 100.0)
 	out.append(st)
 	return out
+
+# ------------------------------------------------------------- the carrier
+## Set down on the carrier's hangar deck (`CapitalShip`): where, in her frame,
+## and which way it faces in it. Empty when it is not.
+var docked := false
+var _dock_at := Vector3.ZERO
+var _dock_turn := Basis()
+## Where it was last tick, for backing out of her hull.
+var _s_was := PackedFloat64Array()
+## How hard it may meet her deck on its wheels, and her hull at all.
+const DECK_SOFT := 4.0
+const HULL_SOFT := 2.5
+## Points on the ship that meet her hull first: nose, tail, wing tips, the
+## bridge house, the belly's corners, the nacelles' ends.
+const PROBES := [Vector3(0, 1, -88), Vector3(0, 5, 78), Vector3(-48, 4, 20), Vector3(48, 4, 20),
+	Vector3(0, 9, -38), Vector3(-20, -2.5, 0), Vector3(20, -2.5, 0), Vector3(-14, -2, 50), Vector3(14, -2, 50),
+	Vector3(-44, 4, -12), Vector3(44, 4, -12), Vector3(-44, 4, 60), Vector3(44, 4, 60), Vector3(0, -3, -60)]
+
+## Against the carrier, if she is near: on her deck, held there until lifted
+## off; into her hull, stopped, or lost if it was hard.
+func _against_capital() -> void:
+	if not alive:
+		docked = false
+		return
+	if docked and is_instance_valid(_dock_cap):
+		if _lift_in > 0.05 or throttle > 0.01:
+			docked = false
+			Sim.report("off the deck", Sim.Ev.INFO)
+		else:
+			_hold_on(_dock_cap, _dock_at, _dock_turn)
+			_s_was = _s.duplicate()
+			return
+	docked = false
+	var near: Array = CapitalShip.near(_s, away)
+	if near.is_empty():
+		_s_was = _s.duplicate()
+		return
+	# the inner one first: a carrier docked in SOVEREIGN's hangar is what a
+	# ship over it is landing on, not SOVEREIGN's deck far below
+	near.sort_custom(func(a: CapitalShip, b: CapitalShip) -> bool: return a.reach < b.reach)
+	for c in near:
+		if _against_one(c):
+			return
+	_s_was = _s.duplicate()
+
+## Against one of them: true if that settled it (on her deck, or stopped by
+## her hull, or wrecked).
+var _dock_cap: CapitalShip = null
+func _against_one(cap: CapitalShip) -> bool:
+	var lp: Vector3 = cap.local_of(_s)
+	var turn: Basis = cap.turn.inverse() * _att
+	var rel_v: Vector3 = cap.turn.inverse() * Orbit.vel_of(_s)
+	# on its feet on the deck
+	if cap.over_deck(lp) and turn.y.dot(Vector3.UP) > 0.85:
+		var low := INF
+		var all_over := true
+		for g in StarshipHull.GEAR:
+			var foot: Vector3 = lp + turn * Vector3(g.x, -_below(), g.y)
+			low = minf(low, foot.y)
+			all_over = all_over and cap.over_deck(foot)
+		if all_over and low <= cap.deck_y + 0.05 and low > cap.deck_y - 3.0:
+			var hit: float = rel_v.length()
+			var wheels: bool = gear_is_down()
+			if hit > (DECK_SOFT if wheels else 1.5):
+				_wreck(hit)
+				return true
+			# sat level on it, facing the way it came in
+			var fw: Vector3 = Vector3(turn.z.x, 0.0, turn.z.z)
+			fw = fw.normalized() if fw.length() > 0.1 else Vector3.BACK
+			_dock_turn = Basis(Vector3.UP.cross(fw), Vector3.UP, fw).orthonormalized()
+			_dock_at = Vector3(lp.x, cap.deck_y + _below(), lp.z)
+			docked = true
+			_dock_cap = cap
+			throttle = 0.0
+			_hold_on(cap, _dock_at, _dock_turn)
+			Sim.report("%s on the %s's hangar deck at %.1f m/s — R lifts off" % [
+				"down" if wheels else "on its belly", cap.title, hit], Sim.Ev.GOOD)
+			_s_was = _s.duplicate()
+			return true
+	# into her: stopped dead, or lost
+	for pr in PROBES:
+		if cap.solid(lp + turn * (pr as Vector3)):
+			var hit2: float = rel_v.length()
+			if hit2 > HULL_SOFT:
+				_wreck(hit2)
+				return true
+			if _s_was.size() == 6:
+				for i in 3:
+					_s[i] = _s_was[i]
+			for i in 3:
+				_s[3 + i] = 0.0
+			_place()
+			Sim.report("scraped the %s's hull" % cap.title, Sim.Ev.BAD)
+			_s_was = _s.duplicate()
+			return true
+	return false
+
+## Held at `lp` in her frame, turned `turn` in it, not moving.
+func _hold_on(cap: CapitalShip, lp: Vector3, turn: Basis) -> void:
+	var p: PackedFloat64Array = cap.planet_of(lp)
+	for i in 3:
+		_s[i] = p[i]
+		_s[3 + i] = 0.0
+	_att = cap.turn * turn
+	_rates = Vector3.ZERO
+	_place()
+
+## Straight out there, as the warp drive would put it: SUN APPROACH.
+func go_to_sovereign() -> void:
+	var sov: CapitalShip = sovereign()
+	if sov == null:
+		return
+	put_in_orbit(HOME_ORBIT)
+	dest = DESTS.find(CapitalShip.SUN_AWAY)
+	away = CapitalShip.SUN_AWAY
+	Sim.away = away
+	start_near(sov, 4000.0)
+	_away_up = Sim.planet_to_world_dir(sov.turn.y)
+	gear_down = true
+	_legs_up = 0.0
+	_doors_open = 1.0
+
+## SOVEREIGN, out by the sun, if she is in this world.
+static func sovereign() -> CapitalShip:
+	for c in CapitalShip.all:
+		if is_instance_valid(c) and (c as CapitalShip).design.get("name", "") == "SOVEREIGN":
+			return c
+	return null
+
+## Out in space off the carrier's port beam, level with her hangar and facing
+## into it, holding still on the field: the approach (SPACE APPROACH).
+func start_near(cap: CapitalShip, off := 2400.0) -> void:
+	if cap.away_tag == "":
+		put_in_orbit(CapitalShip.STATION_ALT)
+	var p: PackedFloat64Array = cap.planet_of(Vector3(-cap.beam - off,
+		(cap.deck_y + cap.roof_y) * 0.5, (cap.hz0 + cap.hz1) * 0.5))
+	_s = PackedFloat64Array([p[0], p[1], p[2], 0.0, 0.0, 0.0])
+	_att = cap.turn * Basis(Vector3.UP, -PI * 0.5)
+	_rates = Vector3.ZERO
+	antigrav = true
+	_s_was = _s.duplicate()
+	_place()
+	reset_physics_interpolation()

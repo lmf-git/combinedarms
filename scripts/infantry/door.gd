@@ -353,6 +353,15 @@ func smash(push: Vector3) -> void:
 		d.life = 120.0
 	queue_free()
 
+## Gone with no show: inside a piece of building that is drawn falling as
+## one (`BuildingShell._topple`), where nobody would see it go.
+func remove_quietly() -> void:
+	if state == GONE:
+		return
+	state = GONE
+	_clear_box()
+	queue_free()
+
 func _ready() -> void:
 	set_physics_process(false)
 	_probe_t = randf_range(1.5, 2.5)
