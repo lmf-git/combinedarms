@@ -78,16 +78,21 @@ static func shot_on(who: Object, j: Node3D, jxf: Transform3D, bone: String, part
 		_pellet(who, j, jxf, bone, at, d, near, ball if ball > 0.0 else 0.0084)
 		return
 	var heavy: float = clampf((power - 34.0) / 100.0, 0.0, 1.0)
-	mark(who, j, at, d, lerpf(0.032, 0.07, heavy), "entry")
+	# and past a rifle's, on up to a .50's (240, and heavy: 600): the scale
+	# stopped at a battle rifle's, and a .50 left the hole a 7.62 did
+	var big: float = clampf((power - 150.0) / 400.0, 0.0, 1.0)
+	mark(who, j, at, d, lerpf(0.032, 0.07, heavy) + big * 0.05, "entry")
 	if through:
-		mark(who, j, exit_at, -d, lerpf(0.06, 0.16, heavy), "exit")
+		mark(who, j, exit_at, -d, lerpf(0.06, 0.16, heavy) + big * 0.14, "exit")
 	# A rifle round leaves a hole: small going in, bigger coming out; a heavy
-	# one a great deal bigger. A pistol's, a hole too small to sculpt.
+	# one a great deal bigger, and a .50 a crater you could put a fist in,
+	# right through the part. A pistol's, a hole too small to sculpt.
 	if power >= 20.0:
 		var r: float = lerpf(0.0055, 0.034, heavy)
-		add_hole(who, jxf, bone, at, d, r * 0.5, depth * 0.5)
+		add_hole(who, jxf, bone, at, d, r * 0.5 + big * 0.022, depth * (0.5 + big * 0.4))
 		if through:
-			add_hole(who, jxf, bone, exit_at - d * depth * 0.45, d, r * (1.0 if heavy > 0.0 else 1.5), depth * 0.6)
+			add_hole(who, jxf, bone, exit_at - d * depth * 0.45, d, r * (1.0 if heavy > 0.0 else 1.5) + big * 0.05,
+				depth * (0.6 + big * 0.5))
 
 ## How close together, and how soon after one another (physics frames: a
 ## shell's balls are all fired in one, and land within a frame or two), the
@@ -140,7 +145,7 @@ static func _pellet(who: Object, j: Node3D, jxf: Transform3D, bone: String, at: 
 		var h: Array = holes[hi]
 		if ((charge[ci] as Array)[1] as Vector3).distance_to(at) < gap + float(h[3]):
 			# by area, and a little more: balls together tear more than apart
-			h[3] = minf(sqrt(float(h[3]) * float(h[3]) + r_ball * r_ball * 1.6), 0.06)
+			h[3] = minf(sqrt(float(h[3]) * float(h[3]) + r_ball * r_ball * 1.6), 0.09)
 			h[4] = maxf(float(h[4]), depth + 0.10)
 			who.call(&"resculpt")
 			return
@@ -174,14 +179,30 @@ static func blast(fig: Pilot, from: Vector3, k: float) -> void:
 ## frame is `jxf` (world).
 static func add_hole(who: Object, jxf: Transform3D, bone: String, at: Vector3, d: Vector3, r: float, depth: float) -> void:
 	var holes: Array = who.get("holes")
-	if holes.size() >= 20:
-		return
 	# from a little outside where the round met him, on in along its line: the
 	# hit is asked of a rounder shape than he is drawn
 	depth += 0.10
 	var inv: Transform3D = jxf.affine_inverse()
 	var lc: Vector3 = inv * (at - d * 0.02)
 	var ld: Vector3 = (inv.basis * d).normalized()
+	if holes.size() >= 20:
+		# No more holes to carve: the nearest on this part grows instead. Two
+		# shells of buckshot used to fill him, and every round after that,
+		# a .50's too, went in and left nothing.
+		var best: int = -1
+		var best_d := INF
+		for i in holes.size():
+			var h: Array = holes[i]
+			if String(h[0]) == bone and (h[1] as Vector3).distance_to(lc) < best_d:
+				best_d = (h[1] as Vector3).distance_to(lc)
+				best = i
+		if best < 0:
+			return
+		var hb: Array = holes[best]
+		hb[3] = minf(sqrt(float(hb[3]) * float(hb[3]) + r * r), 0.09)
+		hb[4] = maxf(float(hb[4]), depth)
+		who.call(&"resculpt")
+		return
 	holes.append([bone, lc, ld, r, depth])
 	who.call(&"resculpt")
 	# opened up: what is inside him is there to be seen

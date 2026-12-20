@@ -120,6 +120,7 @@ Useful with any of them:
 | Killstreak helicopter | `--preset=ground:foot --helistreak` |
 | Range: zeroing, steadiness, scoring | `--preset=range:f16 --zerotest` · `--steadytest` · `--rangetest` |
 | Range, photographed | `--preset=range:f16 --rangecam=DIR` · `--rangebodies=DIR` |
+| Range bodies shot down by bursts (head/chest/leg, three calibres): how high any limb goes, how far its floor gets into it | `--preset=range:f16 --rangepop` |
 
 ## Zombies, bodies and wounds
 

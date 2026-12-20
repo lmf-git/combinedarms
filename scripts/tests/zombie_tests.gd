@@ -47,6 +47,9 @@ func parse_arg(a: String) -> bool:
 	if a.begins_with("--rangebodies="):
 		_rb = a.substr(14)
 		return true
+	if a == "--rangepop":
+		_rp = true
+		return true
 	if a == "--cqbdie":
 		_cd = true
 		return true
@@ -2297,6 +2300,89 @@ func _flash_run(dir: String) -> void:
 	print("[flash] tracers alive %s %s" % [str(is_instance_valid(t1)), str(is_instance_valid(t2))])
 	await _photo(dir, "tracers", mid + Vector3(0, 1.0, 22.0), mid)
 	print("[flash] RESULT: ok")
+	world.get_tree().quit()
+#endregion
+
+#region --rangepop
+## --preset=range:f16 --rangepop: every range body killed by a burst of rifle
+## rounds, as a player shoots them; none of them may go up into the air.
+var _rp := false
+var _rp_t := 0
+var _rp_i := 0
+## How far the body's own floor got up into any limb.
+var _rp_in := 0.0
+
+func tick_range_pop() -> void:
+	if not _rp or not is_instance_valid(world.firing_range) or not is_instance_valid(world.walker):
+		return
+	_rp_t += 1
+	if _rp_t < 120:
+		return
+	_rp = false
+	_range_pop_run()
+
+func _range_pop_run() -> void:
+	var fr: FiringRange = world.firing_range
+	var eye: Vector3 = world.walker.global_position + Vector3(0, 1.6, 0)
+	var worst := Vector2.ZERO
+	var gibs := 0
+	for b in fr.bodies.duplicate():
+		var s: Soldier = b
+		if not is_instance_valid(s) or not s.alive:
+			continue
+		var before: Array = Ragdoll.live.duplicate()
+		var idx: int = _rp_i
+		_rp_i += 1
+		var part: String = ["head", "torso", "leg"][idx % 3]
+		var dmg: float = [34.0, 64.0, 100.0][int(idx / 3.0) % 3]
+		var aim: Vector3 = s.body.head.to_global(Vector3(0, 0.1, 0)) if part == "head" else (
+			s.body.torso.to_global(Vector3(0, 0.3, 0)) if part == "torso" else s.body.leg_r.to_global(Vector3(0, -0.2, 0)))
+		print("[rpop] %s %s, %.0f a round" % [s.callsign, part, dmg])
+		var floor_y: float = Sim.height_at(aim.x, aim.z)
+		var fresh: Ragdoll = null
+		var top := 0.0
+		var climb := 0.0
+		var who := ""
+		for f in 240:
+			if f < 60 and f % 5 == 0:
+				var t := Effects.bullet(world, eye, (aim + Vector3(randf_range(-0.08, 0.08), randf_range(-0.1, 0.1), 0) - eye).normalized() * 900.0,
+					world.walker, dmg, 0, 1.0, 1.0, 0.0011, 0.6)
+				t.chip = 1.0
+			await world.get_tree().physics_frame
+			if fresh == null:
+				for r in Ragdoll.live:
+					if not before.has(r) and is_instance_valid(r):
+						fresh = r
+				if fresh != null:
+					print("[rpop]   down at frame %d" % f)
+				continue
+			if not is_instance_valid(fresh):
+				break
+			for k in fresh.bodies:
+				var rb: RigidBody3D = fresh.bodies[k]
+				if not is_instance_valid(rb):
+					continue
+				if rb.global_position.y - floor_y > top:
+					top = rb.global_position.y - floor_y
+					who = "%s@f%d" % [k, f]
+				if is_instance_valid(fresh._patch):
+					var ptop: float = (fresh._patch.global_position + fresh._patch.global_basis.y * 20.0).y
+					var bx: AABB = Ragdoll._box_of(rb)
+					for c in 8:
+						var h: Vector3 = bx.size * 0.5
+						var cn := Vector3(h.x if c & 1 else -h.x, h.y if c & 2 else -h.y, h.z if c & 4 else -h.z)
+						_rp_in = maxf(_rp_in, ptop - (rb.global_transform * (bx.get_center() + cn)).y)
+				if rb.linear_velocity.y > climb:
+					climb = rb.linear_velocity.y
+					who += " v:%s@f%d" % [k, f]
+		if fresh == null:
+			gibs += 1
+			print("[rpop] no ragdoll (alive=%s)" % str(is_instance_valid(s) and s.alive))
+			continue
+		print("[rpop] body: highest limb %.2f m over the ground (%s), fastest climb %.1f m/s, posed=%s" % [top, who, climb, str(not fresh._posed.is_empty())])
+		worst = Vector2(maxf(worst.x, top), maxf(worst.y, climb))
+	print("[rpop] floor into a limb at most %.2f m" % _rp_in)
+	print("[rpop] RESULT worst %.2f m, %.1f m/s, %d without a ragdoll" % [worst.x, worst.y, gibs])
 	world.get_tree().quit()
 #endregion
 

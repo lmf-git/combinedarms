@@ -1005,11 +1005,15 @@ func _refloor() -> void:
 	if core == null or not is_instance_valid(core):
 		return
 	var p: Vector3 = core.global_position
+	# The lowest corner of any limb's box, not its origin less a bit: a
+	# posed limb's origin is the joint at its top -- a shin's is the knee,
+	# half a metre over the sole -- and a floor let up to there went into his
+	# boots on a slope or by a step, and the solver threw him into the air.
 	var lowest := INF
 	for n in bodies:
 		var o: RigidBody3D = bodies[n]
 		if is_instance_valid(o):
-			lowest = minf(lowest, o.global_position.y - 0.14)
+			lowest = minf(lowest, _low_of(o))
 	var top: float = _under(p.x, p.z, p.y + 0.3)
 	var nrm := Vector3.UP
 	if top <= maxf(Sim.height_under(p.x, p.y, p.z), Sim.sea_at(p.x, p.z)) + 0.05:
@@ -1034,6 +1038,15 @@ func _refloor() -> void:
 			nrm = was.rotated(ax.normalized(), 0.02)
 	var b := Basis(Quaternion(Vector3.UP, nrm))
 	_patch.global_transform = Transform3D(b, Vector3(p.x, top, p.z) - nrm * 20.0)
+
+## The height of the lowest corner of limb `b`'s box, as it lies now.
+static func _low_of(b: RigidBody3D) -> float:
+	var box: AABB = _box_of(b)
+	var xf: Transform3D = b.global_transform
+	var low := INF
+	for c in 8:
+		low = minf(low, (xf * box.get_endpoint(c)).y)
+	return low if low < INF else xf.origin.y - 0.14
 
 ## No limb faster than a body is ever really thrown, nor spinning faster
 ## than one tumbles: rounds land many to the second, and each added to the
