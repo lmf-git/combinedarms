@@ -97,6 +97,9 @@ static func zones(spec: Dictionary) -> Array:
 			band.append(roundf(a / step) * step)
 		out.append({"kind": "cabin_door", "id": "cabin_door", "z0": dz0, "z1": dz1,
 			"a0": float(band[0]), "a1": float(band[1])})
+	# the STOVL aeroplane's lift fan and inlet doors (`JetFactory.stovl_zones`)
+	if bool(spec.get("stovl", false)):
+		out.append_array(JetFactory.stovl_zones(sh))
 	var gear: Array = spec["gear"]
 	for gi in gear.size():
 		var g: Dictionary = gear[gi]

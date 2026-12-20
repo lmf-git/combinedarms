@@ -437,9 +437,17 @@ static func build(spec: Dictionary) -> Dictionary:
 	for n_i in (nozzles.size() if blend.is_empty() else 0):
 		var n: Vector3 = nozzles[n_i] if not vector_nozzles else Vector3.ZERO
 		var nst_local := MeshKit.begin() if vector_nozzles else nst
+		# the petals' length either side of `n`, and how far the throat runs on
+		var p_in := -0.55
+		var p_out := 0.62
+		var p_end := 1.05
 		if stovl:
-			n = Vector3(0, 0, SWIVEL_SEG + 0.55)
+			# a short can on the end of the duct: the duct is the length
+			n = _swivel_tip(nr)
 			nst_local = MeshKit.begin()
+			p_in = -0.30
+			p_out = 0.18
+			p_end = 0.46
 		if round_nozzle:
 			# convergent-divergent can: shroud, feathered petals, then the throat
 			# capped: the shroud was a tube open at both ends, so between the
@@ -455,18 +463,18 @@ static func build(spec: Dictionary) -> Dictionary:
 				var r_in := nr * 1.10
 				var r_out := nr * 0.80
 				var quad := PackedVector3Array([
-					n + Vector3(cos(a0) * r_in, sin(a0) * r_in, -0.55),
-					n + Vector3(cos(a1) * r_in, sin(a1) * r_in, -0.55),
-					n + Vector3(cos(a1) * r_out, sin(a1) * r_out, 0.62),
-					n + Vector3(cos(a0) * r_out, sin(a0) * r_out, 0.62)])
+					n + Vector3(cos(a0) * r_in, sin(a0) * r_in, p_in),
+					n + Vector3(cos(a1) * r_in, sin(a1) * r_in, p_in),
+					n + Vector3(cos(a1) * r_out, sin(a1) * r_out, p_out),
+					n + Vector3(cos(a0) * r_out, sin(a0) * r_out, p_out)])
 				MeshKit.quad(nst_local, quad[0], quad[1], quad[2], quad[3], n)
 				# and its inner face, seen down the nozzle
 				var pn: Vector3 = (quad[1] - quad[0]).cross(quad[3] - quad[0]).normalized()
 				if pn.dot((quad[0] + quad[2]) * 0.5 - n) > 0.0:
 					pn = -pn
 				MeshKit.quad_n(nst_local, quad[0], quad[1], quad[2], quad[3], pn)
-			MeshKit.cone(nst_local, nr * 0.78, nr * 0.66, 0.62, 1.05, n, 12, false)
-			MeshKit.cone_in(nst_local, nr * 0.76, nr * 0.64, 0.62, 1.05, n, 12)
+			MeshKit.cone(nst_local, nr * 0.78, nr * 0.66, p_out, p_end, n, 12, false)
+			MeshKit.cone_in(nst_local, nr * 0.76, nr * 0.64, p_out, p_end, n, 12)
 		else:
 			# two dimensional vectoring nozzle: flat upper and lower ramps
 			var hw := nr * 0.92
@@ -573,15 +581,15 @@ void fragment() {
 	# what glows in the nozzle and what comes out of it go where it goes
 	if stovl:
 		var tip: Node3D = out["swivel"][out["swivel"].size() - 1]
-		var at_n: Vector3 = Vector3(0, 0, SWIVEL_SEG + 0.55)
+		var at_n: Vector3 = _swivel_tip(nr)
 		for c in root.get_children():
 			if (c.name == "Burner" or c.name == "AB") and c is Node3D:
-				var keep: Vector3 = (c as Node3D).position - nozzles[0]
 				root.remove_child(c)
 				tip.add_child(c)
-				(c as Node3D).position = at_n + keep
+				# the glow just inside the throat, the plume from its mouth
+				(c as Node3D).position = at_n + Vector3(0, 0, -0.1 if c.name == "Burner" else 0.46)
 	if bool(spec.get("stovl", false)):
-		_lift_fan(root, out, stations, sh, mat_paint, mat_dark)
+		_lift_fan(root, out, stations, sh, zone_quads, mat_paint)
 
 	# ------------------------------------------------------------- cargo hold
 	# A walkable interior carried as a child of the airframe. Occupants are
@@ -1593,125 +1601,201 @@ static func _tail_piece(c: Vector3, n: Vector3, ramp_z: Vector2, top: float) -> 
 
 ## The fuselage's section [z, half width, half height, centre height, power]
 ## at `z`, between the stations either side.
-## How long each of the three bearing sections of a swivel nozzle is: the
-## length of the shroud they replace, in three.
-const SWIVEL_SEG := 0.385
+## How long each of the three bearing sections of a swivel nozzle is.
+const SWIVEL_SEG := 0.34
+
+## The radius of swivel section `k`, for a nozzle of radius `nr`: each a
+## little inside the one before, the way the bearings step down.
+static func _swivel_r(nr: float, k: int) -> float:
+	return nr * (1.16 - 0.03 * k)
+
+## Where the nozzle's centre sits in the last section's frame.
+static func _swivel_tip(_nr: float) -> Vector3:
+	return Vector3(0, 0, SWIVEL_SEG + 0.30)
 
 ## The F-35B's three bearing swivel duct: the engine's exhaust in three
-## sections on bearings cut at an angle, each turned against the next, so the
-## nozzle on the end of them comes round from straight aft to pointing at the
+## sections behind the fuselage, each turned against the next, so the nozzle
+## on the end of them comes round from straight aft to pointing at the
 ## ground -- ninety-five degrees, the duct bending as it goes. Here each
 ## section is on a pivot on the end of the last and turns a third of the way
 ## (`Aircraft._animate`, `out["swivel"]`); the nozzle, its glow and its
 ## plume are on the last.
+##
+## Each joint turns about the duct's own axis, and at each is a ball the
+## duct's own radius: straight, it is inside the sections and unseen; bent,
+## it fills the outside of the elbow, where the two sections' ends part, so
+## the duct bends round smoothly instead of opening a wedge of sky. The
+## first joint is just inside the fuselage's round tail, so the duct
+## bends out of the body the same way.
 static func _stovl_swivel(root: Node3D, out: Dictionary, at: Vector3, nozzle: SurfaceTool,
 		nr: float, mat_dark: Material) -> void:
 	var mat_duct := MeshKit.mat(Color(0.30, 0.29, 0.28), 0.45, 0.65)
+	var mat_ring := MeshKit.mat(Color(0.20, 0.19, 0.19), 0.5, 0.7)
 	var host: Node3D = root
 	out["swivel"] = []
 	for k in 3:
+		var r0: float = _swivel_r(nr, k)
 		var pv := Node3D.new()
 		pv.name = "Swivel%d" % k
-		pv.position = at + Vector3(0, 0, -1.7) if k == 0 else Vector3(0, 0, SWIVEL_SEG)
-		var r0: float = nr * (1.16 - 0.02 * k)
+		pv.position = at + Vector3(0, 0, -0.45) if k == 0 else Vector3(0, 0, SWIVEL_SEG)
 		var st := MeshKit.begin()
-		MeshKit.cone(st, r0, r0 - nr * 0.02, 0.0, SWIVEL_SEG, Vector3.ZERO, 16, k == 0)
-		# the bearing between this section and the next, a raised ring
-		MeshKit.cone(st, r0 * 1.05, r0 * 1.05, SWIVEL_SEG - 0.07, SWIVEL_SEG, Vector3.ZERO, 16, false)
+		var rst := MeshKit.begin()
+		MeshKit.cone(st, r0, r0, 0.0, SWIVEL_SEG, Vector3.ZERO, 18, false)
+		MeshKit.cone_in(st, r0 - 0.02, r0 - 0.02, 0.0, SWIVEL_SEG, Vector3.ZERO, 18)
+		# the elbow's ball, a hair inside the section before so straight it
+		# never shows through
+		var rb: float = (_swivel_r(nr, k - 1) if k > 0 else r0 * 1.02) - 0.006
+		var balls: Array = []
+		for li in 13:
+			var phi: float = PI * float(li) / 12.0
+			balls.append(MeshKit.ring(maxf(rb * sin(phi), 0.001), maxf(rb * sin(phi), 0.001),
+				0.0, -rb * cos(phi), 2.0, 18))
+		MeshKit.loft(st, balls, Vector3.ZERO, false, false, false, Callable(), true)
+		# the bearing at its back end, a raised ring, and a thin seam ahead
+		MeshKit.cone(rst, r0 * 1.035, r0 * 1.035, SWIVEL_SEG - 0.06, SWIVEL_SEG, Vector3.ZERO, 18, false)
+		MeshKit.cone(rst, r0 * 1.012, r0 * 1.012, SWIVEL_SEG * 0.45, SWIVEL_SEG * 0.45 + 0.02, Vector3.ZERO, 18, false)
 		pv.add_child(MeshKit.mi(MeshKit.finish(st, mat_duct), "Duct"))
+		pv.add_child(MeshKit.mi(MeshKit.finish(rst, mat_ring), "Bearing"))
 		host.add_child(pv)
 		host = pv
 		out["swivel"].append(pv)
 	host.add_child(MeshKit.mi(MeshKit.finish(nozzle, mat_dark), "Can"))
 
-## The lift fan behind the cockpit, under its big door hinged at the back --
-## it stands up almost on end to feed the fan -- with the auxiliary inlet's
-## pair of doors behind it, the fan's lower doors under the belly, and the
-## roll posts' doors under each wing root. All shut and flush in wingborne
-## flight; open for the hover (`Aircraft._animate`, `out["stovl_doors"]`).
-static func _lift_fan(root: Node3D, out: Dictionary, stations: Array, sh: Dictionary,
-		mat_paint: Material, mat_dark: Material) -> void:
+## The STOVL doors' pieces of the skin (`FlightDeck.zones`): the lift fan's
+## big door on the spine behind the cockpit, the auxiliary inlet's pair behind
+## it, and the fan's two lower doors along the keel under it. Bands round the
+## ring on its own panel edges (every 15 degrees), so each door is the skin
+## that was there and shuts flush with it.
+static func stovl_zones(sh: Dictionary) -> Array:
 	var cp: Dictionary = sh["canopy"]
-	var z_front: float = maxf(float(cp["z0"]), float(cp["z1"])) + 0.15
-	var z_hinge: float = z_front + 2.05
-	var sec: Array = _section_at(stations, (z_front + z_hinge) * 0.5)
+	# clear of the trough the cockpit sits in (`_cut_cockpit`)
+	var z0: float = maxf(float(cp["z0"]), float(cp["z1"])) + 0.45
+	var z1: float = z0 + 2.0
+	var az0: float = z1 + 0.15
+	var az1: float = az0 + 0.8
+	return [
+		{"kind": "stovl", "id": "lf_top", "z0": z0, "z1": z1, "a0": 60.0, "a1": 120.0},
+		{"kind": "stovl", "id": "lf_aux_r", "z0": az0, "z1": az1, "a0": 75.0, "a1": 90.0, "hinge": 75.0},
+		{"kind": "stovl", "id": "lf_aux_l", "z0": az0, "z1": az1, "a0": 90.0, "a1": 105.0, "hinge": 105.0},
+		{"kind": "stovl", "id": "lf_low_l", "z0": z0, "z1": z1, "a0": 255.0, "a1": 270.0, "hinge": 255.0},
+		{"kind": "stovl", "id": "lf_low_r", "z0": z0, "z1": z1, "a0": 270.0, "a1": 285.0, "hinge": 285.0},
+	]
+
+## The lift fan behind the cockpit, sunk in a well in the spine under its big
+## door hinged at the back -- it stands up almost on end to feed the fan --
+## with the auxiliary inlet's pair of doors behind it, the fan's lower doors
+## under the belly over the vanes it blows down through, and the roll posts'
+## doors under each wing root. The doors are the skin cut out for them, so
+## shut they are the fuselage; open for the hover (`Aircraft._animate`,
+## `out["stovl_doors"]`).
+static func _lift_fan(root: Node3D, out: Dictionary, stations: Array, sh: Dictionary,
+		zone_quads: Dictionary, mat_paint: Material) -> void:
+	var zs: Array = stovl_zones(sh)
+	var top_z: Dictionary = zs[0]
+	var z0: float = top_z["z0"]
+	var z1: float = top_z["z1"]
+	var zm: float = (z0 + z1) * 0.5
+	var sec: Array = _section_at(stations, zm)
 	var top: float = float(sec[3]) + _top_at(sec, 0.0)
-	var half_w := 0.62
-	var mat_fan := MeshKit.mat(Color(0.20, 0.20, 0.21), 0.4, 0.7)
-	var mat_well := MeshKit.mat(Color(0.05, 0.05, 0.06), 0.9, 0.0)
+	var mat_fan := MeshKit.mat(Color(0.24, 0.24, 0.25), 0.35, 0.75)
+	var mat_well := MeshKit.mat(Color(0.16, 0.17, 0.18), 0.85, 0.1)
+	var mat_in := MeshKit.mat(Color(0.52, 0.54, 0.56), 0.7, 0.15)
 	var doors: Array = []
-	# the well, drawn over the skin -- seen only with the door up -- and the
-	# fan in it, its blades round a hub
+	out["stovl_wells"] = []
+	# The fan's well, sunk in the spine, and the fan at the bottom of it in
+	# its round shroud, blades round a hub
 	var well := Node3D.new()
 	well.name = "LiftFanWell"
-	well.position = Vector3(0, top + 0.012, (z_front + z_hinge) * 0.5)
+	var floor_y: float = top - 0.72
 	var wst := MeshKit.begin()
-	MeshKit.box(wst, Vector3(half_w * 2.0, 0.01, z_hinge - z_front - 0.1), Vector3.ZERO)
+	_skin_well(wst, stations, z0, z1, 60.0, 120.0, floor_y)
 	well.add_child(MeshKit.mi(MeshKit.finish(wst, mat_well), "Well"))
+	var x_side: float = absf(FlightDeck.ring_point(sec, 60.0).x)
+	var fr: float = minf(x_side, (z1 - z0) * 0.5) - 0.1
+	var sst := MeshKit.begin()
+	var shroud := Node3D.new()
+	shroud.position = Vector3(0, floor_y, zm)
+	shroud.rotation.x = -PI * 0.5            # the cone's axis, z, stood up
+	MeshKit.cone_in(sst, fr + 0.04, fr + 0.04, 0.0, 0.30, Vector3.ZERO, 28)
+	MeshKit.cone(sst, 0.22, 0.16, 0.02, 0.24, Vector3.ZERO, 14, true)
+	shroud.add_child(MeshKit.mi(MeshKit.finish(sst, mat_well), "Shroud"))
+	well.add_child(shroud)
 	var fst := MeshKit.begin()
-	var fr: float = minf(half_w, (z_hinge - z_front) * 0.5) - 0.06
-	MeshKit.cone(fst, 0.18, 0.12, -0.03, 0.03, Vector3.ZERO, 12, true)
-	for b in 22:
-		var a: float = TAU * float(b) / 22.0
+	for b in 24:
+		var a: float = TAU * float(b) / 24.0
 		var d := Vector3(cos(a), 0.0, sin(a))
 		var side := Vector3(-d.z, 0.0, d.x)
-		var p0: Vector3 = d * 0.16
+		var p0: Vector3 = d * 0.20
 		var p1: Vector3 = d * fr
-		MeshKit.quad_n(fst, p0 - side * 0.04 + Vector3(0, 0.012, 0), p1 - side * 0.07 + Vector3(0, 0.018, 0),
-			p1 + side * 0.07 + Vector3(0, 0.006, 0), p0 + side * 0.04, Vector3.UP)
+		# pitched: the leading edge up, the trailing edge down
+		MeshKit.quad_n(fst, p0 - side * 0.05 + Vector3(0, 0.03, 0), p1 - side * 0.08 + Vector3(0, 0.04, 0),
+			p1 + side * 0.08 - Vector3(0, 0.02, 0), p0 + side * 0.05 - Vector3(0, 0.01, 0), Vector3.UP)
 	var fan := MeshKit.mi(MeshKit.finish(fst, mat_fan), "LiftFan")
+	fan.position = Vector3(0, floor_y + 0.16, zm)
 	well.add_child(fan)
 	well.visible = false
 	root.add_child(well)
 	out["lift_fan"] = fan
 	out["lift_well"] = well
-	# the big door: its back edge the hinge, its front edge lifting
-	var door := Node3D.new()
-	door.name = "LiftFanDoor"
-	door.position = Vector3(0, top + 0.03, z_hinge)
-	var dst := MeshKit.begin()
-	var dl: float = z_hinge - z_front
-	var poly := PackedVector2Array([Vector2(-half_w, -dl), Vector2(half_w, -dl),
-		Vector2(half_w + 0.06, -0.1), Vector2(0.0, 0.0), Vector2(-half_w - 0.06, -0.1)])
-	MeshKit.prism(dst, poly, Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0),
-		PackedFloat32Array([0.035, 0.035, 0.035, 0.035, 0.035]), Vector3.ZERO)
-	door.add_child(MeshKit.mi(MeshKit.finish(dst, mat_paint), "Door"))
-	var ist := MeshKit.begin()
-	MeshKit.box(ist, Vector3(half_w * 1.7, 0.02, dl * 0.85), Vector3(0, -0.045, -dl * 0.5))
-	door.add_child(MeshKit.mi(MeshKit.finish(ist, mat_dark), "DoorInside"))
-	root.add_child(door)
-	doors.append([door, Vector3(deg_to_rad(68.0), 0, 0)])
-	# the auxiliary inlet behind it: two doors hinged at their outer edges
-	var aux_z: float = z_hinge + 0.55
-	var asec: Array = _section_at(stations, aux_z)
-	var atop: float = float(asec[3]) + _top_at(asec, 0.0)
-	for sx in [-1.0, 1.0]:
-		var ad := Node3D.new()
-		ad.name = "AuxInletDoor"
-		ad.position = Vector3(sx * 0.42, atop + 0.02, aux_z)
-		var ast := MeshKit.begin()
-		MeshKit.box(ast, Vector3(0.40, 0.05, 0.85), Vector3(-sx * 0.20, 0, 0))
-		ad.add_child(MeshKit.mi(MeshKit.finish(ast, mat_paint), "Door"))
-		root.add_child(ad)
-		doors.append([ad, Vector3(0, 0, sx * deg_to_rad(-60.0))])
-		var aw := MeshKit.begin()
-		MeshKit.box(aw, Vector3(0.38, 0.01, 0.8), Vector3(sx * 0.21, atop + 0.012, aux_z))
-		var awm := MeshKit.mi(MeshKit.finish(aw, mat_well), "AuxWell")
-		awm.visible = false
-		root.add_child(awm)
-		out.get_or_add("stovl_wells", []).append(awm)
 	out["stovl_wells"].append(well)
-	# under the fan, two long doors hinged at the sides, dropping open
-	var bot: float = float(sec[3]) - float(sec[2]) * 0.92
-	for sx in [-1.0, 1.0]:
-		var ld := Node3D.new()
-		ld.name = "LiftFanLowerDoor"
-		ld.position = Vector3(sx * half_w * 0.9, bot - 0.03, (z_front + z_hinge) * 0.5)
-		var lst := MeshKit.begin()
-		MeshKit.box(lst, Vector3(half_w * 0.9, 0.04, dl * 0.9), Vector3(-sx * half_w * 0.45, 0, 0))
-		ld.add_child(MeshKit.mi(MeshKit.finish(lst, mat_paint), "Door"))
-		root.add_child(ld)
-		doors.append([ld, Vector3(0, 0, sx * deg_to_rad(80.0))])
+	# The auxiliary inlet's well, shallow, louvred across
+	var aux: Dictionary = zs[1]
+	var aw := Node3D.new()
+	aw.name = "AuxWell"
+	var ast := MeshKit.begin()
+	var asec: Array = _section_at(stations, (float(aux["z0"]) + float(aux["z1"])) * 0.5)
+	var a_floor: float = float(asec[3]) + _top_at(asec, 0.0) - 0.4
+	_skin_well(ast, stations, aux["z0"], aux["z1"], 75.0, 105.0, a_floor)
+	var ax: float = absf(FlightDeck.ring_point(asec, 75.0).x)
+	for k in 4:
+		var lz: float = lerpf(float(aux["z0"]), float(aux["z1"]), (float(k) + 0.5) / 4.0)
+		MeshKit.box(ast, Vector3(ax * 2.0 - 0.04, 0.16, 0.025), Vector3(0, a_floor + 0.12, lz))
+	aw.add_child(MeshKit.mi(MeshKit.finish(ast, mat_well), "Well"))
+	aw.visible = false
+	root.add_child(aw)
+	out["stovl_wells"].append(aw)
+	# Under the fan the well goes on through the belly to the vanes it
+	# blows down through, behind the two lower doors
+	var lw := Node3D.new()
+	lw.name = "LiftFanVanes"
+	var lst := MeshKit.begin()
+	var bot: float = float(sec[3]) - float(sec[2])
+	var ceil_y: float = bot + 0.5
+	_skin_well(lst, stations, z0, z1, 255.0, 285.0, ceil_y)
+	var lx: float = absf(FlightDeck.ring_point(sec, 255.0).x)
+	for k in 7:
+		var vz: float = lerpf(z0, z1, (float(k) + 0.5) / 7.0)
+		var vb := Node3D.new()
+		vb.position = Vector3(0, ceil_y - 0.18, vz)
+		vb.rotation.x = deg_to_rad(-25.0)
+		var vst := MeshKit.begin()
+		MeshKit.box(vst, Vector3(lx * 2.0 - 0.04, 0.26, 0.02), Vector3.ZERO)
+		vb.add_child(MeshKit.mi(MeshKit.finish(vst, mat_fan), "Vane"))
+		lw.add_child(vb)
+	lw.add_child(MeshKit.mi(MeshKit.finish(lst, mat_well), "Well"))
+	lw.visible = false
+	root.add_child(lw)
+	out["stovl_wells"].append(lw)
+	# The doors themselves: the skin cut from each band, on a hinge along one
+	# of its edges -- the big door's across its back, the others' along
+	for z in zs:
+		var qs: Array = zone_quads.get(z["id"], [])
+		if qs.is_empty():
+			continue
+		var a: Vector3
+		var b: Vector3
+		var ang: float
+		if z.has("hinge"):
+			a = FlightDeck.ring_point(_section_at(stations, z["z0"]), z["hinge"])
+			b = FlightDeck.ring_point(_section_at(stations, z["z1"]), z["hinge"])
+			ang = deg_to_rad(60.0 if String(z["id"]).begins_with("lf_aux") else 82.0)
+		else:
+			var s1: Array = _section_at(stations, z["z1"])
+			a = FlightDeck.ring_point(s1, 120.0)
+			b = FlightDeck.ring_point(s1, 60.0)
+			ang = deg_to_rad(68.0)
+		var d: Node3D = _skin_door(root, qs, a, b, ang, float(sec[3]), mat_paint, mat_in)
+		doors.append([d, Vector3(0, 0, d.get_meta("ang"))])
 	# the roll posts' doors, under each wing root
 	var wing: Dictionary = sh.get("wing", {})
 	if not wing.is_empty():
@@ -1726,6 +1810,110 @@ static func _lift_fan(root: Node3D, out: Dictionary, stations: Array, sh: Dictio
 			root.add_child(rp)
 			doors.append([rp, Vector3(deg_to_rad(-70.0), 0, 0)])
 	out["stovl_doors"] = doors
+
+## A door made of the skin panels `qs` cut out for it, hinged on the line
+## `a`-`b`: the panels themselves outside, a lining 35 mm in, and the edge
+## between them all round. Returns the node to turn, about its own z (the
+## hinge line), and the angle that opens it -- signed so its free edge swings
+## out, away from the fuselage's axis at height `mid_y`.
+static func _skin_door(root: Node3D, qs: Array, a: Vector3, b: Vector3, ang: float,
+		mid_y: float, mat_paint: Material, mat_in: Material) -> Node3D:
+	var frame := Node3D.new()
+	frame.name = "StovlDoor"
+	frame.position = a
+	var axis: Vector3 = (b - a).normalized()
+	var up: Vector3 = Vector3.UP if absf(axis.y) < 0.9 else Vector3.FORWARD
+	var bx: Vector3 = up.cross(axis).normalized()
+	frame.basis = Basis(bx, axis.cross(bx), axis)
+	var inv: Transform3D = Transform3D(frame.basis, a).affine_inverse()
+	var hinge := Node3D.new()
+	hinge.name = "Door"
+	frame.add_child(hinge)
+	var ost := MeshKit.begin()
+	var ist := MeshKit.begin()
+	var t := 0.035
+	var edge_n := {}
+	var cen := Vector3.ZERO
+	for q in qs:
+		var n: Vector3 = q[4]
+		var o: Vector3 = n * t
+		MeshKit.quad_n(ost, inv * q[0], inv * q[1], inv * q[2], inv * q[3], frame.basis.inverse() * n)
+		MeshKit.quad_n(ist, inv * (q[0] - o), inv * (q[1] - o), inv * (q[2] - o), inv * (q[3] - o),
+			-(frame.basis.inverse() * n))
+		cen += (q[0] + q[1] + q[2] + q[3]) * 0.25
+		for e in 4:
+			var k: String = FlightDeck._ekey(q[e], q[(e + 1) % 4])
+			edge_n[k] = 0 if edge_n.has(k) else 1
+	cen /= float(qs.size())
+	# the edges no two panels share are the door's rim: a strip from the
+	# skin in to the lining, facing out of the door
+	for q in qs:
+		var n: Vector3 = q[4]
+		var o: Vector3 = n * t
+		for e in 4:
+			var p0: Vector3 = q[e]
+			var p1: Vector3 = q[(e + 1) % 4]
+			if edge_n[FlightDeck._ekey(p0, p1)] != 1:
+				continue
+			var mid: Vector3 = (p0 + p1) * 0.5
+			var en: Vector3 = (mid - cen).slide(n).normalized()
+			MeshKit.quad_n(ist, inv * p0, inv * p1, inv * (p1 - o), inv * (p0 - o), frame.basis.inverse() * en)
+	hinge.add_child(MeshKit.mi(MeshKit.finish(ost, mat_paint), "Skin"))
+	hinge.add_child(MeshKit.mi(MeshKit.finish(ist, mat_in), "Inner"))
+	# which way about the hinge takes the free edge out from the body
+	var rest: Vector3 = cen
+	var test: Vector3 = a + Basis(axis, 0.2) * (cen - a)
+	var sgn: float = 1.0 if Vector2(test.x, test.y - mid_y).length() \
+		> Vector2(rest.x, rest.y - mid_y).length() else -1.0
+	hinge.set_meta("ang", ang * sgn)
+	root.add_child(frame)
+	return hinge
+
+## A well under a band of the skin cut away (`a0`-`a1` degrees round the
+## ring, `z0`-`z1` along): its walls straight from the edge of the hole to
+## `to_y` -- down into the spine, or up into the belly -- and its floor
+## there. Faces inward, and open where the skin was.
+static func _skin_well(st: SurfaceTool, stations: Array, z0: float, z1: float,
+		a0: float, a1: float, to_y: float) -> void:
+	var steps: int = maxi(roundi((a1 - a0) / 7.5), 1)
+	var ends: Array = []
+	for zz in [z0, z1]:
+		var sec: Array = _section_at(stations, zz)
+		var edge := PackedVector3Array()
+		for k in steps + 1:
+			# a hair inside the skin so the edge never shows through it
+			edge.append(FlightDeck.ring_point(sec, lerpf(a0, a1, float(k) / float(steps)), 0.01))
+		ends.append(edge)
+	# the end walls: the band's edge, then across at `to_y`
+	for which in 2:
+		var e: PackedVector3Array = ends[which]
+		var poly := PackedVector3Array(e)
+		poly.append(Vector3(e[e.size() - 1].x, to_y, e[0].z))
+		poly.append(Vector3(e[0].x, to_y, e[0].z))
+		var c := MeshKit.centroid(poly)
+		var n := Vector3(0, 0, 1) if which == 0 else Vector3(0, 0, -1)
+		for i in poly.size():
+			MeshKit.tri_n(st, c, poly[i], poly[(i + 1) % poly.size()], n)
+	# the side walls, along the skin's own stations between the ends
+	var zs: Array = [z0]
+	for s in stations:
+		if float(s[0]) > z0 + 0.01 and float(s[0]) < z1 - 0.01:
+			zs.append(float(s[0]))
+	zs.append(z1)
+	for side_a in [a0, a1]:
+		for i in zs.size() - 1:
+			var p0: Vector3 = FlightDeck.ring_point(_section_at(stations, zs[i]), side_a, 0.01)
+			var p1: Vector3 = FlightDeck.ring_point(_section_at(stations, zs[i + 1]), side_a, 0.01)
+			var mid_x: float = (FlightDeck.ring_point(_section_at(stations, zs[i]), a0).x
+				+ FlightDeck.ring_point(_section_at(stations, zs[i]), a1).x) * 0.5
+			MeshKit.quad_n(st, p0, p1, Vector3(p1.x, to_y, p1.z), Vector3(p0.x, to_y, p0.z),
+				Vector3(signf(mid_x - p0.x), 0, 0))
+	var e0: PackedVector3Array = ends[0]
+	var e1: PackedVector3Array = ends[1]
+	var fl := [Vector3(e0[0].x, to_y, z0), Vector3(e0[e0.size() - 1].x, to_y, z0),
+		Vector3(e1[e1.size() - 1].x, to_y, z1), Vector3(e1[0].x, to_y, z1)]
+	var up: bool = to_y < e0[0].y
+	MeshKit.quad_n(st, fl[0], fl[1], fl[2], fl[3], Vector3.UP if up else Vector3.DOWN)
 
 ## Half the height of a section at its middle: how far over its centre line
 ## the top of the fuselage is.

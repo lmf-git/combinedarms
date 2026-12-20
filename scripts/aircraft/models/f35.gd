@@ -62,8 +62,11 @@ static func spec() -> Dictionary:
 				[-1.0, 2.05, 1.12, -0.10, 1.8],
 				[1.4, 2.00, 1.10, -0.08, 1.9],
 				[3.8, 1.80, 0.98, -0.04, 2.0],
-				[5.8, 1.35, 0.80, 0.0, 2.1],
-				[7.3, 0.85, 0.62, 0.0, 2.2],
+				[5.8, 1.40, 0.82, 0.0, 2.2],
+				# the tail closes round onto the swivel duct, which comes out of
+				# it a little inside its edge
+				[6.7, 0.98, 0.80, 0.0, 2.05],
+				[7.05, 0.80, 0.79, 0.0, 2.0],
 			],
 			"wing": {"poly": [Vector2(1.4, -2.6), Vector2(5.35, 1.9), Vector2(5.35, 2.9), Vector2(1.4, 4.2)],
 					 "y": -0.16, "t_root": 0.32, "t_tip": 0.09},

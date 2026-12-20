@@ -103,6 +103,8 @@ func _pilot(delta: float) -> void:
 			set_autopilot("")
 		else:
 			fly_autopilot(delta)
+	if not autopilot_on():
+		_hover_assist(delta, t)
 	# Fuel goes in whenever the boom or the basket can reach you: there is no
 	# switch, the receptacle opens by itself in trail. Sitting still on the ground gets you rearmed instead.
 	update_refuel(delta)
@@ -949,12 +951,81 @@ func _on_deck(cv: Carrier, frame: Transform3D, lv: Vector3) -> void:
 	in_roll = 0.0
 	in_pitch = clampf(0.55 - lv.length() * 0.002, 0.2, 0.6) if lv.length() > ref_speed_kt() * 0.45 else 0.0
 
+## The F-35B on the fan, hand flown: the stick asks for a speed over the
+## ground -- forward and back, left and right -- and the throttle for a rate
+## of climb or sink, its middle holding the height, the way the real jet's
+## hover modes work. Raw, the stick was the wingborne pitch and roll rates and
+## the throttle the fan's thrust: moving at all meant leaning the jet over and
+## catching it again while juggling the lift by hand.
+const HV_FWD := 22.0       # m/s over the ground at full stick forward
+const HV_SIDE := 12.0      # and to the side
+const HV_VS := 6.0         # m/s up or down at the ends of the throttle
+var _hv_on := false
+var _hv_lever := 0.5
+var _hv_ivs := 0.0
+
+func _hover_assist(delta: float, t_in: float) -> void:
+	if not bool(spec.get("stovl", false)) or jetborne < 0.5 or not hover_cmd:
+		if _hv_on:
+			_hv_on = false
+			say("wingborne — stick and throttle direct")
+		return
+	if not _hv_on:
+		_hv_on = true
+		_hv_lever = 0.5
+		_hv_ivs = 0.0
+		say("hover: stick moves you, throttle climbs and sinks")
+	_hv_lever = clampf(_hv_lever + t_in * delta * 0.55, 0.0, 1.0)
+	var lv: float = (_hv_lever - 0.5) * 2.0
+	# a small middle that holds the height exactly
+	var vs_want: float = signf(lv) * maxf(absf(lv) - 0.08, 0.0) / 0.92 * HV_VS
+	var b := global_transform.basis
+	var fwd_h := Vector3(-b.z.x, 0.0, -b.z.z).normalized()
+	var right_h := Vector3(b.x.x, 0.0, b.x.z).normalized()
+	var v := linear_velocity
+	if on_ground:
+		# sat on the deck: level, and off the lift unless it is asked up
+		in_pitch = 0.0
+		in_roll = 0.0
+		_hv_ivs = 0.0
+		throttle = 0.0 if vs_want <= 0.0 else 0.85
+		return
+	var acc := Vector2((stick.x * HV_SIDE - v.dot(right_h)) * 0.6,
+		(stick.y * -HV_FWD - v.dot(fwd_h)) * -0.6)
+	_hover_steer(acc)
+	var dt: float = get_physics_process_delta_time()
+	_hv_ivs = clampf(_hv_ivs + (vs_want - v.y) * dt * 0.08, -0.3, 0.4)
+	throttle = clampf(0.62 + (vs_want - v.y) * 0.15 + _hv_ivs, 0.0, 1.0)
+
+## Lean the hovering jet to get `acc` over the ground, m/s/s: x to the right,
+## y aft (so a positive y is a lean back, nose up). How a jet on its fan
+## moves: the lift tilted is the push.
+func _hover_steer(acc: Vector2) -> void:
+	var a_max: float = 9.81 * tan(deg_to_rad(VL_TILT))
+	if acc.length() > a_max:
+		acc = acc.normalized() * a_max
+	var pitch_want: float = rad_to_deg(atan(acc.y / 9.81))
+	var roll_want: float = rad_to_deg(atan(acc.x / 9.81))
+	# still flying on the wing: leaning back at speed would only balloon
+	if ias > 60.0:
+		pitch_want = minf(pitch_want, 6.0)
+	var b := global_transform.basis
+	var q: float = angular_velocity.dot(b.x)
+	var r_rate: float = angular_velocity.dot(-b.z)
+	in_pitch = clampf((pitch_want - _pitch_deg()) * 0.15 - q * 1.5, -1.0, 1.0)
+	in_roll = clampf((deg_to_rad(roll_want) - _bank()) * 2.0 - r_rate * 0.6, -1.0, 1.0)
+
 ## How far from the deck spot the F-35B swivels its nozzle and starts to
 ## come back on the fan, the height over the deck it is brought across at,
 ## and the most it leans over in the hover to move.
 const VL_CONVERT := 3200.0
-const VL_HOVER_H := 25.0
+const VL_HOVER_H := 12.0
 const VL_TILT := 16.0
+## How hard it plans to slow across the water on the fan, m/s/s: well inside
+## what leaning back VL_TILT gives (about 2.8), so it has some in hand.
+const VL_DECEL := 1.5
+## Wingborne speed it brings the aeroplane in toward the conversion at, kt.
+const VL_ENTRY_KT := 150.0
 ## "" wingborne, "hover" on the fan and closing, "down" over the spot.
 var _vl_phase := ""
 var _vl_ivs := 0.0
@@ -985,54 +1056,68 @@ func _fly_vertical(cv: Carrier, frame: Transform3D, p: Vector3, lv: Vector3) -> 
 	# Wingborne, round to astern of her and in toward the spot at a speed the
 	# nozzle may be swivelled at.
 	if _vl_phase == "":
-		if d < VL_CONVERT and p.z > Airbase.AIM_Z:
+		# Convert where it can still stop on the spot from the speed it has:
+		# a fixed 3.2 km was too short from 230 kt, which needs seven, and
+		# it sailed over her and had to come back on the fan at a walk.
+		var close_v: float = maxf(-lv.z, 0.0)
+		var conv_at: float = maxf(VL_CONVERT * 0.5, close_v * close_v / (2.0 * VL_DECEL) + 400.0)
+		if d < conv_at and p.z > Airbase.AIM_Z:
 			_vl_phase = "hover"
 			_ap_say("converting — coming aboard on the fan")
 		else:
 			hover_cmd = false
 			var g := Vector2(0.0, Airbase.AIM_Z + VL_CONVERT * 0.8)
 			var to: Vector3 = frame.basis * Vector3(g.x - p.x, 0.0, g.y - p.z)
-			var spd: float = minf(ref_speed_kt() * 1.2, 230.0) / 1.94384
-			_hold(global_position.y + (180.0 - p.y), rad_to_deg(atan2(to.x, -to.z)), spd, 25.0)
+			# fast while far off, back to the entry speed for the last few km
+			var spd_kt: float = minf(ref_speed_kt() * 1.2, 230.0)
+			spd_kt = lerpf(maxf(VL_ENTRY_KT, ref_speed_kt() * 0.9), spd_kt, clampf((d - 6000.0) / 6000.0, 0.0, 1.0))
+			var spd: float = spd_kt / 1.94384
+			# Down to 180 m on a flight path, not an attitude: `_hold` sets the
+			# nose, and slowed with the gear out the wing wants eight degrees
+			# more of it than at cruise, so the same nose was a steady sink
+			# straight on into the sea.
+			var vs_w: float = clampf((180.0 - p.y) * 0.08, -8.0, 6.0)
+			var gamma: float = rad_to_deg(asin(clampf((vs_w - linear_velocity.y) * 0.6 / maxf(linear_velocity.length(), 30.0)
+				+ vs_w / maxf(linear_velocity.length(), 30.0), -0.4, 0.4)))
+			_hold_pitch(clampf(gamma + rad_to_deg(aoa), -12.0, 18.0), rad_to_deg(atan2(to.x, -to.z)), 25.0)
+			throttle = clampf(0.45 + (spd - linear_velocity.length()) * 0.02, 0.0, 1.0)
 			return
 	hover_cmd = true
 	flaps = 1.0
 	# Across the water: as fast as it can still stop on the spot, slower
 	# all the way in.
-	var mag: float = minf(sqrt(2.0 * 1.0 * maxf(d - 1.0, 0.0)), 125.0)
-	var v_des: Vector2 = e.normalized() * mag if d > 0.01 else Vector2.ZERO
-	var acc: Vector2 = (v_des - Vector2(lv.x, lv.z)) * 0.45
-	var a_max: float = 9.81 * tan(deg_to_rad(VL_TILT))
-	if acc.length() > a_max:
-		acc = acc.normalized() * a_max
+	# The stop is planned from a little further on than it is now: the lean
+	# that slows it takes a second to come in, and planned from here it was
+	# still going when it got there and stopped a few metres past.
+	var en: Vector2 = e / d if d > 0.01 else Vector2.ZERO
+	var closing: float = maxf(Vector2(lv.x, lv.z).dot(en), 0.0)
+	var d_eff: float = maxf(d - 0.5 - closing * 0.9, 0.0)
+	var mag: float = minf(sqrt(2.0 * VL_DECEL * d_eff), 125.0)
+	var v_des: Vector2 = en * mag
 	# Nose on her landing line the whole way, so forward is her -z and right
 	# her +x: leaning is how a hovering jet moves.
-	var pitch_want: float = rad_to_deg(atan(acc.y / 9.81))      # -z ahead: nose up stops it
-	var roll_want: float = atan(acc.x / 9.81)
-	# still flying on the wing: leaning back at speed would only balloon
-	if ias > 60.0:
-		pitch_want = minf(pitch_want, 6.0)
+	_hover_steer((v_des - Vector2(lv.x, lv.z)) * 0.6)
 	var b := global_transform.basis
-	var q: float = angular_velocity.dot(b.x)
-	var r_rate: float = angular_velocity.dot(-b.z)
 	var y_rate: float = -angular_velocity.dot(b.y)
-	in_pitch = clampf((pitch_want - _pitch_deg()) * 0.15 - q * 1.5, -1.0, 1.0)
-	in_roll = clampf((roll_want - _bank()) * 2.0 - r_rate * 0.6, -1.0, 1.0)
 	var line: Vector3 = frame.basis * Vector3(0.0, 0.0, -1.0)
 	var fwd: Vector3 = -b.z
 	var herr: float = wrapf(atan2(line.x, -line.z) - atan2(fwd.x, -fwd.z), -PI, PI)
 	in_yaw = clampf(herr * 2.0 - y_rate * 0.8, -1.0, 1.0)
 	# Height: down from the approach to the hover height as it closes, and
 	# over the spot and still, straight down.
-	if _vl_phase == "hover" and d < 3.0 and Vector2(lv.x, lv.z).length() < 1.2:
+	# It lets down as soon as it is over the spot and nearly still against
+	# the deck -- the station keeping goes on all the way down -- rather than
+	# waiting to be dead still at hover height first.
+	if _vl_phase == "hover" and d < 5.0 and Vector2(lv.x, lv.z).length() < 2.5:
 		_vl_phase = "down"
 		_ap_say("over the spot — letting down")
-	elif _vl_phase == "down" and d > 9.0:
+	elif _vl_phase == "down" and d > 12.0:
 		_vl_phase = "hover"
-	var h_want: float = VL_HOVER_H + clampf((d - 60.0) * 0.05, 0.0, 150.0)
+	# down toward hover height as it closes, on a slope it can hold
+	var h_want: float = VL_HOVER_H + clampf((d - 30.0) * 0.08, 0.0, 150.0)
 	var vs_want: float = clampf((h_want - p.y) * 0.4, -5.0, 5.0)
 	if _vl_phase == "down":
-		vs_want = -1.5 if p.y > 4.0 else -0.8
+		vs_want = -2.5 if p.y > 5.0 else -1.0
 	if jetborne < 0.9:
 		# convert first, then the fan carries it (`auto` "hover")
 		throttle = 0.0

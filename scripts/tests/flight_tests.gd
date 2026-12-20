@@ -21,8 +21,9 @@ func parse_arg(a: String) -> bool:
 	if a == "--shapetest":
 		_shape_test = true
 		return true
-	if a == "--carrierland":
+	if a == "--carrierland" or a == "--carrierland=far":
 		_cvland = true
+		_cvland_far = a.ends_with("=far")
 		return true
 	if a == "--hgeartest":
 		_hgear_test = true
@@ -1289,6 +1290,9 @@ var _cvland_t := 0.0
 var _cvland_step := 0
 var _cvland_msg := ""
 var _cvland_lowest := 1e9
+## =far: twelve kilometres astern at 230 kt, where a STOVL jet has to slow
+## a long way before it can come aboard on its fan.
+var _cvland_far := false
 
 func tick_carrier_land(delta: float) -> bool:
 	if not _cvland:
@@ -1313,6 +1317,11 @@ func tick_carrier_land(delta: float) -> bool:
 				Airbase.pick = {}
 				pl.set_autopilot("land")
 				var ap: Dictionary = Airbase.pick
+				if _cvland_far and ap.get("base") is Carrier:
+					var f := Airbase.landing_frame(ap["base"], int(ap["end"]))
+					pl.global_transform = Transform3D(f.basis, f * Vector3(0.0, 600.0, Airbase.AIM_Z + 12000.0))
+					pl.linear_velocity = cv.velocity() - f.basis.z * 230.0 / 1.94384
+					world._reset_interp.call_deferred(pl)
 				print("[cvland] %s: autoland to %s" % [pl.spec.get("name", "?"),
 					"the carrier" if ap.get("base") is Carrier else str(ap.get("base"))])
 				if not ap.get("base") is Carrier:
@@ -1337,7 +1346,8 @@ func tick_carrier_land(delta: float) -> bool:
 			if pl.ap_mode != "land" or _cvland_t > 400.0 or not pl.alive:
 				_cvland = false
 				var rel: float = (pl.linear_velocity - cv.velocity()).length()
-				var ok: bool = pl.alive and pl.last_trap_wire > 0 and rel < 3.0 \
+				# a hooked jet stops on the wires, the F-35B sets down on its fan
+				var ok: bool = pl.alive and (pl.last_trap_wire > 0 or pl.carrier_vertical()) and rel < 3.0 \
 					and q.y > -0.5 and q.y < 4.0 and absf(q.x) < Carrier.STRIP_HALF + 3.0
 				print("[cvland] %.0f s: %d wire, stopped %.0f m up the landing area, %.1f m off its line, %.1f m/s against her, health %.0f, worst %.1f m under the slope" % [
 					_cvland_t, pl.last_trap_wire, q.z, q.x, rel, pl.health, _cvland_lowest])
