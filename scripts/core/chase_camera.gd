@@ -34,6 +34,7 @@ func size_scale() -> float:
 var _boom := Vector3.ZERO
 var _aim := Vector3.ZERO
 var _shake := 0.0
+var _eye_near := false
 var free_yaw := 0.0
 var free_pitch := 0.0
 var _free := false
@@ -446,6 +447,14 @@ func _process(delta: float) -> void:
 	# the man in the seat is not drawn while the camera is where his eyes are
 	if subject.has_method("set_eye_view"):
 		subject.set_eye_view(mode == Mode.COCKPIT)
+	# his own arms and knees are nearer the eye than anything outside is
+	# (said as `near_need`: the planet sets every camera's planes itself)
+	if (mode == Mode.COCKPIT) != _eye_near:
+		_eye_near = mode == Mode.COCKPIT
+		if _eye_near:
+			set_meta(&"near_need", 0.06)
+		elif has_meta(&"near_need"):
+			remove_meta(&"near_need")
 
 	match mode:
 		Mode.COCKPIT:

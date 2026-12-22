@@ -29,9 +29,14 @@ static func spec() -> Dictionary:
 		"gun": {"rounds": 0, "rpm": 600, "muzzle": 1000.0, "damage": 10.0,
 				"pos": Vector3(-2.0, -0.6, -2.0)},
 		"gear": [
-			{"pos": Vector3(0.0, -3.10, -12.6), "r": 0.62, "steer": true, "brake": false, "len": 1.30},
-			{"pos": Vector3(-2.60, -3.00, 1.40), "r": 0.72, "steer": false, "brake": true, "len": 1.20},
-			{"pos": Vector3(2.60, -3.00, 1.40), "r": 0.72, "steer": false, "brake": true, "len": 1.20},
+			# the nose leg forward into the belly; the mains straight up into the
+			# bulge on each side of it, two wheels one behind the other
+			{"pos": Vector3(0.0, -3.22, -12.6), "r": 0.50, "steer": true, "brake": false, "len": 1.30,
+			 "fold": "fwd", "pivot_y": -1.0, "twin": true},
+			{"pos": Vector3(-2.65, -3.06, 1.40), "r": 0.66, "steer": false, "brake": true, "len": 1.20,
+			 "fold": "up", "pivot_y": -2.40, "lift": 1.30, "tandem": 0.74},
+			{"pos": Vector3(2.65, -3.06, 1.40), "r": 0.66, "steer": false, "brake": true, "len": 1.20,
+			 "fold": "up", "pivot_y": -2.40, "lift": 1.30, "tandem": 0.74},
 		],
 		"bays": [
 			{"id": "pylons", "kind": "external", "drag": 0.0, "open_time": 0.0,
@@ -42,8 +47,11 @@ static func spec() -> Dictionary:
 			"paint": Color(0.31, 0.33, 0.31), "dark": Color(0.12, 0.13, 0.12),
 			"glass": Color(0.45, 0.48, 0.52),
 			"sections": [
-				[-17.0, 0.55, 0.75, 0.30, 2.2],
-				[-15.0, 1.35, 1.55, 0.10, 2.3],
+				# the radome droops, so there is a view over it
+				[-17.0, 0.45, 0.50, -0.35, 2.2],
+				[-15.8, 1.05, 1.05, -0.25, 2.25],
+				[-14.9, 1.45, 1.50, -0.10, 2.3],
+				[-13.9, 1.80, 1.93, 0.0, 2.4],
 				[-12.5, 2.05, 2.10, 0.0, 2.5],
 				[-8.0, 2.35, 2.35, 0.0, 2.8],
 				[-2.0, 2.40, 2.40, 0.0, 3.0],
@@ -63,12 +71,15 @@ static func spec() -> Dictionary:
 			# left through a doorway in the forward bulkhead (`FlightDeck`);
 			# its bulkhead is wherever the hold begins.
 			"flight_deck": {
-				"windows": [[-16.4, -15.0, 38.0, 90.0], [-15.0, -14.0, 20.0, 55.0],
-					[-14.0, -13.0, 20.0, 55.0]],
+				"windows": {"hub": -13.1, "post": 0.035, "panes": [[0.0, 42.0, 0.98, 1.62],
+					[42.0, 80.0, 0.92, 1.62], [80.0, 112.0, 0.92, 1.55]]},
 				"floor": -0.10, "panel_z": -14.6, "glareshield": 0.95,
-				"seat_x": 0.60, "hips_y": 0.45, "hips_z": -13.2,
+				"seat_x": 0.60, "hips_y": 0.55, "hips_z": -13.2,
 				"door": [-1.60, -0.70, 1.85],
 			},
+			# the bulges the main wheels go up into (`JetFactory._add_sponsons`)
+			"sponsons": {"z0": -2.9, "z1": 6.0, "taper": 2.4, "door": Vector2(2.33, 2.97), "round": 0.50,
+				"top": -1.05, "bot": -2.50, "tuck": Vector2(1.10, -2.28)},
 			"intakes": [],
 			"nozzles": [],
 			"nozzle_kind": "round",

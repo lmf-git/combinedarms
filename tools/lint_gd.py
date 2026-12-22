@@ -211,6 +211,8 @@ def structure(path):
             inner = code.strip().startswith("class ")
             continue
         if inner and _indent(line) <= 1:
+            # each function of an inner class starts afresh, like any other
+            locals_here = {}
             continue
         # Leaving a block retires the names declared in it. Checked on every
         # line, not only on the ones that declare something: two `if` arms of

@@ -1818,11 +1818,14 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		_canopy.rotation = Vector3(0.0, 0.0, -_chute_turn * 0.28)
 	body.in_reload = (1.0 - clampf(reloading / _reload_span, 0.0, 1.0)) if reloading > 0.0 else -1.0
 	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
+	body.in_clip_again = arms.clip_again
+	body.in_clip_more = reloading > 0.0 and arms.clip_more(gun_spec())
 	body.in_drum = arms.drum_stage if reloading > 0.0 else ""
 	# a launcher's round, or the arrow on the string, gone with the shot
 	body.in_spent = bool(g.get("warhead", false) or g.get("bow", false)) and ammo <= 0
 	body.in_pump = _pump_t
 	body.in_rounds = ammo
+	body.squeezing = _trigger_was and reloading <= 0.0
 	if _trav == "":
 		if _grab_t >= 0.0:
 			body.in_action = "grab"

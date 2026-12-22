@@ -1721,6 +1721,7 @@ func _home_base() -> void:
 		["f15", Vector3(96, 0, -390), 90.0], ["f35", Vector3(200, 0, -470), -90.0]]
 	for p in park:
 		var m := JetFactory.build(JetSpec.get_spec(p[0]))
+		JetFactory.stand(m)
 		var node: Node3D = m["root"]
 		var spec := JetSpec.get_spec(p[0])
 		var gh := 0.0

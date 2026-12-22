@@ -103,8 +103,18 @@ func parse_arg(a: String) -> bool:
 			world.start_at = Vector3(float(av[0]), float(av[1]), float(av[2]))
 	elif a == "--standup":
 		_su_on = true
+	elif a.begins_with("--boardshots="):
+		_bs_arg = a.substr(13)
+	elif a == "--rockclear" or a.begins_with("--rockclear="):
+		_rc_arg = a.substr(12) if a.contains("=") else "-"
+	elif a == "--wrecktest":
+		_wk_on = true
 	elif a == "--boardwalk":
 		_bw_on = true
+	elif a == "--orbittest":
+		_ob_on = true
+	elif a.begins_with("--cockpitfly="):
+		_cf_dir = a.substr(13)
 	elif a.begins_with("--standupshot="):
 		_su_on = true
 		_su_shot = a.substr(14)
@@ -201,6 +211,207 @@ func tick_shot() -> void:
 
 #region --dump=
 var _dump_t := 0.0
+
+#region --rockclear --wrecktest
+## --rockclear[=DIR]: every rock (`Crags`, and the scatter's own) that is on an
+## airfield, inside a town or on a road, over every field and town there is.
+## With DIR (windowed), the home field and the nearest town from above too.
+var _rc_arg := ""
+
+func tick_rock_clear() -> void:
+	if _rc_arg == "" or not is_instance_valid(world.scenery) or Time.get_ticks_msec() < 9000:
+		return
+	var dir := _rc_arg
+	_rc_arg = ""
+	_run_rock_clear(dir)
+
+func _run_rock_clear(dir: String) -> void:
+	var spots: Array = []
+	for fd in Sim.fields:
+		var at: Vector2 = fd["at"]
+		spots.append(["field %s" % String(fd.get("who", "?")), Sim.world_to_boot(Vector3(at.x, 0, at.y)), 2700.0, fd])
+	for s in world.scenery.sites:
+		var c: Vector2 = s["c"]
+		spots.append(["town", Vector3(c.x, 0, c.y), float(s["r"]) * 1.2, s])
+	var bad := {"field": 0, "town": 0, "road": 0}
+	var seen := 0
+	var t0: int = Time.get_ticks_msec()
+	for sp in spots:
+		if Time.get_ticks_msec() - t0 > 40000:
+			print("[rocks] out of time")
+			break
+		var mid: Vector3 = sp[1]
+		var r: float = sp[2]
+		var n := [0, 0, 0]
+		for tz in range(floori((mid.z - r) / Crags.TILE), floori((mid.z + r) / Crags.TILE) + 1):
+			for tx in range(floori((mid.x - r) / Crags.TILE), floori((mid.x + r) / Crags.TILE) + 1):
+				for m in Crags.plan(tx, tz):
+					seen += 1
+					var b: Vector3 = m[1]
+					var w: Vector3 = Sim.boot_to_world(b)
+					var half: float = maxf((m[2] as Vector3).x, (m[2] as Vector3).z) * 0.5
+					if String(sp[0]).begins_with("field"):
+						var l: Vector2 = Sim.field_local(sp[3], w.x, w.z)
+						if absf(l.x) < 420.0 + half and absf(l.y) < 2150.0 + half:
+							n[0] += 1
+					elif Vector2(b.x - mid.x, b.z - mid.z).length() < float((sp[3] as Dictionary)["r"]):
+						n[1] += 1
+					if Sim.roads.road_distance(w.x, w.z) < 13.0 + half:
+						n[2] += 1
+		bad["field"] += n[0]
+		bad["town"] += n[1]
+		bad["road"] += n[2]
+		if n[0] + n[1] + n[2] > 0:
+			print("[rocks] %s at %s: %d on the field, %d in the town, %d on roads" % [sp[0], str(mid.round()), n[0], n[1], n[2]])
+	print("[rocks] %d places, %d masses round them: %d on fields, %d in towns, %d on roads" % [
+		spots.size(), seen, bad["field"], bad["town"], bad["road"]])
+	print("[rocks] RESULT: %s" % ("ok" if int(bad["field"]) + int(bad["town"]) + int(bad["road"]) == 0 else "FAIL"))
+	if dir != "-":
+		var cam := Camera3D.new()
+		cam.far = 9000.0
+		world.add_child(cam)
+		for c in world.find_children("*", "CanvasLayer", true, false):
+			(c as CanvasLayer).visible = false
+		var near: Dictionary = world.scenery.sites[0]
+		for s2 in world.scenery.sites:
+			if (s2["c"] as Vector2).length() < (near["c"] as Vector2).length():
+				near = s2
+		var tc: Vector2 = near["c"]
+		for v in [["field", Vector3(0, 0, 0)], ["town", Vector3(tc.x, 0, tc.y)]]:
+			var o: Vector3 = Sim.boot_to_world(v[1])
+			o.y = Sim.height_at(o.x, o.z)
+			cam.global_position = o + Vector3(420, 330, 620)
+			cam.look_at(o)
+			for i in 150:
+				cam.make_current()
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/rocks_%s.png" % [dir, v[0]])
+	world.get_tree().quit()
+
+## --wrecktest (windowed; preset takeoff:ANY or free:ANY): the aircraft blown up
+## where it is, and what the engine has to say about it printed in among the
+## frames.
+var _wk_on := false
+var _wk_t := 0.0
+
+func tick_wreck(delta: float) -> void:
+	if not _wk_on or not is_instance_valid(world.player):
+		return
+	var was := _wk_t
+	_wk_t += delta
+	if was < 8.0 and _wk_t >= 8.0:
+		print("[wreck] going up")
+		world.player.explode()
+	elif _wk_t > 8.0 and _wk_t < 8.4:
+		print("[wreck] frame %d" % Engine.get_process_frames())
+	elif _wk_t > 20.0:
+		print("[wreck] done")
+		world.get_tree().quit()
+#endregion
+
+#region --boardshots
+## --boardshots=DIR,ID[,ID...] (windowed): each of these boarded on foot from
+## beside it, a picture every so often through the climb and the sitting down,
+## and how the man got on: how far his feet and hands were from where they
+## should be, and the furthest he moved in a frame.
+var _bs_arg := ""
+
+func tick_boardshots() -> void:
+	if _bs_arg == "" or not is_instance_valid(world.player) or Time.get_ticks_msec() < 5000:
+		return
+	var a := _bs_arg.split(",")
+	_bs_arg = ""
+	_run_boardshots(a[0], a.slice(1))
+
+func _run_boardshots(dir: String, ids: PackedStringArray) -> void:
+	var tree: SceneTree = world.get_tree()
+	for i in 90:
+		await tree.process_frame
+	if world.boarding:
+		world.crew.end_boarding()
+	var cr: Crew = world.crew
+	for id in ids:
+		Sim.selected_jet = id
+		var aboard: bool = id.ends_with("+")
+		id = id.trim_suffix("+")
+		var old: Node3D = world.player
+		var at: Vector3 = old.global_position
+		old.queue_free()
+		world._make_player(id)
+		var j: Aircraft = world.player
+		var gh := 0.0
+		for g in j.spec["gear"]:
+			gh = maxf(gh, absf((g["pos"] as Vector3).y) + float(g["r"]))
+		j.global_position = Vector3(at.x, Sim.height_at(at.x, at.z) + gh + 0.02, at.z)
+		j.auto = "wait"
+		for i in 60:
+			await tree.physics_frame
+		cr._board_at = j.to_global(Vector3(-7.0, -gh, 0.0))
+		if aboard:
+			var ins: Node3D = j.interior()
+			cr._board_at = ins.to_global(ins.get_meta("helm"))
+			cr._board_aboard = true
+		cr.begin_boarding()
+		var b: Boarding = cr._boarding
+		if b == null:
+			print("[boardshots] %s: no boarding" % id)
+			continue
+		var legs := ""
+		for l in b._legs:
+			legs += "%s%s " % [l["k"], (":%d" % (l["pts"] as Array).size()) if l.has("pts") else ""]
+		# stepped here a thirtieth at a time, so saving a picture is not a
+		# jump in it
+		b.held = true
+		if world.pod.active:
+			world.pod.toggle()
+		var t := 0.0
+		var n := 0
+		var next := 0.0
+		var was := Vector3.INF
+		var worst := [0.0, 0.0]
+		var off := [0.0, 0.0]
+		while b._i < b._legs.size() and t < 90.0 and world.boarding:
+			b.advance(1.0 / 30.0)
+			t += 1.0 / 30.0
+			if b._i >= b._legs.size():
+				break
+			var p: Pilot = world.pilot
+			var walking: bool = b._legs[b._i]["k"] == "walk"
+			var h: Vector3 = j.to_local(p.hips.global_position)
+			var which: int = 0 if walking else 1
+			if was != Vector3.INF:
+				worst[which] = maxf(worst[which], was.distance_to(h) * 30.0)
+			was = h
+			if not walking:
+				off[0] = maxf(off[0], b.miss.x)
+				off[1] = maxf(off[1], b.miss.y)
+			if walking and b._legs[b._i]["on"] == "ground":
+				continue
+			if t >= next:
+				next = t + (3.2 if walking else 0.95)
+				if j.has_canopy():
+					j.canopy_anim = 1.0
+				j._door_open = 1.0 if j.cabin_door_open else 0.0
+				if j.ramp_open:
+					j.ramp_anim = 1.0
+				for k in 3:
+					await tree.process_frame
+				await RenderingServer.frame_post_draw
+				world.get_viewport().get_texture().get_image().save_png("%s/%s_%02d.png" % [dir, id + ("_in" if aboard else ""), n])
+				n += 1
+		print("[boardshots] %s %s: %s| %.1f s, %d pictures; fastest walking %.1f, climbing or sitting %.1f m/s; foot off its place by %.2f, hand by %.2f; seat missed by %.2f" % [
+			id, b._kind, legs, t, n, worst[0], worst[1], off[0], off[1], was.distance_to(b._seat)])
+		b.held = false
+		world.crew.end_boarding()
+		if world.cam:
+			world.cam.mode = ChaseCamera.Mode.COCKPIT
+		for k in 40:
+			await tree.process_frame
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/%s_zeye.png" % [dir, id])
+	tree.quit()
+#endregion
 
 #region --boardwalk
 ## The walk out to an airliner: up its stair truck rather than through it.
@@ -1886,6 +2097,106 @@ func _it_end(result: String) -> void:
 	_it_on = false
 	world.get_tree().quit()
 
+## --orbittest (preset free:ANY): 50 s of the loiter autopilot from the speed
+## and height it is given, a line every 2 s. It must hold its height, its bank
+## and its speed, and go round.
+var _ob_on := false
+var _ob_t := -3.0
+var _ob_alt := 0.0
+var _ob_say := 0.0
+var _ob_low := 0.0
+var _ob_g := Vector2(1.0, 1.0)
+var _ob_swept := 0.0
+var _ob_hdg := 0.0
+var _ob_wrong := 0.0
+func _orbit_test(delta: float) -> void:
+	if not _ob_on or not world.running or not is_instance_valid(world.player):
+		return
+	var j: Aircraft = world.player
+	var was: float = _ob_t
+	_ob_t += delta
+	if _ob_t < 0.0:
+		return
+	if was < 0.0:
+		_ob_alt = j.global_position.y
+		_ob_hdg = j.global_rotation.y
+		# the pilot's own fly-by-wire off, which it must not care about
+		j.assist = false
+		j.set_autopilot("loiter")
+		return
+	var off: float = j.global_position.y - _ob_alt
+	var bank: float = rad_to_deg(asin(clampf(-j.global_transform.basis.x.y, -1.0, 1.0)))
+	if absf(off) > absf(_ob_low):
+		_ob_low = off
+	_ob_wrong = maxf(_ob_wrong, -bank)
+	_ob_g = Vector2(minf(_ob_g.x, j.g_load), maxf(_ob_g.y, j.g_load))
+	_ob_swept += wrapf(j.global_rotation.y - _ob_hdg, -PI, PI)
+	_ob_hdg = j.global_rotation.y
+	_ob_say -= delta
+	if _ob_say <= 0.0:
+		_ob_say = 2.0
+		print("[orbit] %4.0f s  bank %4.0f  up %5.2f  height %5.0f  climb %5.1f  tas %4.0f  ias %4.0f  aoa %4.1f  stick %5.2f %5.2f  thr %.2f  stall %s" % [
+			_ob_t, bank, j.global_transform.basis.y.y, off, j.linear_velocity.y, j.linear_velocity.length(), j.ias,
+			rad_to_deg(j.aoa), j.in_pitch, j.in_roll, j.throttle, str(j.stalling)])
+	if _ob_t > 50.0 or not j.alive:
+		_ob_on = false
+		var good: bool = j.alive and absf(_ob_low) < 80.0 and _ob_wrong < 15.0 and _ob_swept < -0.6
+		print("[orbit] RESULT: %s -- %s: worst %.0f m off its height, %.0f deg swept, %.0f deg over the wrong way, %.1f to %.1f g" % [
+			"ok" if good else "FAILED", j.spec["name"], _ob_low, rad_to_deg(_ob_swept), _ob_wrong, _ob_g.x, _ob_g.y])
+		world.get_tree().quit()
+
+## --cockpitfly=DIR (preset free:ANY, windowed): the pilot's own view as the
+## controls are worked with the real keys, a picture of each, and how far his
+## hands and feet were from what they hold (30 mm is a miss) in every frame.
+var _cf_dir := ""
+var _cf_t := -3.0
+var _cf_i := 0
+var _cf_worst := Vector4.ZERO
+var _cf_step := Vector4.ZERO
+const CF_STEPS := [["level", "", 0.0], ["down", "", -0.62], ["back", "pitch_up", -0.62], ["right", "roll_right", -0.62],
+	["pedal", "yaw_right", -0.95], ["power", "throttle_up", -0.62], ["gear", "gear", -0.62], ["over", "", 0.0],
+	["both", "", -0.75]]
+func _cockpit_fly(delta: float) -> void:
+	if _cf_dir == "" or not world.running or not is_instance_valid(world.player):
+		return
+	var j: Aircraft = world.player
+	_cf_t += delta
+	if _cf_t > -2.0 and world.cam.mode != ChaseCamera.Mode.COCKPIT:
+		print("[cockpit] (somebody changed the view in step %s)" % CF_STEPS[_cf_i][0])
+	world.cam.mode = ChaseCamera.Mode.COCKPIT
+	if _cf_t < 0.0:
+		return
+	var step: Array = CF_STEPS[_cf_i]
+	world.cam.free_pitch = step[2]
+	world.cam.free_yaw = -0.35 if _cf_i == 7 else 0.0
+	if step[1] == "gear":
+		if _cf_t - delta <= 0.0:
+			j.toggle_gear()
+	elif step[1] != "":
+		Input.action_press(StringName(step[1]))
+	if is_instance_valid(j.controls):
+		j.controls.always_both = step[0] == "both"
+		var e: Vector4 = j.controls.error
+		_cf_step = Vector4(maxf(_cf_step.x, e.x), maxf(_cf_step.y, e.y), maxf(_cf_step.z, e.z), maxf(_cf_step.w, e.w))
+		_cf_worst = Vector4(maxf(_cf_worst.x, e.x), maxf(_cf_worst.y, e.y), maxf(_cf_worst.z, e.z), maxf(_cf_worst.w, e.w))
+	if _cf_t < (0.45 if step[1] == "gear" else (1.6 if step[0] == "both" else 0.8)):
+		return
+	world.get_viewport().get_texture().get_image().save_png("%s/%s_%d_%s.png" % [_cf_dir, j.spec["id"], _cf_i, step[0]])
+	if step[1] != "" and step[1] != "gear":
+		Input.action_release(StringName(step[1]))
+	var fans: Array = j._model.get("fans", [])
+	print("[cockpit] %s: %s%s" % [step[0], str(_cf_step.snappedf(0.001)),
+		"" if fans.is_empty() else ", %d fans at %.2f rad" % [fans.size(), (fans[0] as Node3D).rotation.z]])
+	_cf_step = Vector4.ZERO
+	_cf_i += 1
+	_cf_t = -0.4
+	if _cf_i >= CF_STEPS.size():
+		_cf_dir = ""
+		var bad: bool = not is_instance_valid(j.controls) or maxf(maxf(_cf_worst.x, _cf_worst.y), maxf(_cf_worst.z, _cf_worst.w)) > 0.03
+		print("[cockpit] RESULT: %s -- %s: off by at most %.3f / %.3f (hands), %.3f / %.3f (feet) m" % [
+			"FAILED" if bad else "ok", j.spec["id"], _cf_worst.x, _cf_worst.y, _cf_worst.z, _cf_worst.w])
+		world.get_tree().quit()
+
 ## --standup (preset free:c130 / free:c17 / free:a320): up out of the seat
 ## in the air with U, standing inside while the autopilot holds it, and back
 ## into the seat at the helm.
@@ -1923,8 +2234,8 @@ func _stand_up(delta: float) -> void:
 				var cn: Node3D = _su_jet.crew[ci]["node"] as Node3D
 				seats.append(is_instance_valid(cn) and cn.visible)
 			print("[standup] crew seats shown: %s" % str(seats))
-			if seats.size() > 1 and (bool(seats[0]) or not bool(seats[1])):
-				_su_finish("FAILED -- pilot's seat shown or copilot gone: %s" % str(seats))
+			if seats.size() > 1 and (bool(seats[0]) or bool(seats[1])):
+				_su_finish("FAILED -- somebody drawn in a seat while he is up: %s" % str(seats))
 				return
 			if _su_shot != "":
 				var vc: Camera3D = world.get_viewport().get_camera_3d()
@@ -1967,8 +2278,10 @@ func _stand_up(delta: float) -> void:
 			_su_step = 3
 			_su_t = 0.0
 		3:
-			if _su_t < 1.0:
+			# (round into the seat and down takes him a few seconds)
+			if _su_t < 1.0 or (world.boarding and _su_t < 12.0):
 				return
+			print("[standup] sat down again in %.1f s, %.0f m off the height" % [_su_t, _su_jet.global_position.y - _su_alt])
 			var seated: bool = world.player == _su_jet and not world.on_foot and _su_jet.active
 			print("[standup] back in the seat: %s" % str(seated))
 			_su_finish("ok" if seated else "FAILED -- could not sit back down")
@@ -1980,6 +2293,8 @@ func _su_finish(r: String) -> void:
 
 func tick_small_arms(delta: float) -> void:
 	_stand_up(delta)
+	_orbit_test(delta)
+	_cockpit_fly(delta)
 	_interior_test(delta)
 	_quad_hold(delta)
 	_flame_test(delta)

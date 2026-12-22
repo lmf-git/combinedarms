@@ -100,6 +100,17 @@ static func multimesh(mesh: Mesh, xforms: Array, nm: String) -> MultiMeshInstanc
 ## whole from the eye to `from`, dithered away to nothing at `to`. Scatter
 ## drawn in batches faded batch by batch, and a batch is a tile of country --
 ## a whole wood came in at once.
+## How many of a mesh drawn many times over there are now. Never down to none
+## with `instance_count`: with physics interpolation on, the engine frees the
+## buffer and then writes last tick's places into it ("Buffer argument is not
+## a valid buffer"). None is all of them there and none shown.
+static func set_count(mm: MultiMesh, n: int) -> void:
+	if n == 0 and mm.instance_count > 0:
+		mm.visible_instance_count = 0
+		return
+	mm.instance_count = n
+	mm.visible_instance_count = -1
+
 static func fade_out(m: ArrayMesh, from: float, to: float) -> ArrayMesh:
 	for i in m.get_surface_count():
 		var sm: Material = m.surface_get_material(i)

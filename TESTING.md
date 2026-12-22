@@ -72,10 +72,21 @@ Useful with any of them:
 |---|---|
 | Tower: built up as climbed, blown out, falls, slabs, doors gone, nothing left floating or unowned | `--preset=cqb:foot --cqbtown=1 --towertest` |
 | Parked car and grenades: dented, crippled, burnt out | `--preset=cqb:foot --cqbtown=1 --carstagetest` |
+| Rocks standing on any airfield, in any town or on a road (with `=DIR`, windowed, the home field and nearest town from above) | `--preset=free:f16 --rockclear[=DIR]` |
+| The aircraft blown up where it is, for what the engine says about it (windowed) | `--preset=free:ANY --wrecktest` |
 | Crags: how many round him, then a stacked cliff blown till it and the one on it are down | `--preset=ground:foot --cragtest` |
 | The same, with a picture before and after (`PATH_before.png`, `PATH_after.png`; not headless) | `--preset=ground:foot --cragshot=PATH` |
 | Woodcutting and mining: a tree chopped down, stone broken off a crag | `--preset=ground:foot --gathertest` |
 | The older weapons (bolt actions, Vietnam, Cold War, bow) side by side, photographed (windowed) | `--preset=cqb:foot --gunlineup=PATH.png` |
+| Bolt rifles reloaded from empty, photographed through his eyes and from the side (windowed) | `--preset=cqb:foot --boltshot=DIR` |
+| The cloud ahead at every height from under the deck to over it: pictures (windowed) | `--preset=free:f16 --skyshot=climb:DIR` |
+| The legs and doors down, half way and up from below, and flat nozzles hard over each way: pictures (windowed) | `--cockpitshots=gear:DIR,ID...` |
+| The pilot's own view, controls worked with the real keys, a picture of each and how far his hands and feet miss (windowed) | `--preset=free:ANY --cockpitfly=DIR` |
+| Hands on a weapon at the hip, aimed, firing and let go, from his eyes and from the side (windowed) | `--preset=cqb:foot --handshot=DIR[,GUN…]` |
+| Walking aboard an airliner and into the seat | `--preset=takeoff:a320 --boardwalk` |
+| The orbit autopilot holding its height for 50 s, fly-by-wire switched off | `--preset=free:ANY --orbittest` |
+| Every cockpit: the view from the seat and the nose from outside, photographed (windowed; `,ID,ID` for some) | `--preset=cqb:foot --cockpitshots=DIR` |
+| Boarding each of these aircraft by its own way in, photographed to the seat (windowed; `ID+` starts aboard) | `--preset=takeoff:f16 --boardshots=DIR,ID,ID` |
 | Only some weapons fired at a mark (ids comma-separated) | `--preset=cqb:foot --armstest=mosin,bow,m79` |
 | New gun voices and incoming sounds not silent; a rocket coming down is heard; Mosin, bow and M79 reloads | `--preset=cqb:foot --soundtest` |
 | Gunship rounds into a block: holes, then brought down | `--preset=cqb:foot --cqbtown=1 --shelltest` |

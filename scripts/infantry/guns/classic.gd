@@ -42,9 +42,18 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 ## A one-piece wooden stock in the old way: from the butt, through a wrist the
 ## hand closes round, under the receiver and out along the barrel to `fore`.
 ## `drop` is how far the butt falls below the line of the bore.
-static func _wood_stock(st: SurfaceTool, b: float, fore: float, drop: float, hw := 0.021) -> void:
-	GunModel.slab(st, GunModel._p([
-		fore, -0.004, 0.090, -0.008, 0.120, -0.016, b, -0.010 - drop * 0.3,
+static func _wood_stock(st: SurfaceTool, b: float, fore: float, drop: float, hw := 0.021,
+		well := false) -> void:
+	var cut: Array = []
+	if well:
+		# the magazine well, down through the wood, and the wood either side
+		var za: float = GunModel.PORT_Z.x - 0.002
+		var zb: float = GunModel.PORT_Z.y + 0.002
+		cut = [za, -0.007, za, -0.045, zb, -0.045, zb, -0.007]
+		for sx in [-1.0, 1.0]:
+			GunModel.slab(st, GunModel._p([za, -0.045, zb, -0.045, zb, -0.007, za, -0.007]),
+				(hw - 0.0100) * 0.5, sx * (hw + 0.0100) * 0.5)
+	GunModel.slab(st, GunModel._p([fore, -0.004] + cut + [0.090, -0.008, 0.120, -0.016, b, -0.010 - drop * 0.3,
 		b, -0.125 - drop, b - 0.03, -0.128 - drop, 0.13, -0.080, 0.075, -0.098,
 		0.045, -0.104, 0.025, -0.070, -0.050, -0.050, fore + 0.02, -0.030, fore, -0.024]), hw)
 	# the butt plate
@@ -56,8 +65,11 @@ static func _wood_stock(st: SurfaceTool, b: float, fore: float, drop: float, hw 
 static func _turn_bolt(k: GunModel.Kit, bent: bool) -> void:
 	var bt := k.at("bolt")
 	k.pivots["bolt"] = Vector3(0, 0.004, 0)
-	GunModel.tube(bt, 0.0110, 0.0110, 0.083, -0.080, Vector3(0, 0.004, 0), 10)
-	GunModel.tube(bt, 0.0135, 0.0120, 0.100, 0.083, Vector3(0, 0.004, 0), 10)
+	k.mats["bolt"] = MeshKit.mat(Color(0.56, 0.56, 0.58), 0.30, 0.75)
+	GunModel.tube(bt, 0.0110, 0.0110, 0.083, -0.088, Vector3(0, 0.004, 0), 12)
+	# the extractor down the side of it, and the cocking piece at the back
+	GunModel.blk(bt, Vector3(0.003, 0.005, 0.060), Vector3(0.0105, 0.008, -0.056))
+	GunModel.tube(bt, 0.0125, 0.0115, 0.128, 0.083, Vector3(0, 0.004, 0), 12)
 	GunModel.blk(bt, Vector3(0.050, 0.008, 0.009), Vector3(0.036, 0.002 if not bent else -0.002, 0.091))
 	GunModel.blk(bt, Vector3(0.017, 0.017, 0.017), BOLT_KNOB)
 
@@ -70,10 +82,10 @@ static func _bolt_rifle(k: GunModel.Kit, g: Dictionary, enfield: bool) -> void:
 	# the round receiver, and the magazine in the stock under it: five rounds
 	# loaded down from the top off a clip (the Mosin's), or a box of ten
 	# hanging under the stock (the Enfield's)
-	GunModel.tube(m, 0.017, 0.017, 0.085, -0.13, Vector3(0, 0.004, 0), 12)
+	GunModel.bolt_receiver(m, 0.017, Vector2(0.0, 128.0), true)
 	_turn_bolt(k, enfield)
 	var fore: float = -ln + (0.10 if enfield else 0.12)
-	_wood_stock(f, b, fore, 0.010 if enfield else 0.018)
+	_wood_stock(f, b, fore, 0.010 if enfield else 0.018, 0.021, true)
 	if enfield:
 		# the wood runs out nearly to the muzzle, with a handguard over the top
 		GunModel.slab(f, GunModel._p([-0.13, 0.010, fore + 0.02, 0.010, fore + 0.02, 0.024, -0.13, 0.026]), 0.015)

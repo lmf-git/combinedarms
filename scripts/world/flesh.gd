@@ -179,7 +179,11 @@ void vertex() {
 
 void fragment() {
 	if (near_fade > 0.5) {
-		float f = smoothstep(0.22, 0.48, dist);
+		// (his chest and shoulders: his arms and hands are out in front of him
+		// on what he is holding, and are meant to be seen. At rest they hang
+		// clear of his sides, so how far out a point is there says which.)
+		float arm = smoothstep(0.18, 0.22, abs(lp.x));
+		float f = smoothstep(mix(0.22, 0.07, arm), mix(0.48, 0.13, arm), dist);
 		if (f < fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))))) discard;
 	}
 	float near = 1.0 - smoothstep(5.0, 30.0, dist);

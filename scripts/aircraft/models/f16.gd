@@ -30,7 +30,7 @@ static func spec() -> Dictionary:
 		"gun": {"rounds": 511, "rpm": 6000, "muzzle": 1030.0, "damage": 9.0,
 				"pos": Vector3(-0.55, 0.55, -1.9)},
 		"gear": [
-			{"pos": Vector3(0.0, -1.62, -3.4), "r": 0.34, "steer": true, "brake": false, "len": 0.85},
+			{"pos": Vector3(0.0, -1.62, -3.4), "r": 0.34, "steer": true, "brake": false, "len": 0.85, "aft": true},
 			{"pos": Vector3(-1.35, -1.56, 0.55), "r": 0.44, "steer": false, "brake": true, "len": 0.80},
 			{"pos": Vector3(1.35, -1.56, 0.55), "r": 0.44, "steer": false, "brake": true, "len": 0.80},
 		],
@@ -67,7 +67,8 @@ static func spec() -> Dictionary:
 					  "t": 0.18}],
 			"vents": [{"x": 1.0, "cant": 60.0, "poly": [Vector2(4.6, -0.9), Vector2(6.4, -2.0), Vector2(6.7, -0.85)], "t": 0.10}],
 			"canopy": {"z0": -5.7, "z1": -1.9, "w": 0.60, "h": 0.48, "y": 0.70},
-			"intakes": [{"pos": Vector3(0.0, -1.05, -3.3), "size": Vector3(1.5, 0.95, 3.2), "yaw": 0.0}],
+			"intakes": [],
+			"scoop": {"z": -4.25, "w": 0.80, "d": 0.60, "end": 4.2},
 			"nozzles": [Vector3(0.0, -0.05, 7.0)],
 			"nozzle_kind": "round",
 		},

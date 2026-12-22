@@ -26,6 +26,7 @@ var level := Transform3D.IDENTITY
 var frame := Transform3D.IDENTITY
 var _fid := -1
 var _t := 0.0
+var _fans: Array = []
 ## How rough the air is: 0 glass, 1 a bad night.
 var rough := 0.6
 ## A jolt, decaying: [when it started, how hard].
@@ -101,6 +102,8 @@ func jolt(hard: float) -> void:
 	_jolt = Vector2(_t, hard)
 
 func _physics_process(delta: float) -> void:
+	for f: Node3D in _fans:
+		f.rotation.z = fposmod(f.rotation.z + delta * 28.0, TAU)
 	if _fid < 0:
 		return
 	if not global_transform.is_equal_approx(frame):
@@ -236,7 +239,8 @@ func _outside() -> void:
 	var k := kit
 	for side in [-1.0, 1.0]:
 		k.vis("skin", side * (HALF_W + 0.35), -1.0, -2.0, side * (HALF_W + 16.0), -0.75, 4.5)
-		k.vis("skin", side * (HALF_W + 4.0), -2.4, -2.5, side * (HALF_W + 5.6), -0.9, 1.5)
+		_fans.append(JetFactory._add_fan(self, Vector3(side * (HALF_W + 4.8), -1.85, -1.6), 0.95, 3.6, "up",
+			kit.mats["skin"], MeshKit.mat(Color(0.05, 0.05, 0.06), 0.8, 0.1)))
 	k.vis("skin", -0.2, CEIL + 0.3, REAR + 2.0, 0.2, CEIL + 6.0, REAR + 7.0)
 
 func _lighting() -> void:

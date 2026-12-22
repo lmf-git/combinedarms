@@ -233,6 +233,7 @@ func _parked_jet(id: String) -> Node3D:
 		return src.duplicate() as Node3D
 	var m := JetFactory.build(JetSpec.get_spec(id))
 	var node: Node3D = m["root"]
+	JetFactory.stand(m)
 	for h in m["stores"].values():
 		h.visible = false
 	_parked[id] = node

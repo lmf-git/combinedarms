@@ -43,8 +43,11 @@ static func spec() -> Dictionary:
 			"paint": Color(0.68, 0.70, 0.74), "dark": Color(0.19, 0.20, 0.22),
 			"glass": Color(0.30, 0.36, 0.42),
 			"sections": [
-				[-20.5, 0.7, 0.8, 0.4, 2.4],
-				[-18.0, 1.7, 1.9, 0.2, 2.6],
+				[-20.5, 0.35, 0.38, -0.35, 2.2],
+				[-19.7, 1.00, 1.02, -0.22, 2.3],
+				[-18.8, 1.45, 1.50, -0.10, 2.4],
+				[-17.6, 1.80, 1.93, 0.0, 2.6],
+				[-15.5, 2.12, 2.22, 0.0, 2.8],
 				[-14.0, 2.2, 2.3, 0.0, 2.8],
 				[-5.0, 2.3, 2.4, 0.0, 2.8],
 				[4.0, 2.3, 2.4, 0.0, 2.8],
@@ -58,8 +61,21 @@ static func spec() -> Dictionary:
 					 "y": 0.30, "t_root": 0.32, "t_tip": 0.10},
 			"fins": [{"x": 0.0, "cant": 0.0, "poly": [Vector2(11.4, 2.2), Vector2(15.8, 8.8), Vector2(18.0, 8.8), Vector2(18.3, 2.3)], "t": 0.42}],
 			"canopy": {"z0": -19.0, "z1": -15.5, "w": 0.95, "h": 0.55, "y": 1.60},
-			"intakes": [{"pos": Vector3(6.8, -2.00, -2.6), "size": Vector3(1.9, 1.9, 4.4), "yaw": 0.0},
-						{"pos": Vector3(13.0, -1.80, 0.4), "size": Vector3(1.8, 1.8, 4.2), "yaw": 0.0}],
+			"flight_deck": {
+				"windows": {"hub": -17.3, "post": 0.035, "panes": [[0.0, 45.0, 0.97, 1.64],
+					[45.0, 84.0, 0.97, 1.6], [84.0, 114.0, 1.04, 1.54]]},
+				"floor": -0.05, "bulkhead": -16.0, "panel_z": -18.3, "glareshield": 0.98,
+				"seat_x": 0.55, "hips_y": 0.52, "hips_z": -17.37,
+				"door": [-0.40, 0.40, 1.90],
+			},
+			# The mission cabin: the door on the left with its stairs, and the
+			# operators' consoles either side of the aisle.
+			"cabin": {"floor": -0.05, "z1": 11.0, "door": [-15.85, -14.95], "cockpit_door": 0.40,
+				"consoles": [[-12.6, 1.0], [-11.0, 1.0], [-9.4, 1.0], [-7.8, 1.0], [-4.6, -1.0], [-3.0, -1.0],
+					[-1.4, -1.0], [2.0, 1.0], [3.6, 1.0]], "benches": [[6.0, 9.0]]},
+			"intakes": [],
+			"pods": [{"pos": Vector3(6.8, -2.00, -2.6), "r": 0.98, "len": 4.4},
+				{"pos": Vector3(13.0, -1.80, 0.4), "r": 0.94, "len": 4.2}],
 			"nozzles": [],
 			"nozzle_kind": "round",
 			# the rotodome, on its two pylons above the spine

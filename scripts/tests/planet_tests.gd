@@ -759,6 +759,7 @@ func _mesh_tris(m: Mesh) -> int:
 #region --skyshot
 ## --skyshot=DIR (windowed): the cloud deck from in it, from just over its top
 ## and from orbit, and the stars at night, as pictures to look at.
+## --skyshot=climb:DIR: looking level, every so often from under it to over it.
 var _sky_shot := ""
 var _sky_busy := false
 
@@ -770,6 +771,8 @@ func tick_sky_shot() -> bool:
 	return true
 
 func _run_sky_shot() -> void:
+	var climb: bool = _sky_shot.begins_with("climb:")
+	_sky_shot = _sky_shot.trim_prefix("climb:")
 	for k in 60:
 		await world.get_tree().process_frame
 	DirAccess.make_dir_recursive_absolute(_sky_shot)
@@ -784,6 +787,11 @@ func _run_sky_shot() -> void:
 		["over_deck", Vector3(0, 3800, 0), Vector3(1, 3790, -1000)],
 		["high_over", Vector3(0, 6500, 0), Vector3(1, 6300, -1000)],
 		["orbit", Vector3(0, 420000, 0), Vector3(1, 0, -150000)]]
+	if climb:
+		g = 0.0
+		shots = []
+		for y: float in [1200.0, 1600.0, 1830.0, 2000.0, 2150.0, 2230.0, 2350.0, 2500.0, 2700.0, 3000.0, 3400.0, 3700.0]:
+			shots.append(["%d" % int(y), Vector3(0, y, 0), Vector3(1, y, -1000)])
 	for sh in shots:
 		var eye: Vector3 = sh[1]
 		eye.y += g if eye.y < 100000 else 0.0
@@ -797,6 +805,10 @@ func _run_sky_shot() -> void:
 			await world.get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		world.get_viewport().get_texture().get_image().save_png("%s/sky_%s.png" % [_sky_shot, sh[0]])
+	if climb:
+		print("[skyshot] done")
+		world.get_tree().quit()
+		return
 	# night, from the ground, looking up and out
 	if is_instance_valid(world.weather):
 		world.weather.time_of_day = 0.5

@@ -519,6 +519,7 @@ func _seek(delta: float, g: Dictionary) -> void:
 		_tone_t = 0.0
 
 func _begin_reload(g: Dictionary) -> void:
+	clip_again = false
 	w._reload_span = maxf(float(g["reload"]), 0.05)
 	drum_stage = ""
 	_drum_stop = false
@@ -586,8 +587,8 @@ const BY_HAND := {
 	# a turn-bolt with a stripper clip: the bolt up and back, the clip into
 	# its guides, the thumb running the rounds down off it, the empty clip
 	# flicked away, the bolt home and turned down
-	"clip": [[0.06, "bolt", -7.0, 0.80], [0.56, "mag_in", -9.0, 1.30], [0.64, "shell", -8.0, 1.45],
-		[0.70, "shell", -9.0, 1.35], [0.79, "clink", -15.0, 1.6], [0.92, "bolt", -6.0, 1.05]],
+	"clip": [[0.09, "bolt", -7.0, 0.80], [0.56, "mag_in", -9.0, 1.30], [0.64, "shell", -8.0, 1.45],
+		[0.70, "shell", -9.0, 1.35], [0.77, "clink", -15.0, 1.6], [0.88, "bolt", -6.0, 1.05]],
 	# an arrow drawn from the quiver and its nock pressed on to the string
 	"bow": [[0.30, "cloth", -12.0, 1.4], [0.68, "clink", -18.0, 0.55]],
 	# the M79 broken open (the empty out with it), a grenade in, snapped shut
@@ -601,6 +602,11 @@ func _work_by_hand(p: float, g: Dictionary, at: Vector3) -> void:
 	var marks: Array = BY_HAND[kind]
 	while _reload_mark < marks.size() and p >= float(marks[_reload_mark][0]):
 		var m: Array = marks[_reload_mark]
+		# between two clips the bolt stays open: neither drawn nor shut
+		if kind == "clip" and ((_reload_mark == 0 and clip_again) \
+				or (_reload_mark == marks.size() - 1 and clip_more(g))):
+			_reload_mark += 1
+			continue
 		Sfx.play_at(world, String(m[1]), at, float(m[2]), float(m[3]) * randf_range(0.96, 1.04), 40.0)
 		_reload_mark += 1
 	if w.reloading <= 0.0:
@@ -617,6 +623,14 @@ func _work_by_hand(p: float, g: Dictionary, at: Vector3) -> void:
 		if g.has("clip") and w.ammo < int(g["mag"]) and w.spare > 0:
 			w.reloading = w._reload_span
 			_reload_mark = 0
+			clip_again = true
+
+## This clip follows another straight in, the bolt still open from it.
+var clip_again := false
+## Another clip will follow this one.
+func clip_more(g: Dictionary) -> bool:
+	var n: int = int(g.get("clip", 0))
+	return n > 0 and w.ammo + n < int(g["mag"]) and w.spare > n
 
 ## The drum swung out and the cases dropped, a round into each tube that wants
 ## one, and the drum pushed home. The trigger breaks off the loading with

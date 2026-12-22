@@ -173,8 +173,27 @@ static func _low_ground(w: Vector3, size: Vector3, yaw: float) -> float:
 			lo = minf(lo, Sim.height_at(q.x, q.z))
 	return lo
 
+## Off every airfield -- the ground it is levelled over, and the approach off
+## each end -- and out of every town: asked of the places themselves, not of
+## what happens to be standing in them. A runway has no box, and a street none.
+static func _off_places(w: Vector3, r: float) -> bool:
+	for fd in Sim.fields:
+		var l: Vector2 = Sim.field_local(fd, w.x, w.z)
+		if absf(l.x) < 950.0 + r and absf(l.y) < 2600.0 + r:
+			return false
+		if absf(l.x) < 260.0 + r and absf(l.y) < 5200.0 + r:
+			return false
+	if Scenery.current != null and is_instance_valid(Scenery.current):
+		var b: Vector3 = Sim.world_to_boot(w)
+		for s in Scenery.current.sites:
+			if Vector2(b.x, b.z).distance_to(s["c"] as Vector2) < float(s["r"]) * 1.15 + r:
+				return false
+	return true
+
 ## Nothing built there, and no road through it.
 static func _clear_at(w: Vector3, r: float) -> bool:
+	if not _off_places(w, r):
+		return false
 	for id in Obstacles.ids_in(Vector2(w.x - r, w.z - r), Vector2(w.x + r, w.z + r)):
 		# what the town built, standing or knocked down since: the same answer
 		# whenever and wherever the tile is laid out
@@ -262,7 +281,7 @@ func _draw(key: Vector2i) -> void:
 		var mmi: MultiMeshInstance3D = t["mms"][v]
 		var mm: MultiMesh = mmi.multimesh
 		var l: Array = lists[v]
-		mm.instance_count = l.size()
+		MeshKit.set_count(mm, l.size())
 		var lo := Vector3(INF, INF, INF)
 		var hi := -lo
 		for i in l.size():
@@ -377,17 +396,37 @@ func _break(m: Array, from: Vector3, fell := false) -> void:
 	var nrm: Vector3 = Sim.normal_at(foot.x, foot.z)
 	var down := Vector3(nrm.x, 0.0, nrm.z)
 	down = down.normalized() if down.length() > 0.01 else (foot - from).normalized()
-	var n: int = clampi(int(sz.x * sz.z / 30.0) + 2, 2, 7)
-	var h: String = String(m[0])
-	for i in n:
-		var u: float = fmod(float(hash(h + str(i))) * 0.000123, 1.0)
-		var v: float = fmod(float(hash(str(i) + h)) * 0.000317, 1.0)
-		var off := Vector3((u - 0.5) * sz.x, 0, (v - 0.5) * sz.z)
-		var thrown: float = (sz.y * (0.8 + u) if fell else sz.y * 0.2 * v)
-		var at: Vector3 = foot + Basis(Vector3.UP, yaw) * off + down * thrown
-		var ps := Vector3(sz.x, sz.y, sz.z) * (0.32 + 0.18 * v)
-		ps.y = minf(ps.y, maxf(ps.x, ps.z) * 0.8)
-		_rubble.add_piece(at, ps, yaw + u * TAU, Color(0.42, 0.40, 0.37))
+	# broken where it stood, into lumps that fill the shape of it, each thrown
+	# away from the blast and out from the middle. The same on every machine:
+	# from its own name. (By a hash a lump, the hashes of "..1" and "..2" are
+	# next to each other, and every lump of it came down in one place, in a
+	# stack.)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(String(m[0]) + " broken")
+	var turn := Basis(Vector3.UP, yaw)
+	var edge: float = maxf(pow(sz.x * sz.y * sz.z / 14.0, 1.0 / 3.0), 1.0)
+	var nx: int = clampi(roundi(sz.x / edge), 1, 5)
+	var ny: int = clampi(roundi(sz.y / edge), 1, 3)
+	var nz: int = clampi(roundi(sz.z / edge), 1, 4)
+	var cell := Vector3(sz.x / nx, sz.y / ny, sz.z / nz)
+	var core: Vector3 = foot + Vector3(0, sz.y * 0.4, 0)
+	for iy in ny:
+		for ix in nx:
+			for iz in nz:
+				var local := Vector3((ix + 0.5) * cell.x - sz.x * 0.5, (iy + 0.5) * cell.y, (iz + 0.5) * cell.z - sz.z * 0.5)
+				local += Vector3(rng.randf_range(-0.15, 0.15), 0.0, rng.randf_range(-0.15, 0.15)) * cell
+				var at: Vector3 = foot + turn * (local * 0.85)
+				var ps := Vector3(cell.x * rng.randf_range(0.55, 0.95), cell.y * rng.randf_range(0.55, 0.9), cell.z * rng.randf_range(0.55, 0.95))
+				var out_v: Vector3 = at - core
+				var blown: Vector3 = at - from
+				var v: Vector3 = out_v.normalized() * rng.randf_range(0.5, 1.8)
+				if fell:
+					v += down * rng.randf_range(1.5, 3.5)
+				else:
+					v += blown.normalized() * rng.randf_range(1.0, 4.0) + Vector3(0, rng.randf_range(0.5, 3.0), 0) + down * 1.0
+				var spin := Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.5, 0.5), rng.randf_range(-1, 1)) * 2.5
+				_rubble.throw_lump(at, ps, Quaternion(turn * Basis(Vector3.UP, rng.randf_range(-0.5, 0.5))), v, spin,
+					rng.randi() % FallenRubble.SHAPES, Color(0.42, 0.40, 0.37))
 	Effects.wake_near(foot, maxf(sz.x, sz.z) + 6.0)
 	CollapseDust.burst(world, Transform3D(Basis(Vector3.UP, yaw), foot), Vector2(sz.x, sz.z) * 0.5,
 		0.0, sz.y * 1.2, clampf(sz.y / 12.0, 0.3, 1.0), down * 4.0)

@@ -246,14 +246,15 @@ static func _ac130(base: Dictionary) -> Dictionary:
 	var shape: Dictionary = s["shape"]
 	shape["paint"] = Color(0.23, 0.24, 0.23)
 	shape["side_guns"] = [
-		{"pos": Vector3(-2.30, -0.95, 2.60), "length": 3.6, "radius": 0.135,
+		# (over the bulge the wheels go up into)
+		{"pos": Vector3(-2.30, -0.58, 2.60), "length": 3.6, "radius": 0.135,
 		 "depress": 12.0},
 		{"pos": Vector3(-2.30, -0.55, 0.40), "length": 2.9, "radius": 0.085,
 		 "depress": 11.0},
 		{"pos": Vector3(-2.30, -0.40, -1.60), "length": 2.3, "radius": 0.060,
 		 "depress": 10.0},
 	]
-	shape["gun_ports"] = [Vector3(-5.82, -1.70, 2.60), Vector3(-5.15, -1.10, 0.40),
+	shape["gun_ports"] = [Vector3(-5.82, -1.33, 2.60), Vector3(-5.15, -1.10, 0.40),
 		Vector3(-4.56, -0.80, -1.60)]
 	(shape["hold"] as Dictionary)["half"] = Vector3(1.85, 2.25, 6.4)
 	return s
@@ -274,14 +275,14 @@ static func _door_gunship(base: Dictionary) -> Dictionary:
 		 "blast": 3.5, "frag": 6.0, "muzzle": 805.0, "spread": 0.004, "ports": [chin]},
 		{"id": "hydra", "name": "70 mm Hydra rockets", "rpm": 150.0, "damage": 220.0,
 		 "blast": 8.0, "frag": 14.0, "muzzle": 300.0, "spread": 0.004, "missile": "hydra",
-		 "ports": [Vector3(-1.95, -0.42, 0.6), Vector3(1.95, -0.42, 0.6)]},
+		 "ports": [Vector3(-1.52, -0.72, -0.7), Vector3(1.52, -0.72, -0.7)]},
 		# The Hellfires off the outer rails. They were on the aircraft and on
 		# the gunner's selector, but not in this list -- and a gunner's weapon
 		# not found here is the first one, so picking HELLFIRE fired the chin
 		# gun.
 		{"id": "agm114", "name": "AGM-114 Hellfire", "rpm": 24.0, "damage": 340.0,
 		 "blast": 12.0, "frag": 16.0, "muzzle": 120.0, "spread": 0.0, "missile": "agm114",
-		 "ports": [Vector3(-2.60, -0.35, 0.4), Vector3(2.60, -0.35, 0.4)]},
+		 "ports": [Vector3(-2.28, -0.78, -0.4), Vector3(2.28, -0.78, -0.4)]},
 	]
 	return s
 

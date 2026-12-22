@@ -296,9 +296,12 @@ static func body_shapes_of(l: Dictionary, rest: Array, lost: Dictionary, holes: 
 				# the sleeve to just short of the wrist, a cuff rolled at its end,
 				# and the wrist coming out from under it into the hand
 				_cone(s, el, wr - d * 0.03, fa + fsf, wrist_r + fsf + 0.002, 0.028, side[1], lo_col, lo_mat)
-				_cone(s, wr - d * 0.045, wr - d * 0.018, wrist_r + fsf + 0.005, wrist_r + fsf + 0.005, 0.004, side[1],
+				_cone(s, wr - d * 0.045, wr - d * 0.010, wrist_r + fsf + 0.005, wrist_r + fsf + 0.005, 0.004, side[1],
 					lo_col, lo_mat)
-				_cone(s, wr - d * 0.03, wr + d * 0.02, wrist_r, wrist_r * 0.95, 0.008, side[1], skin, SKIN_K)
+				# (gloved, that is glove too)
+				var gloved: bool = l.get("helmet", false)
+				_cone(s, wr - d * 0.03, wr, wrist_r, wrist_r * 0.95, 0.008, side[1], Pilot.GLOVE if gloved else skin,
+					LEATHER if gloved else SKIN_K)
 			else:
 				_cone(s, el, wr + d * 0.02, fa, wrist_r * 0.95, 0.028, side[1], skin, SKIN_K)
 			_cone(s, el + d * 0.03 + out_v * 0.012, el + d * 0.14 + out_v * 0.008, 0.028 * M * arm_k, 0.02, 0.03,
@@ -469,7 +472,9 @@ static func hand_jobs(fig: Pilot, l: Dictionary, rest: Array) -> Array:
 		if bool(l.get("helmet", false)):
 			col = Pilot.GLOVE
 			mat = LEATHER
-		_cone(s, wr * Vector3(0, 0.025, 0), wr * Vector3(0, -0.03, 0), 0.024, 0.026, 0.01, wi, col, mat)
+		# (round at the joint itself and nothing back of it: a stub of it up the
+		# sleeve swung out through the cuff when the wrist bent)
+		_cone(s, wr.origin, wr * Vector3(0, -0.03, 0), 0.0265, 0.026, 0.01, wi, col, mat)
 		_hands(s, fig, l, rest, side)
 		# fitted to the hand's own bones and the flesh round them: the
 		# fingertips past the last joints, the wrist above the palm

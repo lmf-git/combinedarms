@@ -70,12 +70,10 @@ static func spec() -> Dictionary:
 				 "y": 0.55, "t_root": 0.34, "t_tip": 0.12},
 			"fins": [{"x": 0.0, "cant": 0.0, "poly": [Vector2(10.4, 1.8), Vector2(14.2, 7.4), Vector2(16.2, 7.4), Vector2(16.8, 2.0)], "t": 0.40}],
 			"canopy": {"z0": -18.3, "z1": -15.6, "w": 0.85, "h": 0.55, "y": 1.35},
-			# Windows as [z0, z1, from, to] degrees round the right side (0 out
-			# along the side, 90 the crown): the windscreen, then two side
-			# windows. The left side is their mirror.
+			# Its windows: see `FlightDeck.panes`.
 			"flight_deck": {
-				"windows": [[-18.3, -17.25, 45.0, 90.0], [-17.25, -16.65, 30.0, 60.0],
-					[-16.65, -16.05, 30.0, 60.0]],
+				"windows": {"hub": -16.3, "post": 0.035, "panes": [[0.0, 45.0, 0.95, 1.62],
+					[45.0, 84.0, 0.95, 1.58], [84.0, 114.0, 1.02, 1.52]]},
 				"floor": -0.05, "bulkhead": -15.3, "panel_z": -17.3, "glareshield": 0.98,
 				"seat_x": 0.55, "hips_y": 0.50, "hips_z": -16.37,
 				"door": [-0.40, 0.40, 1.90],
@@ -86,7 +84,7 @@ static func spec() -> Dictionary:
 			"cabin": {"floor": -0.05, "z1": 12.0, "door": [-15.15, -14.25],
 				"rows": [-12.6, 0.81, 29], "aisle": 0.27, "cockpit_door": 0.40},
 			"intakes": [],
-			"nozzles": [Vector3(-5.6, -1.9, -1.2), Vector3(5.6, -1.9, -1.2)],
+			"nozzles": [],
 			"nozzle_kind": "round",
 			"pods": [{"pos": Vector3(5.6, -1.9, -2.6), "r": 1.05, "len": 3.6}],
 		},

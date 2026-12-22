@@ -230,6 +230,12 @@ func parse_arg(a: String) -> bool:
 		world.street_fight.skip_deploy = true
 	elif a.begins_with("--gunlineup="):
 		_lineup = a.substr(12)
+	elif a.begins_with("--handshot="):
+		_handshot = a.substr(11)
+	elif a.begins_with("--boltshot="):
+		_boltshot = a.substr(11)
+	elif a.begins_with("--cockpitshots="):
+		_cockpitshots = a.substr(15)
 	elif a == "--sunland":
 		_sun_land = 1
 	elif a == "--soundtest":
@@ -2857,6 +2863,18 @@ func _tick_sun_land() -> void:
 func tick_tower_test() -> void:
 	if _sun_land > 0:
 		_tick_sun_land()
+	if _handshot != "" and is_instance_valid(world.walker) and Time.get_ticks_msec() > 12000:
+		var hp := _handshot
+		_handshot = ""
+		_run_handshot(hp)
+	if _boltshot != "" and is_instance_valid(world.walker) and Time.get_ticks_msec() > 12000:
+		var bp := _boltshot
+		_boltshot = ""
+		_run_boltshot(bp)
+	if _cockpitshots != "" and Time.get_ticks_msec() > 5000:
+		var cd := _cockpitshots
+		_cockpitshots = ""
+		_run_cockpitshots(cd)
 	if _lineup != "" and Time.get_ticks_msec() > 9000:
 		var lp := _lineup
 		_lineup = ""
@@ -2979,13 +2997,38 @@ func _run_crag_test() -> void:
 		k += 1
 		await world.get_tree().physics_frame
 	if cam != null:
-		for i in 150:
-			await world.get_tree().physics_frame
+		for shot in 4:
+			for i in 45:
+				cam.make_current()
+				await world.get_tree().physics_frame
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s_fall%d.png" % [_crag_shot, shot])
+	var waited := 0
+	while is_instance_valid(cg._rubble) and not cg._rubble.flying.is_empty() and waited < 2000:
+		waited += 1
+		await world.get_tree().physics_frame
+	# none of them on top of a stack: how high each lies off the ground
+	var highest := 0.0
+	var hung := 0
+	var spots := {}
+	var apart := 0.0
+	if is_instance_valid(cg._rubble):
+		for p in cg._rubble.pieces:
+			var pf: Vector3 = p[0]
+			highest = maxf(highest, pf.y - Sim.height_at(pf.x, pf.z))
+			apart = maxf(apart, Vector2(pf.x - foot.x, pf.z - foot.z).length())
+			spots[Vector2i(roundi(pf.x), roundi(pf.z))] = true
+			if cg._rubble._rest_y(pf, p[1], float(p[2]), int(p[3])) < pf.y - 0.6:
+				hung += 1
+			Obstacles.move_box(int(p[3]), pf, (p[1] as Vector3).x * 0.42, (p[1] as Vector3).y * 0.9, (p[1] as Vector3).z * 0.42, float(p[2]))
+	print("[crag] at rest %.1f s after; the highest lies %.1f m up, %d hang in the air, %d different spots, the furthest %.0f m off" % [
+		waited / 120.0, highest, hung, spots.size(), apart])
+	if cam != null:
 		await _crag_picture(cam, _crag_shot + "_after.png")
 	var top_gone: bool = float(Crags._hp.get(stacked[0], 1.0)) <= 0.0
 	var lumps: int = cg._rubble.pieces.size() if is_instance_valid(cg._rubble) else 0
 	print("[crag] down after %d charges; the one on it down %s; %d lumps lying" % [k, str(top_gone), lumps])
-	print("[crag] RESULT: %s" % ("PASS" if top_gone and lumps > 0 else "FAIL"))
+	print("[crag] RESULT: %s" % ("PASS" if top_gone and lumps > 0 and hung == 0 and spots.size() > lumps * 0.8 and apart < 90.0 else "FAIL"))
 	world.get_tree().quit()
 
 ## What a collapse left that it should not have: debris resting on nothing,
@@ -10234,6 +10277,277 @@ func _run_gather_test() -> void:
 		and int(Gathering.pouch["stone"]) > stone0
 	print("[gather] line: %s" % Gathering.line())
 	print("[gather] RESULT: %s" % ("PASS" if ok else "FAIL"))
+
+var _boltshot := ""
+var _cockpitshots := ""
+
+## An empty lit place high up, for pictures of one thing.
+func _photo_stage() -> Array:
+	if is_instance_valid(world.hud):
+		world.hud.visible = false
+	for c in world.find_children("*", "Control", true, false):
+		(c as Control).visible = false
+	var stage := Node3D.new()
+	world.add_child(stage)
+	stage.global_position = Vector3(0, 4000, 0)
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.55, 0.68, 0.82)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.6, 0.6, 0.62)
+	var sun := DirectionalLight3D.new()
+	sun.light_energy = 1.2
+	stage.add_child(sun)
+	sun.look_at_from_position(Vector3(4001, 1, -0.5) - Vector3(4000, 0, 0), Vector3.ZERO)
+	var cam := Camera3D.new()
+	cam.environment = e
+	cam.near = 0.03
+	stage.add_child(cam)
+	return [stage, cam]
+
+func _photo(cam: Camera3D, path: String) -> void:
+	for i in 4:
+		cam.make_current()
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png(path)
+
+## --cockpitshots=DIR[,ID...] (windowed): every aeroplane's view from the seat
+## and its nose from outside, and how far down over the nose he can see.
+func _run_cockpitshots(arg: String) -> void:
+	var gear_only: bool = arg.begins_with("gear:")
+	var a := arg.trim_prefix("gear:").split(",")
+	var ids: PackedStringArray = a.slice(1) if a.size() > 1 else JetSpec.ids()
+	var set_up := _photo_stage()
+	var stage: Node3D = set_up[0]
+	var cam: Camera3D = set_up[1]
+	for id in ids:
+		if id == "cabin":
+			# the airliner fought in, its engine from outside and from a window
+			var plane := Airliner.new()
+			stage.add_child(plane)
+			plane.build(stage.global_position)
+			for v in [["out", Vector3(11.5, 0.5, -8.5)], ["window", Vector3(1.4, 1.2, -5.5)]]:
+				plane.set_physics_process(false)
+				cam.fov = 60.0
+				cam.global_position = plane.global_transform * (v[1] as Vector3)
+				cam.look_at(plane.global_transform * Vector3(6.7, -1.5, -2.0))
+				await _photo(cam, "%s/cabin_%s.png" % [a[0], v[0]])
+			plane.queue_free()
+			continue
+		var spec: Dictionary = JetSpec.get_spec(id)
+		if bool(spec.get("unmanned", false)):
+			continue
+		var m: Dictionary = JetFactory.build(spec)
+		stage.add_child(m["root"])
+		if gear_only:
+			await _gear_shots(stage, cam, a[0], id, spec, m)
+			(m["root"] as Node).queue_free()
+			continue
+		var eye: Vector3 = m["cockpit"]
+		var steep := -90.0
+		for s in MeshKit.smooth_sections(spec["shape"]["sections"]):
+			if float(s[0]) < eye.z - 0.9:
+				steep = maxf(steep, rad_to_deg(atan2(float(s[2]) + float(s[3]) - eye.y, eye.z - float(s[0]))))
+		print("[cockpit] %s: eye %s, over the nose %.1f deg" % [id, str(eye), steep])
+		if m.has("bow"):
+			(m["bow"] as Node3D).visible = true
+		cam.position = eye
+		cam.rotation = Vector3.ZERO
+		cam.fov = 78.0
+		await _photo(cam, "%s/%s_eye.png" % [a[0], id])
+		if m.has("bow"):
+			(m["bow"] as Node3D).visible = false
+		for f in m["crew"]:
+			(f as Node3D).visible = true
+		cam.fov = 50.0
+		cam.position = eye + Vector3(4.2, 1.6, -4.6)
+		cam.look_at(stage.global_position + eye + Vector3(0, -0.3, -0.4))
+		await _photo(cam, "%s/%s_out.png" % [a[0], id])
+		# all of it: from ahead, from behind, and square on from the left
+		var long: float = float(spec["shape"]["sections"][-1][0]) - float(spec["shape"]["sections"][0][0])
+		for v in [["front", Vector3(0.55, 0.22, -0.75)], ["back", Vector3(-0.55, 0.25, 0.80)], ["left", Vector3(-1.05, 0.02, 0.0)]]:
+			var mid := Vector3(0, 0, float(spec["shape"]["sections"][0][0]) + long * 0.5)
+			cam.position = mid + (v[1] as Vector3) * long
+			cam.look_at(stage.global_position + mid)
+			await _photo(cam, "%s/%s_%s.png" % [a[0], id, v[0]])
+		# the hole he sits in: over his shoulder, and straight down, no glass
+		for hood in (m["root"] as Node).find_children("CanopyHinge", "", true, false):
+			(hood as Node3D).visible = false
+		cam.position = eye + Vector3(1.5, 1.3, -1.6)
+		cam.look_at(stage.global_position + eye + Vector3(0, -0.45, 0.1))
+		await _photo(cam, "%s/%s_well.png" % [a[0], id])
+		for lad in (m["root"] as Node).find_children("Ladder", "", true, false):
+			(lad as Node3D).visible = true
+			cam.position = eye + Vector3(-3.2, 1.2, -2.6)
+			cam.look_at(stage.global_position + eye + Vector3(-0.5, -0.8, 0.1))
+			await _photo(cam, "%s/%s_ladder.png" % [a[0], id])
+			(lad as Node3D).visible = false
+		cam.position = eye + Vector3(0.0, 3.0, 0.3)
+		cam.look_at(stage.global_position + eye + Vector3(0, -0.5, 0.0), Vector3.FORWARD)
+		await _photo(cam, "%s/%s_top.png" % [a[0], id])
+		cam.position = eye + Vector3(3.2, 0.3, 0.2)
+		cam.look_at(stage.global_position + eye + Vector3(0, -0.4, 0.2))
+		await _photo(cam, "%s/%s_beside.png" % [a[0], id])
+		for hood in (m["root"] as Node).find_children("CanopyHinge", "", true, false):
+			(hood as Node3D).visible = true
+		cam.position = eye + Vector3(2.6, -2.5, -4.6)
+		cam.look_at(stage.global_position + eye + Vector3(0, -1.5, 1.2))
+		await _photo(cam, "%s/%s_under.png" % [a[0], id])
+		cam.position = eye + Vector3(-7.5, -1.6, 0.5)
+		cam.look_at(stage.global_position + eye + Vector3(0, -1.0, 2.4))
+		await _photo(cam, "%s/%s_side.png" % [a[0], id])
+		# the legs half way up, from in front of the intakes
+		for g: Node3D in m["gear"]:
+			if String(g.get_meta("fold", "")) == "":
+				g.rotation.x = deg_to_rad(-44.0 if g.has_meta("aft") else 44.0)
+		cam.position = eye + Vector3(1.6, -1.9, -4.2)
+		cam.look_at(stage.global_position + eye + Vector3(0.4, -1.6, 1.2))
+		await _photo(cam, "%s/%s_legs.png" % [a[0], id])
+		for pod: Dictionary in spec["shape"].get("pods", []).slice(0, 1):
+			var pp: Vector3 = pod["pos"]
+			for w in [["fan", -1.0], ["core", 1.0]]:
+				cam.position = pp + Vector3(2.6, 1.1, float(w[1]) * 5.0)
+				cam.look_at(stage.global_position + pp)
+				await _photo(cam, "%s/%s_%s.png" % [a[0], id, w[0]])
+		(m["root"] as Node).queue_free()
+		await world.get_tree().process_frame
+	print("[cockpit] done")
+	world.get_tree().quit()
+
+## --cockpitshots=gear:DIR,ID...: the legs down, half way and up from below on
+## the left, the nose leg close to, and a vectoring nozzle hard over each way.
+func _gear_shots(stage: Node3D, cam: Camera3D, dir: String, id: String, spec: Dictionary, m: Dictionary) -> void:
+	var nose: Vector3 = spec["gear"][0]["pos"]
+	var main: Vector3 = spec["gear"][1]["pos"]
+	cam.fov = 50.0
+	for t: float in [1.0, 0.5, 0.0]:
+		JetFactory.pose_gear(m, t)
+		cam.position = main + Vector3(-6.5, -1.6, -7.0)
+		cam.look_at(stage.global_position + main + Vector3(0.6, 0.9, 0.6))
+		await _photo(cam, "%s/%s_main%d.png" % [dir, id, int(t * 10.0)])
+		cam.position = nose + Vector3(-3.6, -1.0, -4.4)
+		cam.look_at(stage.global_position + nose + Vector3(0, 0.9, -0.3))
+		await _photo(cam, "%s/%s_nose%d.png" % [dir, id, int(t * 10.0)])
+	for pv: Node3D in m["nozzles"]:
+		if not pv.has_meta("flaps"):
+			return
+	if (m["nozzles"] as Array).is_empty():
+		return
+	for v: float in [0.0, 1.0, -1.0]:
+		for pv: Node3D in m["nozzles"]:
+			for fl: Node3D in pv.get_meta("flaps"):
+				fl.rotation.x = deg_to_rad(float(spec["tvc_pitch"])) * v
+		var tail: Vector3 = (m["nozzles"][0] as Node3D).position * Vector3(0, 1, 1)
+		for w: Array in [["a", Vector3(-3.4, 1.7, 5.2)], ["b", Vector3(-6.0, 0.15, 1.2)]]:
+			cam.position = tail + (w[1] as Vector3)
+			cam.look_at(stage.global_position + tail)
+			await _photo(cam, "%s/%s_noz%s%d.png" % [dir, id, w[0], int(v)])
+
+var _handshot := ""
+## --handshot=DIR[,GUN...] (windowed): his hands on each weapon as he sees them
+## and close by from the right: from the hip, aimed, with the trigger held, and
+## let go; and how far the trigger was back in each.
+func _run_handshot(arg: String) -> void:
+	var a := arg.split(",")
+	var w: Walker = world.walker
+	if is_instance_valid(world.deploy_ui) and not w.is_physics_processing():
+		world.deploy_ui.deploy.emit("foot")
+		world.deploy_ui.visible = false
+	var own: Camera3D = w.cam
+	var side := Camera3D.new()
+	side.near = 0.03
+	side.fov = 34.0
+	world.add_child(side)
+	for gid in (a.slice(1) if a.size() > 1 else PackedStringArray(["carbine", "ak", "pistol"])):
+		w._take_up(Firearm.index_of(gid), false)
+		w.ammo = 30
+		w.health = 100000.0
+		for step: Array in [["hip", false, false], ["aim", true, false], ["fire", true, true], ["after", true, false]]:
+			w.hold_ads = step[1]
+			if not step[2]:
+				Input.action_release(&"foot_fire")
+			var until: int = Time.get_ticks_msec() + (350 if step[2] else 900)
+			while Time.get_ticks_msec() < until:
+				own.make_current()
+				if step[2]:
+					Input.action_press(&"foot_fire")
+				await world.get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/%s_%s_eye.png" % [a[0], gid, step[0]])
+			print("[hands] %s %s: trigger back %.2f, rounds %d" % [gid, step[0], w.body.trig_back, w.ammo])
+			Engine.time_scale = 0.001
+			var gn: Transform3D = w.body.gun_node.global_transform.orthonormalized()
+			side.global_transform = Transform3D(gn.basis, gn * Vector3(0.42, 0.06, -0.12)).looking_at(gn * Vector3(0, -0.03, 0.0), gn.basis.y)
+			side.make_current()
+			await RenderingServer.frame_post_draw
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/%s_%s_side.png" % [a[0], gid, step[0]])
+			own.make_current()
+			Engine.time_scale = 1.0
+			if step[2]:
+				Input.action_release(&"foot_fire")
+	print("[hands] done")
+	world.get_tree().quit()
+
+## --boltshot=DIR (windowed): the bolt rifles reloaded from empty in his own
+## hands, photographed as he sees it and close by from the right.
+func _run_boltshot(dir: String) -> void:
+	var w: Walker = world.walker
+	if is_instance_valid(world.deploy_ui) and not w.is_physics_processing():
+		world.deploy_ui.deploy.emit("foot")
+		world.deploy_ui.visible = false
+	for gid in ["mosin", "enfield", "sniper"]:
+		var kit: String = "sniper" if gid == "sniper" else "boltman"
+		for cl in Firearm.CLASSES:
+			if String(cl["id"]) == kit:
+				var c: Dictionary = (cl as Dictionary).duplicate()
+				c["primary"] = gid
+				w.apply_class(c)
+		w._take_up(Firearm.index_of(gid), false)
+		w.ammo = 0
+		w.spare = 20
+		w.health = 100000.0
+		for i in 40:
+			await world.get_tree().physics_frame
+		var own: Camera3D = w.cam     # his hands only work while it is current
+		own.make_current()
+		var side := Camera3D.new()
+		side.near = 0.03
+		side.fov = 40.0
+		world.add_child(side)
+		w.arms._begin_reload(w.gun_spec())
+		var span: float = w._reload_span
+		print("[bolt] %s: reloading over %.1f s, dead=%s on_foot=%s" % [gid, span, str(w.dead), str(world.on_foot)])
+		for p: float in ([0.20, 0.45, 0.56, 0.64, 0.70, 0.76, 0.85] if gid != "sniper" else [0.10, 0.50, 0.80, 0.86, 0.93]):
+			var t0 := Time.get_ticks_msec()
+			while w.reloading > 0.0 and w.reloading > span * (1.0 - p):
+				own.make_current()
+				await world.get_tree().process_frame
+				if Time.get_ticks_msec() - t0 > 6000:
+					print("[bolt] %s: STUCK at %.2f, cam=%s ticks=%s process=%s paused=%s ride=%s post=%s frame=%s building=%s trav=%s scale=%.3f" % [gid,
+						1.0 - w.reloading / span, w.cam.current, w.is_physics_processing(), w.can_process(), world.get_tree().paused,
+						w.ride, w.post, w.frame, w.building, w._trav, Engine.time_scale])
+					world.get_tree().quit()
+					return
+			Engine.time_scale = 0.001
+			own.make_current()
+			await RenderingServer.frame_post_draw
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/%s_%02d_eye.png" % [dir, gid, int(p * 100.0)])
+			var gn: Transform3D = w.body.gun_node.global_transform.orthonormalized()
+			side.global_transform = Transform3D(gn.basis, gn * (Vector3(0.42, 0.30, 0.10) if gid == "sniper" else Vector3(0.16, 0.24, 0.10))).looking_at(gn * Vector3(0, 0, 0), gn.basis.y)
+			side.make_current()
+			await RenderingServer.frame_post_draw
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/%s_%02d_side.png" % [dir, gid, int(p * 100.0)])
+			own.make_current()
+			Engine.time_scale = 1.0
+		side.queue_free()
+		while w.reloading > 0.0:
+			await world.get_tree().physics_frame
+		print("[bolt] %s: %d in it" % [gid, w.ammo])
+	world.get_tree().quit()
 
 var _lineup := ""
 

@@ -1430,8 +1430,14 @@ func _grip_fingers(h: Dictionary, g: Vector3, axis: Vector3, r: float, palm_to: 
 		var chain: Array = fingers[fi]
 		var th: float
 		if trigger and fi == 0 and float(h["side"]) > 0.0:
-			# the index finger along the trigger, not round the grip
-			th = 0.30
+			# the index finger along the trigger, not round the grip -- and
+			# squeezed as he fires: the end two joints of it do that
+			if _finger_to_trigger(h, chain):
+				continue
+			for k in chain.size():
+				(chain[k] as Node3D).rotation = Vector3(-(0.30 * (0.8 if k == 0 else 1.0)
+					+ trig_back * float([0.10, 0.34, 0.30][mini(k, 2)])), 0.0, 0.0)
+			continue
 		elif fi == 0 and trigger:
 			th = _curl(rho, 0.85)
 		else:
@@ -1442,6 +1448,29 @@ func _grip_fingers(h: Dictionary, g: Vector3, axis: Vector3, r: float, palm_to: 
 	# spread round the grip
 	(thumb[0] as Node3D).basis = (thumb[0] as Node3D).get_meta("grip_b", (thumb[0] as Node3D).basis)
 	(thumb[1] as Node3D).rotation = Vector3(-0.6, 0.0, 0.0)
+	if trigger:
+		# a firing hand's goes over the back of the grip and lies along the
+		# far side of it: spread, it stood up beside the slide
+		var across := Vector3(0.0, -0.22, 1.0).normalized()
+		var tx: Vector3 = Vector3.RIGHT
+		(thumb[0] as Node3D).basis = Basis(tx, -across, tx.cross(-across))
+		(thumb[1] as Node3D).rotation = Vector3(1.15, 0.0, 0.0)
+
+## The index finger bent so that its end lies on the trigger that is there:
+## off it by a few millimetres until it is squeezed, and back with it then.
+## Laid at one angle on every weapon it pointed along the slide.
+func _finger_to_trigger(h: Dictionary, chain: Array) -> bool:
+	if not is_instance_valid(_trig_n) or chain.size() < 3:
+		return false
+	var at: Vector3 = _trig_n.global_transform * Vector3(0.003, -0.011, -0.014 - 0.007 * (1.0 - trig_back))
+	var root: Node3D = chain[0]
+	var palm: Node3D = h["palm"]
+	var t: Vector3 = palm.global_transform.affine_inverse() * at
+	var l2: float = (chain[2] as Node3D).position.length() + float(FINGER_LEN[2]) * 0.8
+	# the knuckle out to the side, the end of it in across the trigger
+	_two_bone(root, chain[1], t, (chain[1] as Node3D).position.length(), l2, Vector3(0.0, -0.35, -1.0))
+	(chain[2] as Node3D).rotation = Vector3(signf((chain[1] as Node3D).rotation.x) * (0.10 + 0.15 * trig_back), 0.0, 0.0)
+	return true
 
 ## How far each joint of a finger bends to close round a grip `rho` from the
 ## knuckle line to its axis: stepped in until the chain would cut into it.
@@ -1511,6 +1540,7 @@ func set_head_visible(v: bool) -> void:
 	for m in _head_meshes:
 		if is_instance_valid(m) and m is Node3D:
 			_shadow_only(m as Node3D, mode)
+	_arms_solid(not v)
 	# what was shown for being near (or far) is shown so again
 	if _skinned:
 		_skinned = false
@@ -1518,6 +1548,33 @@ func set_head_visible(v: bool) -> void:
 	else:
 		_skinned = true
 		_set_skinned(false)
+
+## His arms and hands, seen from his own eyes, without the thinning out close
+## to the lens the rest of him has (`_mat`): the plain parts, that is, until
+## the sculpted body is ready, whose shader knows an arm (`Flesh`).
+func _arms_solid(on: bool) -> void:
+	for a: Node3D in [arm_l, arm_r]:
+		if not is_instance_valid(a):
+			continue
+		for n in a.find_children("*", "MeshInstance3D", true, false):
+			var mi: MeshInstance3D = n
+			if on and mi.material_override != null and not mi.has_meta(&"fades"):
+				mi.set_meta(&"fades", mi.material_override)
+				mi.material_override = _no_fade(mi.material_override)
+			elif not on and mi.has_meta(&"fades"):
+				mi.material_override = mi.get_meta(&"fades")
+				mi.remove_meta(&"fades")
+
+static var _solids: Dictionary = {}
+static func _no_fade(m: Material) -> Material:
+	if not _solids.has(m):
+		var c: Material = m.duplicate()
+		if c is StandardMaterial3D:
+			(c as StandardMaterial3D).distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_DISABLED
+		elif c is ShaderMaterial:
+			(c as ShaderMaterial).set_shader_parameter("near_fade", 0.0)
+		_solids[m] = c
+	return _solids[m]
 
 ## The same down through a helmet, goggles, anything worn on the head.
 static func _shadow_only(n: Node3D, mode: GeometryInstance3D.ShadowCastingSetting) -> void:
@@ -1763,8 +1820,10 @@ func aim_weapon(pitch_rad: float) -> void:
 ## Seated, the hands closed round what they hold: `grips` [left, right]
 ## (world), each round `axes` of `radii`, the palm toward `palms` (`_reach`,
 ## `_grip_fingers`). The driver's hands on a wheel and a lever.
-func pose_driving(grips: Array, axes: Array, radii: Array, palms: Array) -> void:
+func pose_driving(grips: Array, axes: Array, radii: Array, palms: Array, turn := Vector2.ZERO) -> void:
 	pose_seated()
+	if turn != Vector2.ZERO:
+		_rot(torso, -0.14 - turn.x, turn.y, 0)
 	var to_torso: Transform3D = torso.global_transform.affine_inverse()
 	var sc: float = global_basis.get_scale().y
 	var arms: Array = [[arm_l, fore_l, 1.0, _hand_l], [arm_r, fore_r, -1.0, _hand_r]]
@@ -1781,6 +1840,64 @@ func pose_driving(grips: Array, axes: Array, radii: Array, palms: Array) -> void
 			continue
 		_show_fingers(h, true)
 		_grip_fingers(h, g, axes[i], float(radii[i]), palms[i], false)
+
+## Seated at an aeroplane's controls: the hands as in `pose_driving`, and the
+## soles on `feet` [left, right] (world), tipped down by `press` radians each.
+## `turn` is how far he leans into it and turns his shoulders (left is +).
+func pose_flying(grips: Array, axes: Array, radii: Array, palms: Array, feet: Array, press: Array, turn := Vector2.ZERO) -> void:
+	pose_driving(grips, axes, radii, palms, turn)
+	var to_hips: Transform3D = hips.global_transform.affine_inverse()
+	var flat: Basis = global_basis.orthonormalized()
+	for i in 2:
+		var leg: Node3D = leg_l if i == 0 else leg_r
+		var shin: Node3D = shin_l if i == 0 else shin_r
+		var boot: Node3D = foot_l if i == 0 else foot_r
+		_two_bone(leg, shin, to_hips * (feet[i] as Vector3), LEG_1, LEG_2, Vector3(-0.12 if i == 0 else 0.12, 1.0, -0.4))
+		boot.transform.basis = shin.global_basis.orthonormalized().inverse() * flat * Basis(Vector3.RIGHT, 0.5 - float(press[i]))
+
+## How far each hand's grip is from where it was put, and each foot (world, the
+## same four `pose_flying` was given): for checking the reach.
+func reach_error(grips: Array, feet: Array) -> Vector4:
+	var sc: float = global_basis.get_scale().y
+	var out: Array = []
+	for i in 2:
+		# the middle of the palm lies beside the line of a grip, not on it
+		var h: Dictionary = _hand_l if i == 0 else _hand_r
+		out.append(maxf((h["palm"] as Node3D).global_position.distance_to(grips[i]) - 0.07 * sc, 0.0))
+	for i in 2:
+		out.append((foot_l if i == 0 else foot_r).global_position.distance_to(feet[i]))
+	return Vector4(out[0], out[1], out[2], out[3])
+
+## Placed by where he touches things (`Boarding`): the hips where the body is
+## put, `lean` at the waist, the soles on `feet` [left, right] and the hands to
+## `hands` [[where, how much of the way there from his side], ...] (world).
+func pose_keyed(lean: float, feet: Array, hands: Array, delta: float) -> void:
+	hips.position = Vector3(0.0, HIP_Y, 0.0)
+	_rot(hips, lean * 0.35, 0, 0)
+	_rot(torso, lean * 0.65, 0, 0)
+	_rot(head, -lean * 0.55, 0, 0)
+	var to_hips: Transform3D = hips.global_transform.affine_inverse()
+	var to_torso: Transform3D = torso.global_transform.affine_inverse()
+	var up: Vector3 = global_basis.y
+	var flat: Basis = global_basis.orthonormalized()
+	for i in 2:
+		var sd: float = -1.0 if i == 0 else 1.0
+		var leg: Node3D = leg_l if i == 0 else leg_r
+		var shin: Node3D = shin_l if i == 0 else shin_r
+		var boot: Node3D = foot_l if i == 0 else foot_r
+		_two_bone(leg, shin, to_hips * ((feet[i] as Vector3) + up * SOLE), LEG_1, LEG_2,
+			Vector3(sd * 0.16, 0.25, -1.0))
+		boot.transform.basis = shin.global_basis.orthonormalized().inverse() * flat
+		var arm: Node3D = arm_l if i == 0 else arm_r
+		var fore: Node3D = fore_l if i == 0 else fore_r
+		var w: float = hands[i][1]
+		var side: Vector3 = arm.position + Vector3(sd * 0.05, -0.54, -0.14)
+		# (what he cannot reach yet he does not hold his arm out at)
+		w *= 1.0 - smoothstep(0.66, 0.90, (to_torso * (hands[i][0] as Vector3)).distance_to(arm.position))
+		var at: Vector3 = side.lerp(to_torso * (hands[i][0] as Vector3), w) if w > 0.0 else side
+		_two_bone(arm, fore, at, ARM_1, ARM_2, Vector3(sd * 0.7, -0.6, 0.5))
+	if delta > 0.0:
+		_cloth_step(delta)
 
 func pose_seated() -> void:
 	_rot(hips, 0, 0, 0)
@@ -1965,6 +2082,10 @@ var _stoop_s := 0.0
 ## reload is from empty -- which ends with the charging handle pulled.
 var in_pump := -1.0
 var in_reload_empty := false
+## Loading by clips: this one follows another, and another follows this one --
+## the bolt is not worked between them.
+var in_clip_again := false
+var in_clip_more := false
 ## Nothing in it: a launcher whose round sits out of the front of it (the
 ## RPG's warhead) shows the bare tube until it is loaded again.
 var in_spent := false
@@ -2378,7 +2499,7 @@ func kick(amount: float) -> void:
 			_eject()
 		"bolt":
 			# when the bolt comes back (`_bolt_worked`)
-			_eject_in = BOLT_AT + BOLT_SPAN * 0.46
+			_eject_in = BOLT_AT + _bolt_span() * 0.46
 		"pump":
 			# when the pump reaches the back of its stroke (`_tick_eject`);
 			# a man with no pump worked (an AI, a ghost) throws it anyway
@@ -3630,18 +3751,25 @@ func _reload_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
 		# the right hand has the bolt open; the left to the pouch for a clip,
 		# into the guides over the open action, the rounds thumbed down off
 		# it, and back to the fore-end
-		var top := Vector3(0.0, 0.070, -0.015)
-		var pushed := Vector3(0.0, 0.030, -0.015)
-		var over := Vector3(-0.05, 0.05, 0.0)
+		# (the hand is over the top round, a thumb's breadth forward of it;
+		# `_pose_clip` puts the clip itself under it)
+		var grip_at := Vector3(-0.004, CLIP_STEP * float(_clip_take() - 1) + 0.006, -0.034)
+		var top: Vector3 = CLIP_IN + grip_at
+		var pushed := Vector3(top.x, 0.026, top.z)
+		var over := Vector3(-0.05, 0.07, 0.0)
 		if p < 0.18:
 			return [fore, Vector3.ZERO, ""]
-		if p < 0.40:
-			return [_arc(fore, pouch, aside, smoothstep(0.18, 0.40, p)), Vector3.ZERO, ""]
-		if p < 0.58:
-			return [_arc(pouch, top, over, smoothstep(0.40, 0.58, p)), Vector3.ZERO, "clip"]
-		if p < 0.74:
-			return [top.lerp(pushed, smoothstep(0.58, 0.72, p)), Vector3.ZERO, "clip"]
-		return [_arc(pushed, fore, over, smoothstep(0.74, 1.0, p)), Vector3.ZERO, ""]
+		if p < 0.36:
+			return [_arc(fore, pouch, aside, smoothstep(0.18, 0.36, p)), Vector3.ZERO, ""]
+		if p < 0.56:
+			# up over the action first, then straight down into the guides
+			var above: Vector3 = top + Vector3(0.0, 0.055, 0.0)
+			if p < 0.50:
+				return [_arc(pouch, above, over, smoothstep(0.36, 0.50, p)), Vector3.ZERO, "clip"]
+			return [above.lerp(top, smoothstep(0.50, 0.56, p)), Vector3.ZERO, "clip"]
+		if p < 0.72:
+			return [Vector3(top.x, maxf(top.y - _clip_push(p), pushed.y), top.z), Vector3.ZERO, "clip"]
+		return [_arc(pushed, fore, over, smoothstep(0.72, 0.95, p)), Vector3.ZERO, ""]
 	if gun.get("bow", false):
 		# an arrow from the quiver at his hip, its nock to the string, and
 		# the hand back to the riser with it lying on the rest
@@ -3695,6 +3823,61 @@ func _reload_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
 		var o: Vector3 = down * MAG_OUT * (1.0 - smoothstep(0.62, 0.72, p))
 		return [hold + o, o, "mag"]
 	return [_arc(hold, fore, aside, smoothstep(0.72, 1.0, p)), Vector3.ZERO, ""]
+
+## A clip of rounds, in the weapon's frame: the bottom one of them where the
+## clip stands in its guides, bullets forward; from one to the next; and where
+## the top round of a full magazine lies under the bolt.
+const CLIP_IN := Vector3(0.0, 0.021, -0.0065)
+const CLIP_STEP := 0.0099
+const CLIP_SEAT := -0.0085
+## The rounds in the magazine, seen down the open action.
+var _well_mm: MultiMesh = null
+
+## How many rounds of the clip there is room for.
+func _clip_take() -> int:
+	return clampi(int(gun.get("mag", 5)) - maxi(in_rounds, 0), 1, int(gun.get("clip", 5)))
+
+## How far the thumb has run them down off the clip.
+func _clip_push(p: float) -> float:
+	return (CLIP_IN.y - CLIP_SEAT + CLIP_STEP * float(_clip_take() - 1)) * smoothstep(0.58, 0.71, p)
+
+## The clip and the rounds, wherever they are in the reload. The clip is kept
+## square to the weapon, not to the palm: carried in the hand's own frame it
+## lay along the side of the receiver with its bullets pointing back at him.
+func _pose_clip(p: float, hand_at: Vector3) -> void:
+	if not gun.has("clip") or _well_mm == null:
+		return
+	var take: int = _clip_take()
+	var shown: int = maxi(in_rounds, 0) if in_rounds >= 0 or p >= 0.0 else _well_mm.instance_count
+	var top_y: float = CLIP_SEAT
+	if p >= 0.71:
+		shown += take
+	elif p >= 0.0:
+		# those already in it go down ahead of the ones coming in
+		top_y = minf(top_y, CLIP_IN.y - _clip_push(p) - CLIP_STEP)
+	shown = mini(shown, _well_mm.instance_count)
+	_well_mm.visible_instance_count = shown
+	for i in shown:
+		_well_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY,
+			Vector3(0.0012 * (1.0 if i % 2 == 0 else -1.0), top_y - CLIP_STEP * float(i), CLIP_IN.z)))
+	if not is_instance_valid(_held):
+		return
+	_held.visible = p >= 0.36 and p < 0.80
+	if not _held.visible:
+		return
+	var rounds := _held.get_node("Rounds") as MultiMeshInstance3D
+	rounds.visible = p < 0.71
+	rounds.multimesh.visible_instance_count = take
+	rounds.position = Vector3(0.0, -_clip_push(p), 0.0)
+	_held.rotation = Vector3.ZERO
+	if p < 0.56:
+		_held.position = hand_at - Vector3(-0.004, CLIP_STEP * float(take - 1) + 0.006, -0.034)
+	else:
+		_held.position = CLIP_IN
+		# empty, it is flicked out of the guides and away to the right
+		var off: float = clampf((p - 0.72) / 0.08, 0.0, 1.0)
+		_held.position += Vector3(0.16 * off, 0.10 * off - 0.12 * off * off, 0.03 * off)
+		_held.rotation = Vector3(0.0, 0.0, -2.5 * off)
 
 ## A box or a drum rather than a stick magazine.
 func _mag_wide() -> bool:
@@ -3802,11 +3985,30 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 			roll_r -= 0.42 * dip
 			pitch_r -= 0.10 * dip
 			yaw_r += 0.10 * dip
+		elif gun.has("clip"):
+			# up and out in front of him, the open action turned to the eye:
+			# dipped like a magazine rifle it was worked below the view
+			var up_k: float = smoothstep(0.0, 0.10, in_reload) * (1.0 - smoothstep(0.92, 1.0, in_reload))
+			if in_clip_again:
+				up_k = 1.0 - smoothstep(0.92, 1.0, in_reload)
+			elif in_clip_more:
+				up_k = smoothstep(0.0, 0.10, in_reload)
+			off += Vector3(-0.060, 0.030, -0.150) * up_k
+			roll_r += 0.12 * up_k
+			pitch_r += 0.10 * up_k
+			yaw_r += 0.14 * up_k
 		else:
 			off += Vector3(-0.03, -0.055, 0.02) * dip
 			roll_r -= 0.55 * dip
 			pitch_r += 0.30 * dip
 			yaw_r += 0.18 * dip
+	# the same for a bolt worked after a shot, or to chamber the first round
+	var bt_u: float = _bolt_t()
+	if bt_u >= 0.0:
+		var bk: float = smoothstep(0.0, 0.22, bt_u) * (1.0 - smoothstep(0.78, 1.0, bt_u)) * (1.0 - a)
+		off += Vector3(-0.045, 0.045, -0.110) * bk
+		roll_r += 0.10 * bk
+		yaw_r += 0.10 * bk
 	# coming up out of the holster or off the sling
 	_draw = move_toward(_draw, 0.0, delta * 3.2)
 	var dr: float = _draw * _draw
@@ -3960,6 +4162,11 @@ var _bolt_n: Node3D = null
 var _rounds_mm: MultiMeshInstance3D = null
 ## When the last round went (ms), -1 for none yet.
 var _shot_ms := -1
+## How far back the trigger is, 0 to 1, and when it was last worked; and
+## whether it is being held, where that is known (`Walker`).
+var trig_back := 0.0
+var _pull_ms := 0
+var squeezing := false
 ## Rounds left in the magazine, set by whoever carries him (-1: not known,
 ## drawn full).
 var in_rounds := -1
@@ -3973,7 +4180,11 @@ const RECOIL_TRAVEL := 0.042
 const BOLT_AT := 0.12
 const BOLT_SPAN := 0.95
 const BOLT_LIFT := 1.15
-const BOLT_DRAW := 0.072
+const BOLT_DRAW := 0.085
+
+## The whole of it done before the next shot can go: the Enfield's is quicker.
+func _bolt_span() -> float:
+	return minf(BOLT_SPAN, maxf(float(gun.get("cd", 9.0)) - BOLT_AT, 0.4))
 
 ## How far through working the bolt he is, 0 to 1 (-1 not): after a shot, and
 ## at the end of a reload from empty, to put the first one up.
@@ -3984,7 +4195,7 @@ func _bolt_t() -> float:
 		return (in_reload - 0.72) / 0.28 if in_reload_empty and in_reload >= 0.72 else -1.0
 	if _shot_ms < 0:
 		return -1.0
-	var u: float = (float(Time.get_ticks_msec() - _shot_ms) / 1000.0 - BOLT_AT) / BOLT_SPAN
+	var u: float = (float(Time.get_ticks_msec() - _shot_ms) / 1000.0 - BOLT_AT) / _bolt_span()
 	return u if u >= 0.0 and u <= 1.0 else -1.0
 
 ## [how far the firing hand is off the grip and onto the knob, how far the
@@ -3993,10 +4204,21 @@ func _bolt_worked() -> Vector3:
 	if in_reload >= 0.0 and gun.has("clip"):
 		# loaded through the top: the bolt held open the whole time
 		var p: float = clampf(in_reload, 0.0, 1.0)
-		var on: float = smoothstep(0.0, 0.04, p) * (1.0 - smoothstep(0.13, 0.18, p)) \
-			+ smoothstep(0.80, 0.85, p) * (1.0 - smoothstep(0.96, 1.0, p))
-		return Vector3(on, smoothstep(0.03, 0.07, p) * (1.0 - smoothstep(0.91, 0.95, p)),
-			smoothstep(0.07, 0.12, p) * (1.0 - smoothstep(0.86, 0.91, p)))
+		# -- and left open between one clip and the next
+		var opening: bool = not in_clip_again
+		var closing: bool = not in_clip_more
+		var on := 0.0
+		var up := 1.0
+		var back := 1.0
+		if opening:
+			on = smoothstep(0.0, 0.05, p) * (1.0 - smoothstep(0.18, 0.24, p))
+			up = smoothstep(0.05, 0.10, p)
+			back = smoothstep(0.10, 0.17, p)
+		if closing:
+			on += smoothstep(0.74, 0.80, p) * (1.0 - smoothstep(0.95, 1.0, p))
+			up *= 1.0 - smoothstep(0.89, 0.94, p)
+			back *= 1.0 - smoothstep(0.81, 0.89, p)
+		return Vector3(on, up, back)
 	var u: float = _bolt_t()
 	if u < 0.0:
 		return Vector3.ZERO
@@ -4022,6 +4244,16 @@ const BOLT_TRAVEL := 0.028
 ## rounds in the magazine as are left in it.
 func _work_action() -> void:
 	var t: float = float(Time.get_ticks_msec() - _shot_ms) / 1000.0 if _shot_ms >= 0 else 99.0
+	# the trigger, and the finger on it (`_grip_fingers`): back with the shot
+	# and let go -- kept back while it is being held, or, for a man whose hand
+	# nobody here is told about, while the shots keep coming
+	var cd: float = float(gun.get("cd", 1.0))
+	var stay: float = maxf(0.09, cd * 1.4 if cd < 0.25 else 0.0)
+	var now: int = Time.get_ticks_msec()
+	var step: float = clampf(float(now - _pull_ms) / 1000.0, 0.0, 0.1)
+	_pull_ms = now
+	var want: bool = in_reload < 0.0 and (t < stay or squeezing)
+	trig_back = move_toward(trig_back, 1.0 if want else 0.0, step * (30.0 if want else 9.0))
 	var hand: bool = gun.get("hand", false)
 	var big: bool = is_instance_valid(_recoil_n)
 	var span: float = 0.075 if hand else (0.13 if big else 0.055)
@@ -4045,7 +4277,7 @@ func _work_action() -> void:
 		_recoil_n.position = Vector3(0.0, 0.0, RECOIL_TRAVEL * smoothstep(0.0, 0.022, t)
 			* (1.0 - smoothstep(0.035, 0.20, t)))
 	if is_instance_valid(_trig_n):
-		_trig_n.rotation = Vector3(-0.30 * (1.0 - smoothstep(0.05, 0.14, t)) if t < 0.14 else 0.0, 0.0, 0.0)
+		_trig_n.rotation = Vector3(-0.30 * trig_back, 0.0, 0.0)
 	if is_instance_valid(_ham_n):
 		# down on the pin when it fires; cocked again as the slide goes back
 		var fallen: float = 0.0
@@ -4099,7 +4331,7 @@ func _feed_rounds(t: float, span: float) -> void:
 	# how far the next one has come up: as the bolt comes home
 	var fed := 1.0
 	if _shot_ms >= 0 and not _mag_fresh and in_reload < 0.0:
-		fed = smoothstep(0.52, 0.69, (t - BOLT_AT) / BOLT_SPAN) if _action() == "bolt" \
+		fed = smoothstep(0.52, 0.69, (t - BOLT_AT) / _bolt_span()) if _action() == "bolt" \
 			else smoothstep(0.5, 1.0, t / span)
 	if fed <= 0.0:
 		# not stripped off the top yet
@@ -4196,6 +4428,7 @@ func _held_item(g: Dictionary) -> void:
 	if is_instance_valid(_held):
 		_held.queue_free()
 	_held = null
+	_well_mm = null
 	if g.get("revolver", false):
 		_held = Node3D.new()
 		var mm := MultiMesh.new()
@@ -4217,19 +4450,34 @@ func _held_item(g: Dictionary) -> void:
 		_held = Node3D.new()
 		var n: int = int(g["clip"])
 		var cm: ArrayMesh = GunModel.cartridge(String(g["id"]))
-		var d: float = float((Firearm.CAL.get(String(g["id"]), Firearm.CAL["carbine"]) as Dictionary)["d"])
 		var mm2 := MultiMesh.new()
 		mm2.transform_format = MultiMesh.TRANSFORM_3D
 		mm2.mesh = cm
 		mm2.instance_count = n
 		for i in n:
-			mm2.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(0.0, float(i) * d * 1.25, 0.0)))
+			mm2.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(0.0, float(i) * CLIP_STEP, 0.0)))
 		var mmi2 := MultiMeshInstance3D.new()
+		mmi2.name = "Rounds"
 		mmi2.multimesh = mm2
 		_held.add_child(mmi2)
+		# the strip, up the back of the rims, its edges turned in over them
 		var cs := MeshKit.begin()
-		MeshKit.box(cs, Vector3(0.012, float(n) * d * 1.25 + 0.004, 0.004), Vector3(0.0, float(n - 1) * d * 0.62, 0.001))
-		_held.add_child(MeshKit.mi(MeshKit.finish(cs, MeshKit.mat(Color(0.30, 0.30, 0.30), 0.4, 0.8)), "Strip"))
+		var sh: float = float(n) * CLIP_STEP + 0.004
+		var sc: float = float(n - 1) * CLIP_STEP * 0.5
+		MeshKit.box(cs, Vector3(0.0125, sh, 0.0012), Vector3(0.0, sc, 0.0010))
+		for sx in [-1.0, 1.0]:
+			MeshKit.box(cs, Vector3(0.0010, sh, 0.0040), Vector3(sx * 0.0060, sc, -0.0010))
+		_held.add_child(MeshKit.mi(MeshKit.finish(cs, MeshKit.mat(Color(0.42, 0.42, 0.43), 0.4, 0.8)), "Strip"))
+		# and what is in the magazine
+		_well_mm = MultiMesh.new()
+		_well_mm.transform_format = MultiMesh.TRANSFORM_3D
+		_well_mm.mesh = cm
+		_well_mm.instance_count = 5
+		var wmi := MultiMeshInstance3D.new()
+		wmi.name = "WellRounds"
+		wmi.multimesh = _well_mm
+		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gun_node.add_child(wmi)
 	elif g.get("bow", false):
 		_held = MeshKit.mi(Arrows.mesh(), "Arrow")
 	elif g.get("break", false):
@@ -4248,7 +4496,9 @@ func _held_item(g: Dictionary) -> void:
 		(c as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if _held is GeometryInstance3D:
 		(_held as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	if not _hand_l.is_empty() and is_instance_valid(_hand_l.get("palm")):
+	if g.has("clip"):
+		gun_node.add_child(_held)     # square to the weapon (`_pose_clip`)
+	elif not _hand_l.is_empty() and is_instance_valid(_hand_l.get("palm")):
 		(_hand_l["palm"] as Node3D).add_child(_held)
 		# across the fingers, a little off the palm
 		_held.position = Vector3(0.0, -0.035, 0.025)
@@ -4351,8 +4601,12 @@ func _hold_weapon() -> void:
 				if gun.get("break", false):
 					rr = 0.020
 				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), rr, gb * Vector3(0.0, 1.0, 0.0)]
+				if String(r[2]) == "clip":
+					# from over the top of it, the palm down
+					hold[3] = gb * Vector3(0.35, -1.0, 0.0).normalized()
 		if is_instance_valid(_held):
 			_held.visible = String(r[2]) in ["shell", "loader", "clip", "arrow"]
+		_pose_clip(p, at)
 		var tgt: Vector3 = gn * at
 		if not hold.is_empty():
 			# the fist sits to the palm's side of what it holds, not in it
@@ -4363,6 +4617,7 @@ func _hold_weapon() -> void:
 		_mag.position = Vector3.ZERO
 	if in_reload < 0.0 and is_instance_valid(_held):
 		_held.visible = false
+		_pose_clip(-1.0, Vector3.ZERO)
 	# On a bipod a fifty is steadied from under the butt, not the fore-end:
 	# the support hand goes back to the rear grip once the legs are down.
 	if is_instance_valid(_bipod_n) and String(gun.get("id", "")) == "fifty" and in_reload < 0.0:

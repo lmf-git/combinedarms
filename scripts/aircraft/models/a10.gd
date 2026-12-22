@@ -87,11 +87,9 @@ static func spec() -> Dictionary:
 			],
 			"vents": [],
 			"canopy": {"z0": -6.4, "z1": -4.0, "w": 0.58, "h": 0.50, "y": 0.90},
-			"intakes": [
-				{"pos": Vector3(1.70, 0.95, 1.3), "size": Vector3(1.30, 1.30, 3.0), "yaw": 0.0},
-				{"pos": Vector3(-1.70, 0.95, 1.3), "size": Vector3(1.30, 1.30, 3.0), "yaw": 0.0},
-			],
-			"nozzles": [Vector3(1.70, 0.95, 4.3), Vector3(-1.70, 0.95, 4.3)],
+			"intakes": [],
+			"nozzles": [],
+			"pods": [{"pos": Vector3(1.78, 1.02, 2.6), "r": 0.72, "len": 3.5, "pylon": "in"}],
 			"nozzle_kind": "round",
 		},
 	}

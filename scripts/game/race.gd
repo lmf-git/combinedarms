@@ -1115,6 +1115,9 @@ func _fly(delta: float) -> void:
 	for k in pair:
 		var built: Dictionary = JetFactory.build(JetSpec.get_spec(id))
 		var root: Node3D = built["root"]
+		# wheels up, behind their doors
+		for leg: Node3D in ([] if rotary else built["gear"]):
+			leg.visible = false
 		var holder := Node3D.new()
 		holder.name = "Flypast"
 		holder.add_child(root)

@@ -342,9 +342,16 @@ void fragment() {
 	// camera happens to be.
 	float t0 = max(outer.x, 0.0);
 	float t1 = outer.y;
+	// A ray that dips under the base and comes out again before the ground
+	// stops it is in the layer twice: here, and beyond the dip. The second
+	// is the whole band of cloud along the horizon, and it was left out: it
+	// went the moment the eye rose through the base.
+	float gap_at = 1e12;
+	float gap = 0.0;
 	if (inner.x < inner.y) {
 		if (t0 < inner.x) {
-			t1 = min(t1, inner.x);
+			gap_at = inner.x;
+			gap = inner.y - inner.x;
 		} else {
 			t0 = max(t0, inner.y);
 		}
@@ -369,16 +376,19 @@ void fragment() {
 	if (t1 <= t0) {
 		discard;
 	}
+	// from here `t1` is along the ray with the dip taken out of it
+	t1 = t1 > gap_at + gap ? t1 - gap : min(t1, gap_at);
 	// Bounded, or looking along the layer marches to the horizon and costs the
 	// whole screen. Beyond this the sky's own gradient takes over.
 	//
-	// Further when the ray comes in from over the top or under the base. Just
+	// The same from inside the layer as from outside it. Just
 	// over the tops and looking out level, a ray falls into the layer only as
 	// fast as the planet curves away under it -- two hundred metres in fifty
 	// kilometres -- and the top of the slab, where the profile has thinned to
 	// nothing, was all it ever reached: climbing out of the deck, the deck
-	// vanished from the view ahead.
-	t1 = min(t1, t0 + (t0 > view_k ? 170000.0 : 52000.0) * view_k);
+	// vanished from the view ahead. From inside it was fifty-two, which from
+	// just over the base stopped a level ray in the empty bottom of the slab.
+	t1 = min(t1, t0 + 170000.0 * view_k);
 	// A march that is fine where you are and coarse where you are looking.
 	//
 	// Spread evenly, twenty steps over fifty kilometres is two and a half
@@ -421,16 +431,19 @@ void fragment() {
 	float t = t0;
 	float alpha = 0.0;
 	float lit = 0.0;
+	float shown = 0.0;
 	for (int i = 0; i < steps; i++) {
 		if (alpha > 0.985) {
 			break;
 		}
-		vec3 p = eye + dir * (t + dt * jitter);
+		float along = t + dt * jitter;
+		along += along > gap_at ? gap : 0.0;
+		vec3 p = eye + dir * along;
 		float step_len = dt;
 		t += dt;
 		dt *= g;
 		float column;
-		float d = density(p, column, (t - dt / g) * px_ang / view_k);
+		float d = density(p, column, along * px_ang / view_k);
 		if (d <= 0.0) {
 			continue;
 		}
@@ -462,13 +475,18 @@ void fragment() {
 		float tau = column * over * (r_top - r_base) * extinction / view_k * shadow_k;
 		float sun_in = mix(0.08, 1.0, exp(-tau));
 		lit = mix(lit, sun_in * face, a * (1.0 - alpha));
+		// From in the layer or over it all the air is drawn behind the cloud
+		// (see `Atmosphere`), so what is beyond the dip had none in front of
+		// it and went from pale to stark white as the eye passed the base.
+		// Let the sky through it instead: 165 km is what matches from below.
+		shown += a * (1.0 - alpha) * (along > gap_at ? exp(-along / (165000.0 * view_k)) : 1.0);
 		alpha += a * (1.0 - alpha);
 	}
-	if (alpha < 0.004) {
+	if (shown < 0.004) {
 		discard;
 	}
 	ALBEDO = mix(shade, tint, clamp(lit, 0.0, 1.0)) * light_col;
-	ALPHA = clamp(alpha, 0.0, 1.0);
+	ALPHA = clamp(shown, 0.0, 1.0);
 }
 """
 

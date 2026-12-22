@@ -82,7 +82,7 @@ func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int) -> float:
 		for v in [-0.4, 0.0, 0.4]:
 			var q: Vector3 = at + b * Vector3(size.x * float(u), 0.0, size.z * float(v))
 			var g: float = Sim.height_at(q.x, q.z)
-			top = maxf(top, maxf(g, Obstacles.floor_under(q.x, q.z, at.y + size.y + 60.0)))
+			top = maxf(top, maxf(g, Obstacles.floor_under(q.x, q.z, at.y + (size.y * 0.5 if rock else size.y + 60.0))))
 	return top - 0.25
 
 ## A blast of reach `r` at `pos`: every fall's pieces it reaches cut up and the
@@ -94,6 +94,9 @@ static func blast_all(pos: Vector3, r: float) -> void:
 
 func blast(pos: Vector3, r: float) -> void:
 	if r < 1.0:
+		return
+	if rock:
+		_blast_rock(pos, r)
 		return
 	var hit := false
 	var keep: Array = []
@@ -152,11 +155,16 @@ func _dist(p: Array, pos: Vector3) -> float:
 ## Each piece down onto whatever is under it now, lowest first, so a pile
 ## comes down in order.
 func _resettle() -> void:
+	var loose: Array = []
 	pieces.sort_custom(func(a: Array, b: Array) -> bool: return (a[0] as Vector3).y < (b[0] as Vector3).y)
 	for p in pieces:
 		var foot: Vector3 = p[0]
 		var sz: Vector3 = p[1]
 		var y: float = _rest_y(foot, sz, float(p[2]), int(p[3]))
+		if rock and y < foot.y - 0.3:
+			# nothing under it: it falls, and rolls where it will
+			loose.append(p)
+			continue
 		if y < foot.y - 0.3:
 			if foot.y - y > 3.0:
 				Effects.dust(get_tree().current_scene, Vector3(foot.x, y + 1.0, foot.z), 3)
@@ -164,15 +172,296 @@ func _resettle() -> void:
 			p[0] = foot
 			_dirty = true
 		Obstacles.move_box(int(p[3]), foot, sz.x * 0.5, sz.y, sz.z * 0.5, float(p[2]))
+	for p in loose:
+		_let_go(p, Vector3.ZERO, Vector3.ZERO)
 
-func _physics_process(_delta: float) -> void:
+# ------------------------------------------------------------ rock in motion
+## A lump of rock on the move: thrown, tumbling, rolling down the hill it is
+## on, knocking into the others, till it comes to rest on one of its faces and
+## is a piece like any other. Stepped a tick at a time from what threw it, with
+## nothing random in it, so it goes the same way on every machine.
+class Lump:
+	var at: Vector3
+	var size: Vector3
+	var q := Quaternion.IDENTITY
+	var vel: Vector3
+	var spin: Vector3
+	var shape := 0
+	var sty: Color
+	var r := 1.0
+	var t := 0.0
+	var still := 0.0
+
+var flying: Array[Lump] = []
+var _fly_mms: Array = []
+const G := 9.81
+## Longer than this on the move and it stops the next time it touches ground.
+const FLY_FOR := 14.0
+
+## Throw a lump of rock `size`, its middle at `at`.
+func throw_lump(at: Vector3, size: Vector3, q: Quaternion, vel: Vector3, spin: Vector3, shape: int, sty: Color) -> void:
+	if pieces.size() + flying.size() >= CAP:
+		if pieces.is_empty():
+			return
+		# the one that has lain there longest makes room
+		_forget(pieces.pop_front())
+		_dirty = true
+	var l := Lump.new()
+	l.at = at
+	l.size = size
+	l.q = q
+	l.vel = vel
+	l.spin = spin
+	l.shape = shape % SHAPES
+	l.sty = sty
+	l.r = (size.x + size.y + size.z) / 6.0 * 0.9
+	flying.append(l)
+
+func _forget(p: Array) -> void:
+	Obstacles.remove(int(p[3]))
+	_all_ids.erase(int(p[3]))
+
+## A piece lying still is on the move again.
+func _let_go(p: Array, vel: Vector3, spin: Vector3) -> void:
+	pieces.erase(p)
+	_forget(p)
+	_dirty = true
+	var sz: Vector3 = p[1]
+	var mid: Vector3 = (p[0] as Vector3) + Vector3(0, sz.y * 0.5, 0)
+	if p.size() > 5:
+		throw_lump(mid, p[5][1], p[5][0], vel, spin, p[5][2], p[4])
+	else:
+		throw_lump(mid, sz, Quaternion(Vector3.UP, float(p[2])), vel, spin, int(p[3]), p[4])
+
+## How far a lump reaches from its middle along `n`, turned as it is: less
+## than its box's corners, which it has not got.
+static func _reach(l: Lump, n: Vector3) -> float:
+	var b := Basis(l.q)
+	return 0.86 * 0.5 * (absf(b.x.dot(n)) * l.size.x + absf(b.y.dot(n)) * l.size.y + absf(b.z.dot(n)) * l.size.z)
+
+func _step_lumps(dt: float) -> void:
+	for l in flying:
+		l.t += dt
+		l.vel.y -= G * dt
+		var was: Vector3 = l.at
+		l.at += l.vel * dt
+		if l.spin.length_squared() > 1e-6:
+			l.q = (Quaternion(l.spin.normalized(), l.spin.length() * dt) * l.q).normalized()
+		# a wall, or rock still standing, in the way of it
+		if Vector2(l.vel.x, l.vel.z).length_squared() > 1.0:
+			var ahead: Vector3 = Vector3(l.vel.x, 0.0, l.vel.z).normalized() * l.r * 0.5
+			var wall: int = Obstacles.blocks(l.at + ahead, 0.1)
+			if wall >= 0 and Obstacles.blocks(was + ahead, 0.1) != wall and not _all_ids.has(wall):
+				l.at.x = was.x
+				l.at.z = was.z
+				l.vel = Vector3(-l.vel.x * 0.3, l.vel.y, -l.vel.z * 0.3)
+				l.spin *= 0.5
+		var g: float = Sim.height_at(l.at.x, l.at.z)
+		var top: float = Obstacles.floor_under(l.at.x, l.at.z, l.at.y)
+		var n := Vector3.UP
+		if top > g:
+			g = top
+		elif l.at.y - g < l.r * 2.5:
+			n = Sim.normal_at(l.at.x, l.at.z)
+		var gap: float = (l.at.y - g) * n.y - _reach(l, n)
+		if gap > 0.0:
+			l.still = 0.0
+			continue
+		l.at += n * minf(-gap, 0.25 + l.r * 0.2)
+		var into: float = l.vel.dot(n)
+		if into < 0.0:
+			if into < -5.0:
+				_thud(l, -into)
+			l.vel -= n * into * (1.22 if into < -1.5 else 1.0)
+		# rubbing along the ground, and turned by it: a lump rolls, badly
+		var along: Vector3 = l.vel - n * l.vel.dot(n)
+		var slow: float = along.length()
+		var drag: float = G * n.y * (0.30 if slow > 1.5 else 0.55) * dt
+		l.vel -= along.normalized() * minf(drag, slow)
+		l.spin = l.spin.lerp(n.cross(along) / maxf(l.r, 0.2), clampf(dt * 9.0, 0.0, 1.0))
+		# and slow, it goes over onto the face it is nearest to lying on
+		var b := Basis(l.q)
+		var up_i := 0
+		for i in 3:
+			if absf(b[i].dot(n)) > absf(b[up_i].dot(n)):
+				up_i = i
+		var face: Vector3 = b[up_i] * signf(b[up_i].dot(n))
+		var off: float = face.angle_to(n)
+		if slow < 2.2:
+			var ax: Vector3 = face.cross(n)
+			if ax.length() > 1e-4:
+				l.q = (Quaternion(ax.normalized(), minf(off, dt * 3.0)) * l.q).normalized()
+			l.spin *= maxf(1.0 - dt * 6.0, 0.0)
+		l.still = l.still + dt if (slow < 0.5 and off < 0.12) or l.t > FLY_FOR else 0.0
+	# into each other, and into the ones already lying there
+	for i in flying.size():
+		var a: Lump = flying[i]
+		for k in range(i + 1, flying.size()):
+			var c: Lump = flying[k]
+			var d: Vector3 = c.at - a.at
+			var need: float = a.r + c.r
+			if d.length_squared() >= need * need:
+				continue
+			var gap2: float = d.length()
+			var nn: Vector3 = d / gap2 if gap2 > 0.01 else Vector3(0.6, 0.0, 0.8)
+			var ma: float = a.r * a.r * a.r
+			var mc: float = c.r * c.r * c.r
+			var fa: float = mc / (ma + mc)
+			# apart by degrees: they start packed in the shape of the rock
+			var push: float = minf(need - gap2, dt * 6.0)
+			a.at -= nn * push * fa
+			c.at += nn * push * (1.0 - fa)
+			var closing: float = (c.vel - a.vel).dot(nn)
+			if closing < 0.0:
+				a.vel += nn * closing * 1.15 * fa
+				c.vel -= nn * closing * 1.15 * (1.0 - fa)
+			if minf(a.still, c.still) <= 0.0 and closing < -1.0:
+				a.still = 0.0
+				c.still = 0.0
+		for p in pieces:
+			var ps: Vector3 = p[1]
+			var pm: Vector3 = (p[0] as Vector3) + Vector3(0, ps.y * 0.5, 0)
+			var pr: float = (ps.x + ps.y + ps.z) / 6.0 * 0.9
+			var dp: Vector3 = a.at - pm
+			var np: float = a.r + pr
+			if dp.length_squared() >= np * np or dp.length_squared() < 1e-4:
+				continue
+			var dn: Vector3 = dp.normalized()
+			a.at += dn * minf(np - dp.length(), dt * 4.0)
+			var vn: float = a.vel.dot(dn)
+			if vn < 0.0:
+				a.vel -= dn * vn * 1.1
+	for i in range(flying.size() - 1, -1, -1):
+		if flying[i].still > 0.35:
+			var done: Lump = flying[i]
+			flying.remove_at(i)
+			_come_to_rest(done)
+
+## Down for good: solid now, and lying the way it stopped.
+func _come_to_rest(l: Lump) -> void:
+	var b := Basis(l.q)
+	var up_i := 0
+	for i in 3:
+		if absf(b[i].y) > absf(b[up_i].y):
+			up_i = i
+	var x_i: int = (up_i + 1) % 3
+	var z_i: int = (up_i + 2) % 3
+	var side: Vector3 = b[x_i]
+	var box := Vector3(l.size[x_i], l.size[up_i], l.size[z_i])
+	var yaw: float = atan2(-side.z, side.x)
+	var foot := Vector3(l.at.x, l.at.y - box.y * 0.43, l.at.z)
+	var id: int = Obstacles.add_box(foot, box.x * 0.42, box.y * 0.9, box.z * 0.42, yaw)
+	_all_ids[id] = true
+	pieces.append([foot, box, yaw, id, l.sty, [l.q, l.size, l.shape]])
+	_dirty = true
+
+func _thud(l: Lump, hard: float) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null or l.r < 0.6:
+		return
+	Effects.dust(world, l.at - Vector3(0, l.r, 0), l.r * 1.5)
+	Sfx.play_at(world, "thump", l.at, clampf(-10.0 + hard + l.r * 2.0, -10.0, 4.0), clampf(1.1 - l.r * 0.15, 0.5, 1.1), 700.0)
+
+## A blast on broken rock: the lumps it reaches are thrown, the big ones in
+## two, and what is small and right on it is gone to gravel.
+func _blast_rock(pos: Vector3, r: float) -> void:
+	for l in flying:
+		var df: Vector3 = l.at - pos
+		# (not the ones this same blast has just broken off and thrown)
+		if l.t > 0.1 and df.length() < r * 1.5:
+			l.vel += (df.normalized() + Vector3(0, 0.5, 0)) * _kick(r, df.length(), l.r)
+	for p in pieces.duplicate():
+		var d: float = _dist(p, pos)
+		if d > r:
+			continue
+		var sz: Vector3 = p[1]
+		var mid: Vector3 = (p[0] as Vector3) + Vector3(0, sz.y * 0.5, 0)
+		var away: Vector3 = mid - pos
+		away.y = maxf(away.y, 0.0)
+		away = (away.normalized() if away.length() > 0.05 else Vector3.UP) + Vector3(0, 0.6, 0)
+		var lump_r: float = (sz.x + sz.y + sz.z) / 6.0
+		var v: Vector3 = away * _kick(r, d, lump_r)
+		if lump_r < 0.55 and d < r * 0.6:
+			pieces.erase(p)
+			_forget(p)
+			_dirty = true
+			_crumble_fx(mid, sz, p[4], pos)
+			continue
+		if lump_r < 0.8 or d > r * 0.6:
+			_let_go(p, v, v.cross(Vector3.DOWN) / maxf(lump_r, 0.3) * 0.5)
+			continue
+		pieces.erase(p)
+		_forget(p)
+		_dirty = true
+		var b := Basis(Vector3.UP, float(p[2]))
+		var ax: Vector3 = Vector3(1, 0, 0) if sz.x >= sz.z else Vector3(0, 0, 1)
+		var hs: Vector3 = sz - ax * (sz.dot(ax) * 0.45)
+		for sgn: float in [-1.0, 1.0]:
+			var out: Vector3 = b * ax * sgn
+			throw_lump(mid + out * sz.dot(ax) * 0.26, hs, Quaternion(b), v + out * 2.0,
+				(v + out * 2.0).cross(Vector3.DOWN) / maxf(lump_r, 0.3) * 0.6, int(p[3]) + int(sgn > 0.0), p[4])
+	_resettle()
+	Effects.wake_near(pos, r + 20.0)
+
+## How fast a blast of reach `r`, `d` away, throws a lump: a big one hardly.
+static func _kick(r: float, d: float, lump_r: float) -> float:
+	return clampf(r * 0.8 * (1.0 - clampf(d / (r * 1.5), 0.0, 1.0)) / pow(maxf(lump_r, 0.6), 1.5), 0.0, 8.0)
+
+func _draw_flying() -> void:
+	if _fly_mms.is_empty():
+		if flying.is_empty():
+			return
+		for v in SHAPES:
+			_fly_mms.append(_new_mm(v))
+	var n: Array = [0, 0, 0]
+	for l in flying:
+		n[l.shape] += 1
+	var lo := Vector3(INF, INF, INF)
+	var hi := -lo
+	for l in flying:
+		lo = lo.min(l.at)
+		hi = hi.max(l.at)
+	for v in SHAPES:
+		MeshKit.set_count((_fly_mms[v] as MultiMeshInstance3D).multimesh, n[v])
+		if not flying.is_empty():
+			(_fly_mms[v] as MultiMeshInstance3D).custom_aabb = AABB(lo - Vector3.ONE * 15.0, hi - lo + Vector3.ONE * 30.0)
+	n = [0, 0, 0]
+	for l in flying:
+		var mm: MultiMesh = (_fly_mms[l.shape] as MultiMeshInstance3D).multimesh
+		mm.set_instance_transform(n[l.shape], _lump_xf(l.at, l.q, l.size))
+		mm.set_instance_color(n[l.shape], Color.WHITE)
+		n[l.shape] += 1
+
+## Where the mesh of a lump goes, given its middle: it stands on its foot.
+static func _lump_xf(mid: Vector3, q: Quaternion, size: Vector3) -> Transform3D:
+	var b := Basis(q)
+	return Transform3D(b * Basis.from_scale(size), mid - b.y * size.y * 0.5)
+
+func _new_mm(v: int) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = NatureMeshes.crag_mesh(v) if rock else slab_mesh(v)
+	var mmi := MultiMeshInstance3D.new()
+	# which lump is which in it changes as they come to rest: drawn part way
+	# from one's place to another's they streaked across the hill
+	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	mmi.multimesh = mm
+	add_child(mmi)
+	mmi.global_transform = Transform3D.IDENTITY
+	return mmi
+
+func _physics_process(delta: float) -> void:
+	if not flying.is_empty():
+		_step_lumps(delta)
+		_draw_flying()
 	_ticks += 1
 	_check += 1
 	# what lost what it lay on drops, a couple of times a second
 	if _check >= 30:
 		_check = 0
 		_resettle()
-	if _ticks >= SLUMP_TICKS:
+	if _ticks >= SLUMP_TICKS and not rock:
 		_ticks = 0
 		_slump()
 	if _dirty:
@@ -252,18 +541,10 @@ var _mms: Array = []
 func _draw() -> void:
 	if _mms.is_empty():
 		for v in SHAPES:
-			var mm := MultiMesh.new()
-			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.use_colors = true
-			mm.mesh = NatureMeshes.crag_mesh(v) if rock else slab_mesh(v)
-			var mmi := MultiMeshInstance3D.new()
-			mmi.multimesh = mm
-			add_child(mmi)
-			mmi.global_transform = Transform3D.IDENTITY
-			_mms.append(mmi)
+			_mms.append(_new_mm(v))
 	var lists: Array = [[], [], []]
 	for p in pieces:
-		lists[int(p[3]) % SHAPES].append(p)
+		lists[int(p[5][2]) if p.size() > 5 else int(p[3]) % SHAPES].append(p)
 	var lo := Vector3(INF, INF, INF)
 	var hi := -lo
 	for p in pieces:
@@ -273,11 +554,12 @@ func _draw() -> void:
 		var mmi: MultiMeshInstance3D = _mms[v]
 		var mm: MultiMesh = mmi.multimesh
 		var l: Array = lists[v]
-		mm.instance_count = l.size()
+		MeshKit.set_count(mm, l.size())
 		for i in l.size():
 			var p: Array = l[i]
 			var sz: Vector3 = p[1]
-			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(p[2])) * Basis.from_scale(sz), p[0]))
+			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(p[2])) * Basis.from_scale(sz), p[0]) if p.size() < 6 \
+				else _lump_xf((p[0] as Vector3) + Vector3(0, sz.y * 0.43, 0), p[5][0], p[5][1]))
 			# the concrete grey, a little of the paint it had on it
 			var sty: Color = p[4]
 			var c: Color = Color(1, 1, 1) if rock else Color(0.36, 0.34, 0.31).lerp(Color(sty.r, sty.g, sty.b) * 0.6, 0.2)

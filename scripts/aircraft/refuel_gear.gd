@@ -88,11 +88,13 @@ static func _receptacle(root: Node3D, out: Dictionary, spec: Dictionary, mats: D
 	MeshKit.box(rim, Vector3(0.56, 0.07, 0.05), Vector3(0, 0.0, -0.58))
 	MeshKit.cone(rim, 0.11, 0.11, -0.02, 0.06, Vector3(0, 0.035, -0.30), 10)
 	n.add_child(MeshKit.mi(MeshKit.finish(rim, MeshKit.mat(Color(0.42, 0.43, 0.44), 0.4, 0.6)), "Rim"))
-	# the lead-in lines, down the skin behind it
-	var ln := MeshKit.begin()
-	for s in [-1.0, 1.0]:
-		MeshKit.box(ln, Vector3(0.045, 0.02, 0.9), Vector3(s * 0.26, 0.022, 1.05))
-	n.add_child(MeshKit.mi(MeshKit.finish(ln, MeshKit.mat(Color(0.88, 0.89, 0.86), 0.7, 0.0)), "LeadIn"))
+	# the lead-in lines, down the skin behind it -- none on a nose, where
+	# behind it is his windscreen
+	if at.y > float(spec["shape"]["canopy"]["z0"]):
+		var ln := MeshKit.begin()
+		for s in [-1.0, 1.0]:
+			MeshKit.box(ln, Vector3(0.045, 0.02, 0.9), Vector3(s * 0.26, 0.022, 1.05))
+		n.add_child(MeshKit.mi(MeshKit.finish(ln, MeshKit.mat(Color(0.88, 0.89, 0.86), 0.7, 0.0)), "LeadIn"))
 	var lamp := MeshKit.begin()
 	for s in [-1.0, 1.0]:
 		MeshKit.box(lamp, Vector3(0.035, 0.03, 0.55), Vector3(s * 0.18, 0.035, 0.1))

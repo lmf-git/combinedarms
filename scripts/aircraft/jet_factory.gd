@@ -11,24 +11,25 @@ static func build(spec: Dictionary) -> Dictionary:
 	var dark: Color = sh["dark"]
 	var mat_paint := MeshKit.panelled(paint, 0.42, 0.06, 1.9)
 	var mat_dark := MeshKit.mat(dark, 0.62, 0.10)
-	var mat_glass := MeshKit.mat(sh["glass"], 0.12, 0.65)
-	mat_glass.emission_enabled = true
-	mat_glass.emission = Color(0.16, 0.13, 0.05)
-	mat_glass.rim_enabled = true
-	mat_glass.rim = 0.8
+	var dull := MeshKit.mat(sh["glass"], 0.12, 0.65)
+	dull.emission_enabled = true
+	dull.emission = Color(0.16, 0.13, 0.05)
+	dull.rim_enabled = true
+	dull.rim = 0.8
+	var mat_glass: Material = dull
 	# A hood that opens is a bubble over a tub with a man in it, and he can be
 	# seen in it -- and shot in it. A flight deck's windows are their own
 	# panes (see `FlightDeck`); the old glazing laid over a transport's nose
 	# stays opaque, since there is skin, not a cockpit, behind it.
 	var deck: bool = sh.has("flight_deck")
 	if bool(spec.get("canopy_opens", true)):
-		mat_glass = FlightDeck.clear_glass(sh["glass"])
+		mat_glass = FlightDeck.hood_glass(sh["glass"], float(sh.get("glass_dark", 0.0)))
 
 	var root := Node3D.new()
 	root.name = "Model"
 	var out := {"root": root, "doors": {}, "stores": {}, "gear": [], "ab": [], "nozzles": [],
 				"stabs": [], "lights": [], "flaps": [], "ailerons": [], "rudders": [],
-				"wheels": [], "cockpit_parts": [], "parts": {}, "canards": [], "props": [], "burners": [], "rotors": []}
+				"wheels": [], "cockpit_parts": [], "parts": {}, "canards": [], "props": [], "fans": [], "burners": [], "rotors": []}
 
 	# ---------------------------------------------------------------- body
 	var st := MeshKit.begin()
@@ -47,7 +48,7 @@ static func build(spec: Dictionary) -> Dictionary:
 			var z0: float = sections[i][0]
 			var z1: float = sections[i + 1][0]
 			if maxf(z0, z1) > cz_a and minf(z0, z1) < cz_b:
-				var nsteps := int(absf(z1 - z0) / 0.6)
+				var nsteps := int(absf(z1 - z0) / 0.3)
 				for k in range(1, nsteps):
 					var f := float(k) / float(nsteps)
 					var mid: Array = []
@@ -85,6 +86,8 @@ static func build(spec: Dictionary) -> Dictionary:
 	# them a shape.
 	var zones: Array = FlightDeck.zones(spec)
 	var zone_quads := {}
+	var glass_quads: Array = []
+	var door_glass: Array = []
 	for zc in FlightDeck.splits(spec, zones):
 		for i in stations.size() - 1:
 			var za: float = stations[i][0]
@@ -98,7 +101,23 @@ static func build(spec: Dictionary) -> Dictionary:
 					mid.append(lerpf(float(stations[i][c]), float(stations[i + 1][c]), f))
 				stations.insert(i + 1, mid)
 				break
+	# a station where the cockpit's well starts, is full, starts up and is shut,
+	# so that it does so there and not half a metre either side
+	var has_well: bool = bool(spec.get("canopy_opens", true)) and not bool(spec.get("unmanned", false))
+	if has_well:
+		for wu: float in WELL:
+			var wz: float = lerpf(float(cp0["z0"]), float(cp0["z1"]), wu)
+			for i in stations.size() - 1:
+				if float(stations[i][0]) < wz - 0.004 and float(stations[i + 1][0]) > wz + 0.004:
+					var wf: float = (wz - float(stations[i][0])) / (float(stations[i + 1][0]) - float(stations[i][0]))
+					var wm: Array = []
+					for c in 5:
+						wm.append(lerpf(float(stations[i][c]), float(stations[i + 1][c]), wf))
+					stations.insert(i + 1, wm)
+					break
 	var ring_n: int = FlightDeck.RING if not zones.is_empty() else 20
+	if bool(spec.get("canopy_opens", true)) and not bool(spec.get("unmanned", false)):
+		ring_n = maxi(ring_n, 36)     # the edge of the cockpit is cut in it
 	for s in stations:
 		rings.append(MeshKit.ring(s[1], s[2], s[3], s[0], s[4], ring_n))
 	var unmanned: bool = bool(spec.get("unmanned", false))
@@ -107,12 +126,22 @@ static func build(spec: Dictionary) -> Dictionary:
 	# fighter its pilot sat on top of the fuselage with the whole nose in front
 	# of him, from the windscreen to the horizon.
 	if not unmanned and bool(spec.get("canopy_opens", true)):
-		_cut_cockpit(rings, cz_a, cz_b, float(cp0["y"]) - 0.62)
+		_cut_cockpit(rings, cp0, stations)
 	# The tail between the hinge and the end of the ramp is not airframe: the
 	# belly is the ramp, the rest of it below the hold's ceiling the upper
 	# cargo door. Each keeps its own panels, outside and in.
 	var tail_cut := {"ramp": [], "door": []}
 	var cut_out := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3) -> bool:
+		if (deck or sh.has("windows")) and FlightDeck.glazed(zones, [a, b, c, d]):
+			# (a window in a door goes with the door)
+			var zg: int = FlightDeck.zone_at(zones, (a + b + c + d) * 0.25, stations)
+			if zg >= 0 and String(zones[zg]["kind"]) == "cabin_door":
+				if not zone_quads.has("cabin_door"):
+					zone_quads["cabin_door"] = []
+				door_glass.append([a, b, c, d, n])
+				return true
+			glass_quads.append([a, b, c, d, n])
+			return true
 		if not zones.is_empty():
 			var zi: int = FlightDeck.zone_at(zones, (a + b + c + d) * 0.25, stations)
 			if zi >= 0:
@@ -135,8 +164,13 @@ static func build(spec: Dictionary) -> Dictionary:
 		MeshKit.loft(st, rings, Vector3(0, 0, sections[int(sections.size() * 0.5)][0]),
 			true, true, false, cut_out, true)
 	var deck_parts: Array = []
+	if sh.has("windows"):
+		# a light aeroplane's or a helicopter's cabin: windows and a lining
+		FlightDeck.build_glass(root, st, zones, glass_quads, stations, FlightDeck.clear_glass(sh["glass"]),
+			MeshKit.mat(Color(0.10, 0.10, 0.11), 0.7, 0.1))
+		FlightDeck.build_lining(root, stations, zones, float(sh["windows"]["bulkhead"]), [])
 	if deck:
-		FlightDeck.build_glass(root, zones, zone_quads, FlightDeck.clear_glass(sh["glass"]),
+		FlightDeck.build_glass(root, st, zones, glass_quads, stations, FlightDeck.clear_glass(sh["glass"]),
 			MeshKit.mat(Color(0.10, 0.10, 0.11), 0.7, 0.1))
 		deck_parts = FlightDeck.build_deck(root, spec, stations, zones)
 		if sh.has("cabin"):
@@ -257,6 +291,10 @@ static func build(spec: Dictionary) -> Dictionary:
 				String(it.get("style", "caret")))
 		else:
 			_add_intake(st, ipos, isz, iyaw, 1.0, String(it.get("style", "chin")))
+	if sh.has("inlets"):
+		_add_inlets(root, st, stations, sh["inlets"], mat_paint)
+	if sh.has("scoop"):
+		_add_scoop(root, st, stations, sh["scoop"], mat_paint)
 	root.add_child(MeshKit.mi(MeshKit.finish(st, mat_paint), "Airframe"))
 
 	for wside in [1.0, -1.0]:
@@ -337,7 +375,7 @@ static func build(spec: Dictionary) -> Dictionary:
 	# A transport or a gunship has a flight deck with windows let into the nose,
 	# not a blown bubble sitting proud of the spine. Anything that does not open
 	# its hood gets glazing that follows the fuselage instead.
-	if not opens and not deck:
+	if not opens and not deck and not sh.has("windows"):
 		var gz0: float = cp["z0"]
 		var gz1: float = cp["z1"]
 		var gy: float = cp["y"]
@@ -359,15 +397,40 @@ static func build(spec: Dictionary) -> Dictionary:
 		var roof_mi := MeshKit.mi(MeshKit.finish(blend["roof"], mat_paint), "Hood")
 		roof_mi.position = -hinge_pt
 		canopy_hinge.add_child(roof_mi)
+	elif opens and cp.has("plates"):
+		# hinged down its right-hand edge: over the back it went up through
+		# the rotor
+		var edge_r: Vector2 = _lip(stations, cp, lerpf(float(cp["z0"]), float(cp["z1"]), 0.5))
+		hinge_pt = Vector3(edge_r.x, edge_r.y, lerpf(float(cp["z0"]), float(cp["z1"]), 0.5))
+		canopy_hinge.position = hinge_pt
+		canopy_hinge.set_meta("sideways", true)
+		var bars := MeshKit.begin()
+		_plated_hood(cst, bars, stations, cp, hinge_pt)
+		canopy_hinge.add_child(MeshKit.mi(MeshKit.finish(bars, mat_paint), "HoodFrame"))
 	elif opens:
-		var crings := []
-		var steps := 9
-		for i in steps + 1:
-			var t := float(i) / float(steps)
-			var z: float = lerpf(cp["z0"], cp["z1"], t)
-			var k := pow(sin(PI * clampf(t * 0.94 + 0.06, 0.0, 1.0)), 0.55)
-			crings.append(MeshKit.ring(cp["w"] * k, cp["h"] * k, cp["y"], z, 2.4, 10))
-		MeshKit.loft(cst, crings, Vector3(0, cp["y"], (cp["z0"] + cp["z1"]) * 0.5))
+		# Blown glass standing on the edge of the hole in the skin, all the
+		# way round and wherever that edge goes. It was an oval at one height
+		# on a painted collar, and the cockpit looked set on top of the body.
+		var rows: Array = []
+		for i in 25:
+			var row: Array = []
+			for n in 15:
+				row.append(_hood_at(stations, cp, float(i) / 24.0, PI * float(n) / 14.0))
+			rows.append(row)
+		_sheet(cst, rows, false)
+		# The hood's own frame, which goes up with it: a rail down each edge,
+		# and a hoop over the seat back, behind him and out of his view.
+		var rim := MeshKit.begin()
+		var hoop_t: float = clampf(inverse_lerp(float(cp["z0"]), float(cp["z1"]), eye_of(sh).z + 0.62), 0.1, 0.9)
+		var at_rim := func(t: float, ang: float) -> Vector3:
+			return _hood_at(stations, cp, t, ang) - hinge_pt
+		for i in 18:
+			for ang in [0.0, PI]:
+				FlightDeck._tube(rim, at_rim.call(float(i) / 18.0, ang), at_rim.call(float(i + 1) / 18.0, ang), 0.022, 0.022, 6)
+		for i in 14:
+			FlightDeck._tube(rim, at_rim.call(hoop_t, PI * float(i) / 14.0), at_rim.call(hoop_t, PI * float(i + 1) / 14.0),
+				0.020, 0.020, 6)
+		canopy_hinge.add_child(MeshKit.mi(MeshKit.finish(rim, mat_dark), "HoodFrame"))
 	var canopy_mi := MeshKit.mi(MeshKit.finish(cst, mat_glass), "Canopy")
 	canopy_mi.position = -hinge_pt
 	# A drone has no glazing: there is nobody in it to see out.
@@ -375,20 +438,29 @@ static func build(spec: Dictionary) -> Dictionary:
 		canopy_hinge.add_child(canopy_mi)
 
 	# boarding ladder, shown while the canopy is up
-	var lad := MeshKit.begin()
-	var lx: float = -(cp["w"] + 0.85)
-	var lz: float = lerpf(cp["z0"], cp["z1"], 0.62)
-	for i in 4:
-		var yy: float = cp["y"] - 0.55 - float(i) * 0.46
-		MeshKit.box(lad, Vector3(0.44, 0.05, 0.13), Vector3(lx, yy, lz))
-	MeshKit.box(lad, Vector3(0.07, 2.1, 0.07), Vector3(lx - 0.20, cp["y"] - 1.25, lz))
-	MeshKit.box(lad, Vector3(0.07, 2.1, 0.07), Vector3(lx + 0.20, cp["y"] - 1.25, lz))
-	var lad_mi := MeshKit.mi(MeshKit.finish(lad, MeshKit.mat(Color(0.72, 0.70, 0.20), 0.7, 0.2)), "Ladder")
-	lad_mi.visible = false
-	root.add_child(lad_mi)
 	if opens:
+		var ll: Dictionary = _ladder_line(spec, sh, eye_of(sh).z + 0.12, stations)
+		var l_top: Vector3 = ll["top"]
+		var l_foot: Vector3 = ll["foot"]
+		var lad := MeshKit.begin()
+		var ly: float = l_top.y - 0.66
+		while ly > l_foot.y + 0.12:
+			var lt: float = inverse_lerp(l_foot.y, l_top.y, ly)
+			FlightDeck._tube(lad, l_foot.lerp(l_top, lt) + Vector3(0, -0.02, -0.21),
+				l_foot.lerp(l_top, lt) + Vector3(0, -0.02, 0.21), 0.018, 0.018, 6)
+			ly -= Boarding.RUNG
+		for lsz in [-0.21, 0.21]:
+			var lo := Vector3(0.0, 0.0, lsz)
+			FlightDeck._tube(lad, l_foot + lo, l_top + lo, 0.024, 0.024, 6)
+			# hooked over what it leans on
+			var l_in: float = (ll["sill"] as Vector3).x if (ll["sill"] as Vector3).x - l_top.x < 0.95 else l_top.x + 0.12
+			FlightDeck._tube(lad, l_top + lo, Vector3(l_in, l_top.y + 0.02, l_top.z + lsz), 0.024, 0.018, 6)
+		var lad_mi := MeshKit.mi(MeshKit.finish(lad, MeshKit.mat(Color(0.72, 0.70, 0.20), 0.7, 0.2)), "Ladder")
+		lad_mi.visible = false
+		root.add_child(lad_mi)
 		out["ladder"] = lad_mi
-		out["ladder_pos"] = Vector3(lx - 0.55, 0.0, lz)
+		out["ladder_line"] = ll
+		out["ladder_pos"] = Vector3(l_foot.x - 0.40, 0.0, l_foot.z)
 	elif not unmanned:
 		# airliners and transports board through a door on the forward left
 		var door := MeshKit.begin()
@@ -400,7 +472,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		for sec in sections:
 			if absf(sec[0] - dz) < 3.0:
 				dw = maxf(dw, sec[1])
-		if sh.has("cabin"):
+		if zone_quads.has("cabin_door"):
 			# on a hinge at its forward edge: shut in the skin in the air,
 			# swung out while the stairs are at it (`Aircraft._animate`)
 			# cut from the skin (`FlightDeck.zones`), so it is the shape of
@@ -409,13 +481,34 @@ static func build(spec: Dictionary) -> Dictionary:
 			if not dq.is_empty():
 				var jamb := MeshKit.begin()
 				var hinge_n: Node3D = FlightDeck.build_cabin_door(dq, mat_paint,
-					MeshKit.mat(Color(0.80, 0.80, 0.78), 0.85, 0.0), jamb)
+					MeshKit.mat(Color(0.80, 0.80, 0.78), 0.85, 0.0), jamb, door_glass, zones, stations,
+					FlightDeck.clear_glass(sh["glass"]), MeshKit.mat(Color(0.10, 0.10, 0.11), 0.7, 0.1))
 				root.add_child(hinge_n)
 				root.add_child(MeshKit.mi(MeshKit.finish(jamb,
 					MeshKit.mat(Color(0.55, 0.56, 0.58), 0.6, 0.2)), "DoorFrame"))
 				out["cabin_door"] = hinge_n
 		else:
-			MeshKit.box(door, Vector3(0.10, 1.85, 0.85), Vector3(-dw + 0.05, cp["y"] - 1.35, dz))
+			# laid in the skin and curved with it, a seam round it: it was a flat
+			# slab as far out as the body is at its widest, clear of the side
+			var d_top: float = float(cp["y"]) - 0.43
+			for pane: Array in (sh.get("flight_deck", {}) as Dictionary).get("windows", {}).get("panes", []):
+				d_top = minf(d_top, float(pane[2]) - 0.14)
+			var on_skin := func(y: float, z: float, proud: float) -> Vector3:
+				var ds: Array = _section_at(stations, z)
+				return Vector3(-_half_width(ds, y, 0.0) - proud, y, z)
+			var leaf := MeshKit.begin()
+			var patch := func(to: SurfaceTool, y0: float, y1: float, z0: float, z1: float, proud: float) -> void:
+				var d_rows: Array = []
+				for i in 13:
+					var d_row: Array = []
+					for k in 7:
+						d_row.append(on_skin.call(lerpf(y0, y1, float(i) / 12.0), lerpf(z0, z1, float(k) / 6.0), proud))
+					d_rows.append(d_row)
+				_sheet(to, d_rows, false)
+			patch.call(door, d_top - 1.85, d_top, dz - 0.43, dz + 0.43, 0.006)
+			patch.call(leaf, d_top - 1.825, d_top - 0.025, dz - 0.405, dz + 0.405, 0.012)
+			patch.call(door, d_top - 1.02, d_top - 0.96, dz + 0.20, dz + 0.34, 0.018)
+			root.add_child(MeshKit.mi(MeshKit.finish(leaf, mat_paint), "DoorLeaf"))
 		var dmi := MeshKit.mi(MeshKit.finish(door,
 			MeshKit.mat(Color(0.20, 0.21, 0.23), 0.7, 0.1)), "Door")
 		root.add_child(dmi)
@@ -434,7 +527,11 @@ static func build(spec: Dictionary) -> Dictionary:
 	# bearing sections (`_stovl_swivel`): drawn round its own last section.
 	var stovl: bool = bool(spec.get("stovl", false)) and nozzles.size() == 1 and round_nozzle
 	# (a flying wing's exhausts are troughs in its skin: nothing stands on it)
-	for n_i in (nozzles.size() if blend.is_empty() else 0):
+	var flat_nozzles: bool = sh["nozzle_kind"] == "rect" and vector_nozzles
+	if flat_nozzles:
+		for at: Vector3 in nozzles:
+			_flat_nozzle(root, out, at, mat_paint, mat_dark)
+	for n_i in (nozzles.size() if blend.is_empty() and not flat_nozzles else 0):
 		var n: Vector3 = nozzles[n_i] if not vector_nozzles else Vector3.ZERO
 		var nst_local := MeshKit.begin() if vector_nozzles else nst
 		# the petals' length either side of `n`, and how far the throat runs on
@@ -500,7 +597,8 @@ static func build(spec: Dictionary) -> Dictionary:
 			out["nozzles"].append(pivot)
 	# nose probe
 	if blend.is_empty():
-		MeshKit.cone(nst, 0.05, 0.005, 0.0, -1.1, Vector3(0, sections[0][3], sections[0][0]), 6)
+		if not bool(spec.get("rotary", false)):
+			MeshKit.cone(nst, 0.05, 0.005, 0.0, -1.1, Vector3(0, sections[0][3], sections[0][0]), 6)
 		root.add_child(MeshKit.mi(MeshKit.finish(nst, mat_dark), "Nozzles"))
 
 	# A high-bypass turbofan has no reheat, so nothing in its exhaust glows. The
@@ -525,6 +623,10 @@ static func build(spec: Dictionary) -> Dictionary:
 					host = pv
 					break
 		gmi.position = Vector3.ZERO if host != root else n
+		if flat_nozzles:
+			# well up the duct, not a cone in the mouth of it
+			gmi.position = Vector3(0, 0, -0.75)
+			gmi.scale = Vector3(1.0, 0.85, 0.5)
 		host.add_child(gmi)
 		# only a reheated engine is handed to the animation to be lit
 		if has_reheat:
@@ -767,20 +869,7 @@ void fragment() {
 			pp = Vector3(pp.x * pside, pp.y, pp.z)
 			var pr: float = pod["r"]
 			var pl: float = pod["len"]
-			var pst := MeshKit.begin()
-			MeshKit.cone(pst, pr * 0.86, pr, -pl * 0.5, -pl * 0.18, pp, 12, false)
-			MeshKit.cone(pst, pr, pr * 0.90, -pl * 0.18, pl * 0.5, pp, 12, false)
-			MeshKit.box(pst, Vector3(0.22, 1.05, pl * 0.34), pp + Vector3(0, pr * 0.8, -pl * 0.1))
-			root.add_child(_mounted(MeshKit.mi(MeshKit.finish(pst, mat_paint), "Nacelle")))
-			var fst2 := MeshKit.begin()
-			# the inside of the cowling, from the lip to the tailpipe
-			MeshKit.cone_in(fst2, pr * 0.84, pr * 0.97, -pl * 0.5, -pl * 0.18, pp, 12)
-			MeshKit.cone_in(fst2, pr * 0.97, pr * 0.87, -pl * 0.18, pl * 0.5, pp, 12)
-			MeshKit.cone(fst2, pr * 0.80, pr * 0.20, -pl * 0.42, -pl * 0.18, pp, 12, true)
-			# turbine bullet in the tailpipe. Without it the nacelle was a tube
-			# open at the back and you could see through the engine.
-			MeshKit.cone(fst2, pr * 0.74, pr * 0.26, pl * 0.5, pl * 0.28, pp, 12, true)
-			root.add_child(_mounted(MeshKit.mi(MeshKit.finish(fst2, mat_dark), "FanFace")))
+			out["fans"].append(_add_fan(root, pp, pr, pl, String(pod.get("pylon", "up")), mat_paint, mat_dark))
 
 	# ------------------------------------------------------- side firing battery
 	# Barrels run out through the port side of the belly, the way a gunship
@@ -886,7 +975,7 @@ void fragment() {
 			# nacelle it got a metre-wide pod hung past the tail and its blades
 			# turning inside the fuselage three metres further forward.
 			var pusher: bool = bool(pr.get("pusher", false))
-			if not pusher:
+			if not pusher and bool(pr.get("nacelle", true)):
 				var nac := MeshKit.begin()
 				MeshKit.cone(nac, 0.95, 0.55, -2.6, 2.4, ppos, 10)
 				root.add_child(_mounted(MeshKit.mi(MeshKit.finish(nac, mat_paint), "Nacelle")))
@@ -1019,6 +1108,8 @@ void fragment() {
 		else:
 			# the leg hangs from the wheel well in the belly down to the axle
 			pivot.position = Vector3(p.x, p.y + glen, p.z)
+			if bool(g.get("aft", false)):
+				pivot.set_meta("aft", true)
 			var strut := MeshInstance3D.new()
 			var cyl := CylinderMesh.new()
 			cyl.top_radius = 0.085
@@ -1061,6 +1152,7 @@ void fragment() {
 	if well_st != null:
 		root.add_child(MeshKit.mi(MeshKit.finish(well_st, mat_well), "GearWells"))
 	out["gear_doors"] = gear_doors
+	_add_sponsons(root, out, spec, mat_paint, mat_well)
 
 	# ---------------------------------------------------------------- bays
 	var mat_bay := MeshKit.mat(Color(0.09, 0.10, 0.11), 0.8, 0.1)
@@ -1140,7 +1232,7 @@ void fragment() {
 					bool(stn.get("tip", false)),
 					float(WeaponSpec.get_spec(String(stn["weapon"])).get("length", 3.0)))
 			holder.position = pos
-			if bay["kind"] == "external" and not stn.get("tip", false):
+			if bay["kind"] == "external" and not stn.get("tip", false) and not stn.get("rack", false):
 				var pyl := MeshInstance3D.new()
 				var pb := BoxMesh.new()
 				# tall enough to actually reach the wing it hangs from, rather
@@ -1183,48 +1275,137 @@ void fragment() {
 	# ------------------------------------------------- cockpit furniture
 	# Everything is placed relative to the eye point, because a glare shield a
 	# few centimetres out of place fills the whole first-person view.
-	var eye := Vector3(0.0, cp["y"] - 0.10, lerpf(cp["z0"], cp["z1"], 0.34))
+	var eye: Vector3 = eye_of(sh)
 	var coam := MeshKit.begin()
-	MeshKit.box(coam, Vector3(1.24, 0.26, 0.66), eye + Vector3(0, -0.54, -0.78))
-	MeshKit.box(coam, Vector3(1.06, 0.34, 0.10), eye + Vector3(0, -0.66, -1.09))
-	# The windscreen bow frames the view from the seat; seen from outside
-	# through a clear hood it stood out of the canopy, so it is its own part
-	# and is drawn only with the camera in the seat (`Aircraft._refresh_crew`).
+	# The glareshield, the rails down both sides and the walls and floor under
+	# them, each as wide as the hood (or the cabin) is there all the way
+	# along. As boxes of one width they stood out through the glass and skin.
+	var glare_z: float = maxf(eye.z - 1.12, minf(cp["z0"], cp["z1"]) + 0.12)
+	var floor_y: float = eye.y - 0.96
+	var tz1: float = maxf(cp["z0"], cp["z1"]) - 0.22
+	if opens and blend.is_empty():
+		tz1 = lerpf(float(cp["z0"]), float(cp["z1"]), WELL[2]) + 0.01
+	var rail_y: float = eye.y - 0.36
+	var tub := MeshKit.begin()
+	var side_w := func(z: float) -> float:
+		if not blend.is_empty():
+			return 0.62
+		if not opens:
+			return clampf(_half_width(_section_at(stations, z), rail_y - 0.1, 0.07), 0.10, 0.66)
+		var t: float = clampf(inverse_lerp(float(cp["z0"]), float(cp["z1"]), z), 0.0, 1.0)
+		return clampf(_hood_w(cp, t) * 0.90, 0.10, 0.66)
+	# The edge of the hole in the skin (x out, y up), which is what the rails
+	# lie on: level with the eye's own height instead they stood ten
+	# centimetres proud of it with daylight all round, and he and his seat
+	# looked to be sitting on top of the aeroplane.
+	var lip_at := func(z: float) -> Vector2:
+		if not opens or not blend.is_empty():
+			return Vector2(side_w.call(z), rail_y)
+		return _lip(stations, cp, z) + Vector2(0.006, 0.006)
+	var up3 := Vector3.UP
+	var glare_y: float = eye.y - 0.31
+	# the instruments hang under its edge, far enough ahead of him to be
+	# read without looking down into his lap
+	var glare_end: float = maxf(eye.z - 0.66, glare_z + 0.12)
+	var sill_low: float = eye.y - 0.60       # the panel stops over his knees
+	var cuts: Array = [glare_z]
+	while float(cuts[cuts.size() - 1]) < tz1 - 0.01:
+		var zc: float = float(cuts[cuts.size() - 1])
+		cuts.append(glare_end if zc < glare_end - 0.01 and zc + 0.17 > glare_end else minf(zc + 0.16, tz1))
+	for ci in cuts.size() - 1:
+		var za: float = cuts[ci]
+		var zb: float = cuts[ci + 1]
+		var wa: float = side_w.call(za)
+		var wb: float = side_w.call(zb)
+		if zb <= glare_end + 0.001:
+			MeshKit.quad_n(coam, Vector3(-wa, glare_y, za), Vector3(wa, glare_y, za),
+				Vector3(wb, glare_y, zb), Vector3(-wb, glare_y, zb), up3)
+		MeshKit.quad_n(tub, Vector3(-wa, floor_y, za), Vector3(wa, floor_y, za),
+			Vector3(wb, floor_y, zb), Vector3(-wb, floor_y, zb), up3)
+		for sx: float in [-1.0, 1.0]:
+			var ia: float = maxf(wa - 0.09, 0.04)
+			var ib: float = maxf(wb - 0.09, 0.04)
+			var ra: Vector2 = lip_at.call(za)
+			var rb: Vector2 = lip_at.call(zb)
+			MeshKit.quad_n(coam, Vector3(sx * ra.x, ra.y, za), Vector3(sx * ia, ra.y, za),
+				Vector3(sx * ib, rb.y, zb), Vector3(sx * rb.x, rb.y, zb), up3)
+			MeshKit.quad_n(coam, Vector3(sx * ia, ra.y, za), Vector3(sx * ia, floor_y, za),
+				Vector3(sx * ib, floor_y, zb), Vector3(sx * ib, rb.y, zb), Vector3(-sx, 0, 0))
+			if zb <= glare_end + 0.001:
+				MeshKit.quad_n(coam, Vector3(sx * ra.x, ra.y, za), Vector3(sx * wa, glare_y, za),
+					Vector3(sx * wb, glare_y, zb), Vector3(sx * rb.x, rb.y, zb), Vector3(sx, 0, 0))
+	# the panel under the edge of the glareshield, and its front edge
+	var ge: float = side_w.call(glare_end)
+	MeshKit.quad_n(coam, Vector3(-ge, glare_y, glare_end), Vector3(ge, glare_y, glare_end),
+		Vector3(ge, glare_y - 0.05, glare_end), Vector3(-ge, glare_y - 0.05, glare_end), Vector3(0, 0, 1))
+	MeshKit.quad_n(coam, Vector3(-ge, glare_y - 0.05, glare_end - 0.06), Vector3(ge, glare_y - 0.05, glare_end - 0.06),
+		Vector3(ge, sill_low, glare_end - 0.06), Vector3(-ge, sill_low, glare_end - 0.06), Vector3(0, 0, 1))
+	var gw0: float = side_w.call(glare_z)
+	# and past it the well his feet go into, as far as where the skin has
+	# come down to the floor (`_cut_cockpit`)
+	var well_z: float = glare_z
+	if opens:
+		for st0: Array in stations:
+			if (float(st0[0]) - float(cp["z0"])) / maxf(float(cp["z1"]) - float(cp["z0"]), 0.001) >= CUT_FULL:
+				well_z = maxf(float(st0[0]) + 0.01, glare_z)
+				break
+	MeshKit.quad_n(coam, Vector3(-ge, sill_low, glare_end - 0.06), Vector3(ge, sill_low, glare_end - 0.06),
+		Vector3(ge, floor_y, well_z), Vector3(-ge, floor_y, well_z), Vector3(0, 0, 1))
+	MeshKit.quad_n(coam, Vector3(-gw0, glare_y, glare_z), Vector3(gw0, glare_y, glare_z),
+		Vector3(lip_at.call(glare_z).x, lip_at.call(glare_z).y - 0.03, glare_z), Vector3(-lip_at.call(glare_z).x, lip_at.call(glare_z).y - 0.03, glare_z), Vector3(0, 0, -1))
+	# The head-up display: its projector on the glareshield, and the glass
+	# over it in a thin frame, as wide as the symbols drawn on it
+	# (`HUD.HUD_HALF_ANGLE`) and no wider. It was a pair of posts a metre
+	# apart standing in the air. Only drawn with the camera in the seat
+	# (`Aircraft._refresh_crew`).
 	var bow := MeshKit.begin()
-	for sx in [-1.0, 1.0]:
-		MeshKit.box(coam, Vector3(0.13, 0.34, 1.7), eye + Vector3(sx * 0.60, -0.50, -0.10))
-		# windscreen bow: high enough to frame the view instead of splitting it
-		MeshKit.box(bow, Vector3(0.035, 0.66, 0.04), eye + Vector3(sx * 0.53, 0.12, -1.30))
-	MeshKit.box(bow, Vector3(1.10, 0.04, 0.04), eye + Vector3(0, 0.45, -1.30))
+	var hd_d: float = minf(0.85, eye.z - glare_z - 0.06)
+	var hd_z: float = eye.z - hd_d
+	var hd_w: float = tan(HUD.HUD_HALF_ANGLE) * hd_d + 0.012
+	var hd_lo: float = eye.y - hd_w - 0.012
+	var hd_hi: float = eye.y + hd_w
+	var bev: float = hd_w * 0.42
+	var outline: Array = [Vector2(-hd_w * 0.82, hd_lo - 0.05), Vector2(-hd_w, hd_lo + bev), Vector2(-hd_w, hd_hi - bev),
+		Vector2(-hd_w + bev, hd_hi), Vector2(hd_w - bev, hd_hi), Vector2(hd_w, hd_hi - bev),
+		Vector2(hd_w, hd_lo + bev), Vector2(hd_w * 0.82, hd_lo - 0.05)]
+	for k in outline.size() - 1:
+		var o0: Vector2 = outline[k]
+		var o1: Vector2 = outline[k + 1]
+		FlightDeck._tube(bow, Vector3(o0.x, o0.y, hd_z), Vector3(o1.x, o1.y, hd_z), 0.0045, 0.0045, 6)
+	MeshKit.box(bow, Vector3(hd_w * 1.7, maxf(hd_lo - glare_y, 0.02), 0.20),
+		Vector3(0.0, (hd_lo + glare_y) * 0.5, hd_z + 0.04))
 	var bow_mi := MeshKit.mi(MeshKit.finish(bow, MeshKit.mat(Color(0.085, 0.09, 0.095), 0.92, 0.0)), "Bow")
 	bow_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	bow_mi.visible = false
-	root.add_child(bow_mi)
-	out["cockpit_parts"].append(bow_mi)
-	out["bow"] = bow_mi
+	if sh.has("windows"):
+		bow_mi.free()      # its windows have posts of their own
+	else:
+		root.add_child(bow_mi)
+		out["cockpit_parts"].append(bow_mi)
+		out["bow"] = bow_mi
 	var coam_mi := MeshKit.mi(MeshKit.finish(coam, MeshKit.mat(Color(0.085, 0.09, 0.095), 0.92, 0.0)), "Coaming")
 	coam_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(coam_mi)
 	out["cockpit_parts"].append(coam_mi)
 
 	# ---- cockpit tub and seat -------------------------------------------
-	# The trough cut into the spine above needs a floor and walls, or you see
-	# straight through the aeroplane; and the pilot needs something to sit in.
-	var tub := MeshKit.begin()
-	var floor_y: float = cp["y"] - 0.62
-	var tz0: float = minf(cp["z0"], cp["z1"]) - 0.4
-	var tz1: float = maxf(cp["z0"], cp["z1"]) + 0.2
-	var tlen: float = tz1 - tz0
-	var tmid: float = (tz0 + tz1) * 0.5
-	# Floor, low side sills and a rear bulkhead only. The first version boxed the
-	# well in on all four sides at head height, which looked like a cockpit from
-	# outside and like the inside of a crate from the seat: the forward wall sat
-	# straight across the view. The coaming ahead of the pilot already closes
-	# the front off.
-	MeshKit.box(tub, Vector3(1.12, 0.05, tlen), Vector3(0, floor_y, tmid))
-	for sx in [-1.0, 1.0]:
-		MeshKit.box(tub, Vector3(0.06, 0.34, tlen), Vector3(sx * 0.56, floor_y + 0.17, tmid))
-	MeshKit.box(tub, Vector3(1.12, 0.60, 0.06), Vector3(0, floor_y + 0.30, tz1))
+	# (floor and walls above, with the coaming) the bulkhead behind
+	var bw: float = side_w.call(tz1)
+	var back_y: float = lip_at.call(tz1).y
+	MeshKit.quad_n(tub, Vector3(-bw, floor_y, tz1), Vector3(bw, floor_y, tz1),
+		Vector3(bw, back_y, tz1), Vector3(-bw, back_y, tz1), Vector3(0, 0, -1))
+	# under the eye: it was a metre and more behind it, so the man in the
+	# aeroplane sat well aft of where his own view was from
+	var seat_z: float = eye.z + 0.12
+	# what is behind him under a long hood: a deck over the avionics
+	if tz1 - seat_z > 0.75:
+		var bz: float = seat_z + 0.45
+		var b0: float = side_w.call(bz) - 0.09
+		var b1: float = maxf(bw - 0.09, 0.04)
+		var by: float = minf(lip_at.call(bz).y, back_y) - 0.02
+		MeshKit.quad_n(tub, Vector3(-b0, by, bz), Vector3(b0, by, bz), Vector3(b1, by, tz1), Vector3(-b1, by, tz1), up3)
+		MeshKit.quad_n(tub, Vector3(-b0, by, bz), Vector3(b0, by, bz), Vector3(b0, floor_y, bz), Vector3(-b0, floor_y, bz),
+			Vector3(0, 0, -1))
 	var tub_mi := MeshKit.mi(MeshKit.finish(tub,
 		MeshKit.mat(Color(0.055, 0.06, 0.065), 0.95, 0.0)), "CockpitTub")
 	tub_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1233,7 +1414,6 @@ void fragment() {
 
 	# ejection seat: pan, back, headbox
 	var seat := MeshKit.begin()
-	var seat_z: float = lerpf(cp["z0"], cp["z1"], 0.62)
 	MeshKit.box(seat, Vector3(0.52, 0.09, 0.52), Vector3(0, floor_y + 0.20, seat_z))
 	MeshKit.box(seat, Vector3(0.52, 0.72, 0.10), Vector3(0, floor_y + 0.56, seat_z + 0.28))
 	MeshKit.box(seat, Vector3(0.40, 0.24, 0.14), Vector3(0, floor_y + 0.98, seat_z + 0.26))
@@ -1247,14 +1427,11 @@ void fragment() {
 	# where a seated figure's backside goes, which is not where the eye goes
 	out["seat"] = Vector3(0, floor_y + 0.25, seat_z - 0.04)
 
-	# instrument glow strip so the dash is not a black void at night-ish angles
-	var dash := MeshKit.begin()
-	MeshKit.box(dash, Vector3(0.62, 0.02, 0.13), eye + Vector3(0, -0.42, -1.02))
-	var dash_mi := MeshKit.mi(MeshKit.finish(dash,
-		MeshKit.mat(Color(0.03, 0.05, 0.05), 0.6, 0.0, Color(0.03, 0.13, 0.09))), "Dash")
-	dash_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(dash_mi)
-	out["cockpit_parts"].append(dash_mi)
+	# where the controls and the instruments go, for whoever comes near enough
+	# to see them (`FlightControls`)
+	out["controls_at"] = {"deck": false, "floor": floor_y, "seats": [out["seat"]], "half": side_w.call(eye.z - 0.2),
+		"panel": Rect2(-ge + 0.09, sill_low, ge * 2.0 - 0.18, glare_y - 0.05 - sill_low), "panel_z": glare_end - 0.055,
+		"well_z": well_z}
 
 	# A flight deck has its own furniture (see `FlightDeck.build_deck`): a
 	# fighter's tub, ejection seat and coaming in the middle of an airliner's
@@ -1273,6 +1450,7 @@ void fragment() {
 			(part as Node).free()
 		out["cockpit_parts"] = []
 		out.erase("bow")
+		out.erase("controls_at")
 		_add_sensor_ball(root, sh, mat_dark, mat_glass)
 
 	# The tailhook: under the tail, stowed up flat along the underside with its
@@ -1320,7 +1498,7 @@ void fragment() {
 	# rather than off half the span in the data table.
 	out["nav_tips"] = [Vector3(-tip_x, float(wing["y"]) + 0.05, lerpf(tip_c.x, tip_c.y, 0.62)),
 		Vector3(tip_x, float(wing["y"]) + 0.05, lerpf(tip_c.x, tip_c.y, 0.62))]
-	out["cockpit"] = Vector3(0.0, cp["y"] - 0.10, lerpf(cp["z0"], cp["z1"], 0.34))
+	out["cockpit"] = eye if not unmanned else Vector3(0.0, cp["y"] - 0.10, lerpf(cp["z0"], cp["z1"], 0.34))
 	# The crew, hidden until an aircraft has somebody in it: a model built
 	# for a parked line or a hangar is empty. The first is whoever sits at
 	# the eye point. A captain sits on the left, his first officer on the
@@ -1331,6 +1509,9 @@ void fragment() {
 		var hips := Vector3(-float(fd["seat_x"]), float(fd["hips_y"]), float(fd["hips_z"]))
 		out["seat"] = hips
 		out["cockpit"] = hips + Vector3(0, 0.75, -0.08)
+		out["controls_at"] = {"deck": true, "floor": float(fd["floor"]), "seats": [hips, Vector3(-hips.x, hips.y, hips.z)],
+			"half": _half_width(_section_at(stations, hips.z - 0.75), float(fd["floor"]) + 0.08, FlightDeck.LINING),
+			"glare": float(fd["glareshield"]), "panel_z": float(fd["panel_z"])}
 		for side in [-1.0, 1.0]:
 			var fig: Node3D = FlightDeck.crew_figure("airline", side, hash(str(spec.get("name", "")) + str(side)))
 			fig.position = Vector3(side * float(fd["seat_x"]), hips.y, hips.z)
@@ -1359,6 +1540,9 @@ void fragment() {
 static func _build_leg(pivot: Node3D, g: Dictionary, leg: float, mat_strut: Material,
 		mat_tyre: Material, mat_paint: Material, out: Dictionary) -> void:
 	var r: float = g["r"]
+	if String(g["fold"]) == "up":
+		_build_lift_leg(pivot, g, leg, mat_strut, mat_tyre, out)
+		return
 	var sr: float = clampf(r * 0.2, 0.08, 0.15)
 	var strut := MeshInstance3D.new()
 	strut.name = "Strut"
@@ -1419,6 +1603,255 @@ static func _build_leg(pivot: Node3D, g: Dictionary, leg: float, mat_strut: Mate
 		var ld := MeshKit.begin()
 		MeshKit.box(ld, Vector3(0.04, leg * 0.82, 0.62), Vector3(s * (sr + 0.06), -leg * 0.45, 0))
 		pivot.add_child(MeshKit.mi(MeshKit.finish(ld, mat_paint), "LegDoor"))
+
+## A transport's main leg, which goes straight up and down: a short stout oleo
+## with its wheels one behind the other (`tandem`, half the distance between
+## them) or side by side (`abreast`, how many).
+static func _build_lift_leg(pivot: Node3D, g: Dictionary, leg: float, mat_strut: Material, mat_tyre: Material, out: Dictionary) -> void:
+	var r: float = g["r"]
+	pivot.set_meta("down_y", pivot.position.y)
+	pivot.set_meta("lift", float(g["lift"]))
+	var strut := MeshInstance3D.new()
+	strut.name = "Strut"
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.15
+	cyl.bottom_radius = 0.12
+	cyl.height = leg
+	cyl.radial_segments = 12
+	strut.mesh = cyl
+	strut.material_override = mat_strut
+	strut.position = Vector3(0, -leg * 0.5, 0)
+	pivot.add_child(strut)
+	var bogie := Node3D.new()
+	bogie.name = "Bogie"
+	bogie.position = Vector3(0, -leg, 0)
+	pivot.add_child(bogie)
+	var spots: Array = []
+	var wide: float = r * 0.62
+	var beam := MeshKit.begin()
+	if g.has("tandem"):
+		var tz: float = g["tandem"]
+		spots = [Vector3(0, 0, -tz), Vector3(0, 0, tz)]
+		MeshKit.box(beam, Vector3(0.20, 0.18, tz * 2.0), Vector3.ZERO)
+	else:
+		var many: int = int(g.get("abreast", 2))
+		wide = r * 0.54
+		for k in many:
+			spots.append(Vector3((float(k) - float(many - 1) * 0.5) * (wide + 0.08), 0, 0))
+		MeshKit.box(beam, Vector3(float(many) * (wide + 0.08), 0.13, 0.13), Vector3.ZERO)
+		MeshKit.box(beam, Vector3(0.18, 0.20, 0.62), Vector3(0, r * 0.2, -0.2))
+	bogie.add_child(MeshKit.mi(MeshKit.finish(beam, mat_strut), "Axle"))
+	var mat_hub := MeshKit.mat(Color(0.70, 0.71, 0.73), 0.4, 0.7)
+	for at: Vector3 in spots:
+		var wm := MeshInstance3D.new()
+		var wc := CylinderMesh.new()
+		wc.top_radius = r
+		wc.bottom_radius = r
+		wc.height = wide
+		wc.radial_segments = 18
+		wm.mesh = wc
+		wm.material_override = mat_tyre
+		wm.rotation_degrees = Vector3(0, 0, 90)
+		wm.position = at
+		var hub := MeshInstance3D.new()
+		var hc := CylinderMesh.new()
+		hc.top_radius = r * 0.55
+		hc.bottom_radius = r * 0.55
+		hc.height = wide + 0.02
+		hc.radial_segments = 12
+		hub.mesh = hc
+		hub.material_override = mat_hub
+		wm.add_child(hub)
+		bogie.add_child(wm)
+		out["wheels"].append({"node": wm, "r": r})
+
+## The bulge along each side of a transport's belly that its main wheels go up
+## into: faired into the body at both ends, open underneath where the wheels
+## are, with a well up inside and two doors along each opening.
+static func _add_sponsons(root: Node3D, out: Dictionary, spec: Dictionary, mat_paint: Material, mat_well: Material) -> void:
+	var sp: Dictionary = (spec["shape"] as Dictionary).get("sponsons", {})
+	if sp.is_empty():
+		return
+	var z0: float = sp["z0"]
+	var z1: float = sp["z1"]
+	var taper: float = sp["taper"]
+	var dr: Vector2 = sp["door"]
+	var rd: float = sp["round"]
+	var top: float = sp["top"]
+	var bot: float = sp["bot"]
+	var tuck: Vector2 = sp["tuck"]
+	var skin := MeshKit.begin()
+	var well := MeshKit.begin()
+	for s: float in [-1.0, 1.0]:
+		var holes: Array = []
+		for g: Dictionary in spec["gear"]:
+			var gp: Vector3 = g["pos"]
+			if String(g.get("fold", "")) == "up" and gp.x * s > 0.0:
+				var half: float = float(g["r"]) + float(g.get("tandem", 0.0)) + 0.10
+				holes.append(Vector2(gp.z - half, gp.z + half))
+		var zs: Array = []
+		for k in 11:
+			zs.append(z0 + taper * float(k) / 10.0)
+			zs.append(z1 - taper * float(k) / 10.0)
+		for h: Vector2 in holes:
+			zs.append(h.x)
+			zs.append(h.y)
+		zs.sort()
+		var over: Array = []
+		var band: Array = []
+		var under: Array = []
+		for z: float in zs:
+			# how much of its full size it is there
+			var e: float = clampf(minf(z - z0, z1 - z) / taper, 0.0, 1.0)
+			var k: float = sqrt(maxf(1.0 - (1.0 - e) * (1.0 - e), 0.0))
+			var xi: float = dr.x - 0.55
+			var xe: float = lerpf(xi, dr.y, k)
+			var mid: float = (top + bot) * 0.5
+			var hh: float = (top - bot) * 0.5 * k
+			var line: Array = [Vector3(s * (xi - 0.15), mid + hh + 0.12 * k, z)]
+			for q in 13:
+				var a: float = PI * 0.5 - PI * float(q) / 12.0
+				line.append(Vector3(s * (xe + rd * k * pow(maxf(cos(a), 0.0), 0.8)),
+					mid + hh * signf(sin(a)) * pow(absf(sin(a)), 0.8), z))
+			over.append(line)
+			band.append([line[13], Vector3(s * lerpf(xi, dr.x, k), mid - hh, z)])
+			under.append([band[band.size() - 1][1], Vector3(s * lerpf(xi - 0.2, tuck.x, k), lerpf(mid, tuck.y, k), z)])
+		_sheet(skin, over, s > 0.0)
+		_sheet(skin, under, s > 0.0)
+		for i in zs.size() - 1:
+			var zm: float = (float(zs[i]) + float(zs[i + 1])) * 0.5
+			if float(zs[i + 1]) - float(zs[i]) < 0.001 or holes.any(func(h: Vector2) -> bool: return zm > h.x and zm < h.y):
+				continue
+			MeshKit.quad_n(skin, band[i][0], band[i][1], band[i + 1][1], band[i + 1][0], Vector3.DOWN)
+		for h: Vector2 in holes:
+			var roof: float = top - 0.05
+			var xo: float = dr.y + 0.03
+			# the well: roof, both ends, and the two sides
+			MeshKit.quad_n(well, Vector3(s * dr.x, roof, h.x), Vector3(s * xo, roof, h.x), Vector3(s * xo, roof, h.y), Vector3(s * dr.x, roof, h.y), Vector3.DOWN)
+			for zz: Array in [[h.x, 1.0], [h.y, -1.0]]:
+				MeshKit.quad_n(well, Vector3(s * dr.x, roof, zz[0]), Vector3(s * xo, roof, zz[0]), Vector3(s * xo, bot, zz[0]),
+					Vector3(s * dr.x, bot, zz[0]), Vector3(0, 0, zz[1]))
+			for xx: Array in [[xo, -s], [dr.x, s]]:
+				MeshKit.quad_n(well, Vector3(s * float(xx[0]), roof, h.x), Vector3(s * float(xx[0]), roof, h.y), Vector3(s * float(xx[0]), bot, h.y),
+					Vector3(s * float(xx[0]), bot, h.x), Vector3(xx[1], 0, 0))
+			# a door down each edge of it, meeting in the middle
+			var meet: float = (dr.x + dr.y) * 0.5
+			for d: Array in [[dr.y, 1.0], [dr.x, -1.0]]:
+				var hinge := Node3D.new()
+				hinge.name = "GearDoor"
+				hinge.position = Vector3(s * float(d[0]), bot, h.x)
+				var w: float = s * (meet - float(d[0]) + float(d[1]) * 0.006)
+				var l: float = h.y - h.x
+				var ost := MeshKit.begin()
+				var ist := MeshKit.begin()
+				MeshKit.quad_n(ost, Vector3.ZERO, Vector3(w, 0, 0), Vector3(w, 0, l), Vector3(0, 0, l), Vector3.DOWN)
+				MeshKit.quad_n(ist, Vector3(0, 0.035, 0), Vector3(w, 0.035, 0), Vector3(w, 0.035, l), Vector3(0, 0.035, l), Vector3.UP)
+				MeshKit.quad_n(ist, Vector3(w, 0, 0), Vector3(w, 0.035, 0), Vector3(w, 0.035, l), Vector3(w, 0, l), Vector3(signf(w), 0, 0))
+				hinge.add_child(MeshKit.mi(MeshKit.finish(ost, mat_paint), "Skin"))
+				hinge.add_child(MeshKit.mi(MeshKit.finish(ist, mat_well), "Inner"))
+				hinge.set_meta("axis", Vector3(0, 0, 1))
+				hinge.set_meta("ang", deg_to_rad(86.0) * s * float(d[1]))
+				hinge.set_meta("stay", true)
+				root.add_child(hinge)
+				out["gear_doors"].append(hinge)
+	root.add_child(MeshKit.mi(MeshKit.finish(skin, mat_paint), "Sponsons"))
+	root.add_child(MeshKit.mi(MeshKit.finish(well, mat_well), "SponsonWells"))
+
+## The legs and their doors at `t`: 0 up and shut, 1 down. With doors, the
+## doors open first, then the legs travel, then the doors that do not stay open
+## close behind them -- the same running backwards on the way up.
+static func pose_gear(model: Dictionary, t: float) -> void:
+	var gdoors: Array = model.get("gear_doors", [])
+	var legs_t: float = t if gdoors.is_empty() else smoothstep(0.2, 0.8, t)
+	for g: Node3D in model["gear"]:
+		var fold: String = String(g.get_meta("fold", ""))
+		if fold == "in":
+			g.rotation.z = float(g.get_meta("fold_sign")) * deg_to_rad(90.0) * (1.0 - legs_t)
+		elif fold == "up":
+			g.position.y = float(g.get_meta("down_y")) + float(g.get_meta("lift")) * (1.0 - legs_t)
+		elif fold == "fwd":
+			g.rotation.x = deg_to_rad(90.0) * (1.0 - legs_t)
+		else:
+			# (aft where the intake is ahead of it)
+			g.rotation.x = deg_to_rad(-88.0 if g.has_meta("aft") else 88.0) * (1.0 - legs_t)
+		g.visible = t > 0.01
+	for dn in gdoors:
+		if not is_instance_valid(dn):
+			continue
+		var o: float = t if bool(dn.get_meta("stay")) else minf(t, 1.0 - t)
+		o = smoothstep(0.0, 1.0, clampf(o / 0.2, 0.0, 1.0))
+		(dn as Node3D).transform.basis = Basis(dn.get_meta("axis") as Vector3, float(dn.get_meta("ang")) * o)
+
+## A model stood on its wheels with nobody to work it: the doors that stay open
+## while the legs are down, open. Shut, the legs came out through them.
+static func stand(model: Dictionary) -> void:
+	for d: Node3D in model.get("gear_doors", []):
+		if bool(d.get_meta("stay", false)):
+			d.transform.basis = Basis(d.get_meta("axis") as Vector3, float(d.get_meta("ang")))
+
+## A flat vectoring nozzle: a box faired out of the back of the body, which
+## stays put, and an upper and a lower flap hinged on its lips, closing toward
+## each other to a pointed edge. The whole of it was a square tube turned about
+## its middle, so its front half swung up and down through the fuselage.
+static func _flat_nozzle(root: Node3D, out: Dictionary, at: Vector3, mat_paint: Material, mat_dark: Material) -> void:
+	const HW := 0.60
+	const HH := 0.43
+	var pivot := Node3D.new()
+	pivot.name = "Nozzle"
+	pivot.position = at
+	root.add_child(pivot)
+	out["nozzles"].append(pivot)
+	# the box, out of the body behind the engine
+	var shroud := MeshKit.begin()
+	var rings: Array = []
+	for q: Array in [[-1.9, 0.62, 0.40, 3.0], [-1.0, 0.68, 0.48, 4.0], [-0.35, 0.68, 0.48, 6.0], [0.0, HW + 0.05, HH + 0.035, 9.0]]:
+		rings.append(MeshKit.ring(q[1], q[2], 0.0, q[0], q[3], 32))
+	MeshKit.loft(shroud, rings, Vector3(0, 0, -0.9), true, false, false, Callable(), true)
+	pivot.add_child(MeshKit.mi(MeshKit.finish(shroud, mat_paint), "Shroud"))
+	# its cheeks, standing out behind it either side of the flaps
+	var burnt := MeshKit.mat(Color(0.23, 0.225, 0.22), 0.5, 0.6)
+	var cheeks := MeshKit.begin()
+	for s: float in [-1.0, 1.0]:
+		MeshKit.prism(cheeks, PackedVector2Array([Vector2(-0.10, -HH - 0.02), Vector2(0.70, -0.24), Vector2(0.86, 0.0), Vector2(0.70, 0.24), Vector2(-0.10, HH + 0.02)]),
+			Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0), PackedFloat32Array([0.035, 0.02, 0.012, 0.02, 0.035]), Vector3(s * (HW + 0.01), 0, 0))
+	# the duct seen up it
+	var duct := MeshKit.begin()
+	var bore: Array = [MeshKit.ring(HW - 0.02, HH - 0.03, 0.0, 0.02, 9.0, 24), MeshKit.ring(0.42, 0.40, 0.0, -1.1, 2.4, 24)]
+	MeshKit.loft(duct, bore, Vector3(0, 0, -0.5), false, false, true)
+	MeshKit.face(duct, bore[1], Vector3(0, 0, -3.0))
+	pivot.add_child(MeshKit.mi(MeshKit.finish(cheeks, burnt), "Cheeks"))
+	pivot.add_child(MeshKit.mi(MeshKit.finish(duct, mat_dark), "Duct"))
+	var flaps: Array = []
+	for s: float in [1.0, -1.0]:
+		var flap := Node3D.new()
+		flap.name = "Flap"
+		flap.position = Vector3(0, s * HH, -0.02)
+		var ost := MeshKit.begin()
+		var ist := MeshKit.begin()
+		# corners in the flap's own frame, hinge at its origin: outside, then in
+		var w0: float = HW - 0.03
+		var w1: float = HW - 0.05
+		var oa := Vector3(-w0, s * 0.03, 0)
+		var ob := Vector3(w0, s * 0.03, 0)
+		var oc := Vector3(w1, -s * 0.21, 0.86)
+		var od := Vector3(-w1, -s * 0.21, 0.86)
+		var ot := Vector3(0, -s * 0.27, 1.16)
+		var drop := Vector3(0, -s * 0.075, 0)
+		var thin := Vector3(0, -s * 0.02, 0)
+		var on := Vector3(0, s * 0.96, 0.27).normalized()
+		MeshKit.quad_n(ost, oa, ob, oc, od, on)
+		MeshKit.tri_n(ost, od, oc, ot, on)
+		MeshKit.quad_n(ist, oa + drop, ob + drop, oc + thin, od + thin, -on)
+		MeshKit.tri_n(ist, od + thin, oc + thin, ot + thin, -on)
+		for e: Array in [[ob, oc, drop, thin, Vector3.RIGHT], [oa, od, drop, thin, Vector3.LEFT], [oc, ot, thin, thin, Vector3(0.45, 0, 0.9)], [od, ot, thin, thin, Vector3(-0.45, 0, 0.9)]]:
+			MeshKit.quad_n(ost, e[0], e[1], (e[1] as Vector3) + (e[3] as Vector3), (e[0] as Vector3) + (e[2] as Vector3), (e[4] as Vector3).normalized())
+		# the round of its hinge, so turning it opens no gap at the lip
+		FlightDeck._tube(ost, Vector3(-w0, -s * 0.01, 0), Vector3(w0, -s * 0.01, 0), 0.042, 0.042, 10)
+		flap.add_child(MeshKit.mi(MeshKit.finish(ost, burnt), "Outer"))
+		flap.add_child(MeshKit.mi(MeshKit.finish(ist, mat_dark), "Inner"))
+		pivot.add_child(flap)
+		flaps.append(flap)
+	pivot.set_meta("flaps", flaps)
 
 ## Everything mounted out on a wing -- the engines and their propellers, the
 ## stores under it, the lamp on its tip -- goes on the wing, so that it goes
@@ -1932,6 +2365,102 @@ static func _section_at(stations: Array, z: float) -> Array:
 			return mid
 	return stations[0] if z < float(stations[0][0]) else stations[stations.size() - 1]
 
+## How full a bubble hood is `t` of the way along it.
+static func _hood_k(t: float) -> float:
+	return pow(sin(PI * clampf(t * 0.94 + 0.06, 0.0, 1.0)), 0.55)
+
+## How wide the hood is there: a blown one comes to a point at each end, one
+## of flat panes (`plates`) runs straight back from its windscreen.
+static func _hood_w(cp: Dictionary, t: float) -> float:
+	if cp.has("plates"):
+		return float(cp["w"]) * lerpf(0.80, 1.0, smoothstep(0.0, 0.25, t))
+	return float(cp["w"]) * _hood_k(t)
+
+## A hood of flat panes in frames, standing on the edge of the hole in the
+## skin: a windscreen up to the first of `plates` ([along, half width of the
+## roof, its height]), and from each to the next a roof and two sides.
+static func _plated_hood(glass: SurfaceTool, bars: SurfaceTool, stations: Array, cp: Dictionary, off: Vector3) -> void:
+	var foot0: Vector2 = _lip(stations, cp, float(cp["z0"]))
+	var rows: Array = [[Vector3(foot0.x, foot0.y, cp["z0"]), Vector3(foot0.x * 0.8, foot0.y + 0.02, cp["z0"])]]
+	for p: Array in cp["plates"]:
+		var f: Vector2 = _lip(stations, cp, p[0])
+		rows.append([Vector3(f.x, f.y, p[0]), Vector3(p[1], p[2], p[0])])
+	var other := func(v: Vector3) -> Vector3:
+		return Vector3(-v.x, v.y, v.z)
+	for i in rows.size() - 1:
+		var a: Array = rows[i]
+		var b: Array = rows[i + 1]
+		var n: Vector3 = ((b[1] as Vector3) - (a[1] as Vector3)).cross(Vector3.LEFT).normalized()
+		n = n if n.y > 0.0 else -n
+		MeshKit.quad_n(glass, a[1], other.call(a[1]), other.call(b[1]), b[1], n)
+		FlightDeck._tube(bars, (b[1] as Vector3) - off, (other.call(b[1]) as Vector3) - off, 0.020, 0.020, 6)
+		for s: float in [1.0, -1.0]:
+			var q: Array = [a[0], a[1], b[1], b[0]]
+			for k in 4:
+				q[k] = (q[k] as Vector3) * Vector3(s, 1, 1)
+			var m: Vector3 = ((q[2] as Vector3) - (q[0] as Vector3)).cross((q[3] as Vector3) - (q[1] as Vector3)).normalized()
+			MeshKit.quad_n(glass, q[0], q[1], q[2], q[3], m if m.x * s > 0.0 else -m)
+			for e: Array in [[1, 2], [0, 3], [2, 3]]:
+				FlightDeck._tube(bars, (q[e[0]] as Vector3) - off, (q[e[1]] as Vector3) - off, 0.022, 0.022, 6)
+	FlightDeck._tube(bars, (rows[0][0] as Vector3) - off, (other.call(rows[0][0]) as Vector3) - off, 0.022, 0.022, 6)
+
+## The top and the underside of the skin at `x` out and `z` along, as (top,
+## under); the same height twice where there is none.
+static func skin_at(sh: Dictionary, x: float, z: float) -> Vector2:
+	if sh.has("blended"):
+		var b: Dictionary = sh["blended"]
+		var za: float = BlendedWing._edge(b["le"], absf(x))
+		var full: float = maxf(BlendedWing._edge(b["te"], absf(x)) - za, 0.001)
+		return BlendedWing.height(sh, absf(x), z, clampf((z - za) / full, 0.0, 1.0), full)
+	var sec: Array = _section_at(MeshKit.smooth_sections(sh["sections"]), z)
+	var p: float = sec[4]
+	var k: float = pow(maxf(1.0 - pow(clampf(absf(x) / float(sec[1]), 0.0, 1.0), p), 0.0), 1.0 / p)
+	return Vector2(float(sec[3]) + float(sec[2]) * k, float(sec[3]) - float(sec[2]) * k)
+
+## Where the boarding ladder stands at station `z`: from the ground, clear of
+## the fuselage's side, to the sill -- or, where the body is too much wider
+## than the cockpit for that, to its shoulder.
+static func _ladder_line(spec: Dictionary, sh: Dictionary, z: float, stations: Array) -> Dictionary:
+	var cp: Dictionary = sh["canopy"]
+	var ground := INF
+	for g in spec["gear"]:
+		ground = minf(ground, (g["pos"] as Vector3).y - float(g["r"]))
+	# the edge of the hole he climbs in over
+	var lip: Vector2 = _lip(stations, cp, z)
+	var sill := Vector3(-lip.x - 0.02, lip.y, z)
+	if not sh.has("blended"):
+		var sec: Array = _section_at(MeshKit.smooth_sections(sh["sections"]), z)
+		var out_x: float = absf(sill.x)
+		for i in 24:
+			var y: float = lerpf(ground, sill.y, float(i) / 23.0)
+			if absf(y - float(sec[3])) < float(sec[2]):
+				out_x = maxf(out_x, _half_width(sec, y, 0.0))
+		# upright beside the widest of it, and hooked in over to the sill
+		if out_x + sill.x < 0.80:
+			var top := Vector3(-out_x - 0.10, sill.y, z)
+			return {"top": top, "foot": Vector3(top.x - 0.10 * (top.y - ground), ground, z), "sill": sill}
+	# the shoulder: as far out as there is skin under it
+	var x: float = sill.x
+	while x > -7.0:
+		var s: Vector2 = skin_at(sh, x - 0.05, z)
+		if s.x - s.y < 0.06:
+			break
+		x -= 0.05
+	var edge := Vector3(x - 0.05, skin_at(sh, x, z).x + 0.02, z)
+	return {"top": edge, "foot": Vector3(edge.x - 0.18 * (edge.y - ground), ground, z), "sill": sill}
+
+
+## Where the pilot's eye is under a hood: up in it, with the glass a hand's
+## breadth over his helmet, and close behind the windscreen, so he looks down
+## over the nose. It was at the level of the sill, looking along the top of
+## the nose from behind it. A shape can say where for itself (`eye`).
+static func eye_of(sh: Dictionary) -> Vector3:
+	var cp: Dictionary = sh["canopy"]
+	if cp.has("eye"):
+		return cp["eye"]
+	var z0: float = cp["z0"]
+	return Vector3(0.0, float(cp["y"]) + 0.28, z0 + clampf((float(cp["z1"]) - z0) * 0.27, 1.0, 1.2))
+
 ## Half the width of a section at height `y`, `inset` in from the skin.
 static func _half_width(sec: Array, y: float, inset: float) -> float:
 	var hw: float = float(sec[1]) - inset
@@ -1941,32 +2470,430 @@ static func _half_width(sec: Array, y: float, inset: float) -> float:
 	# the ring is |x / hw|^p + |y / hh|^p = 1 (see `MeshKit.ring`)
 	return hw * pow(maxf(1.0 - pow(v, p), 0.0), 1.0 / p)
 
-## Sink a trough into the top of the fuselage so the crew sit IN the aeroplane
-## instead of on top of the skin. The upper vertices of every station inside the
-## cockpit are pulled down to the sill, fading in and out along the length so it
-## reads as a well with a coaming rather than a slot chopped through the spine.
-static func _cut_cockpit(rings: Array, z_a: float, z_b: float, sill: float) -> void:
-	var span: float = maxf(z_b - z_a, 0.001)
+## The same anywhere along it: straight between stations, as the skin is.
+static func _lip(stations: Array, cp: Dictionary, z: float) -> Vector2:
+	for i in stations.size() - 1:
+		var a: Array = stations[i]
+		var b: Array = stations[i + 1]
+		if float(a[0]) <= z and float(b[0]) >= z:
+			var f: float = (z - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.001)
+			return _well_edge(a, cp).lerp(_well_edge(b, cp), f)
+	return _well_edge(stations[stations.size() - 1], cp)
+
+## A point on the hood: `t` along it, `ang` round it from the right-hand edge
+## over the top to the left. It comes down to the skin at both ends.
+static func _hood_at(stations: Array, cp: Dictionary, t: float, ang: float) -> Vector3:
+	var z: float = lerpf(float(cp["z0"]), float(cp["z1"]), t)
+	var foot: Vector2 = _lip(stations, cp, z)
+	var top: float = float(cp["y"]) + float(cp["h"]) * _hood_k(t)
+	var rise: float = maxf(top - foot.y, 0.0) * smoothstep(-0.01, 0.05, t) * (1.0 - smoothstep(0.93, 1.0, t))
+	var c: float = cos(ang)
+	return Vector3(foot.x * signf(c) * pow(absf(c), 2.0 / 2.4),
+		foot.y + rise * pow(absf(sin(ang)), 2.0 / 2.4), z)
+
+## How far along the hood the well under it is at its full depth.
+const CUT_FULL := 0.08
+## Where along the hood it starts down, is at its depth, starts up, and is shut.
+const WELL := [0.03, CUT_FULL, 0.885, 0.90]
+
+## The edge of the well in the skin at station `sec`: how far out, how high.
+static func _well_edge(sec: Array, cp: Dictionary) -> Vector2:
+	var u: float = maxf((float(sec[0]) - float(cp["z0"])) / maxf(float(cp["z1"]) - float(cp["z0"]), 0.001), 0.0)
+	var x: float = minf(_hood_w(cp, u) * 1.02, float(sec[1]) * 0.98)
+	var up: float = pow(maxf(1.0 - pow(x / float(sec[1]), float(sec[4])), 0.0), 1.0 / float(sec[4]))
+	return Vector2(x, float(sec[3]) + float(sec[2]) * up)
+
+## Sink a well into the top of the fuselage so the crew sit IN the aeroplane
+## instead of on top of the skin: every point of it under the hood is pulled
+## down to the floor, and nothing outside the hood is touched, so the glass
+## stands on the skin all the way round.
+static func _cut_cockpit(rings: Array, cp: Dictionary, stations: Array) -> void:
+	var z0: float = cp["z0"]
+	var z1: float = cp["z1"]
+	var sill: float = float(cp["y"]) - 0.70
 	for r in rings.size():
 		var ring: PackedVector3Array = rings[r]
-		if ring.is_empty():
+		if ring.is_empty() or ring[0].z < z0 - 0.65 or ring[0].z > lerpf(z0, z1, 1.35):
 			continue
-		var z: float = ring[0].z
-		if z < z_a or z > z_b:
-			continue
-		var u: float = clampf((z - z_a) / span, 0.0, 1.0)
-		var depth: float = sin(u * PI)             # nothing at the ends, full in the middle
-		for i in ring.size():
-			var p: Vector3 = ring[i]
-			var t: float = TAU * float(i) / float(ring.size())
-			# only the upper surface, and only the middle of it: the sides stay
-			# where they are so there is still a rail to sit behind
-			var top_amt: float = clampf((sin(t) - 0.30) / 0.70, 0.0, 1.0)
-			if top_amt <= 0.0:
-				continue
-			p.y = lerpf(p.y, minf(p.y, sill), top_amt * depth)
-			ring[i] = p
+		# (from a ring or two ahead of the hood, still whole skin there: laid
+		# out differently from the next one the skin was notched between them)
+		var u: float = maxf((ring[0].z - z0) / maxf(z1 - z0, 0.001), 0.0)
+		# (down from a ring inside the windscreen: from the nose you saw through
+		# the back of the slope, and up again before the hood closes at its tail, where it narrows faster
+		# than the rings can follow)
+		var depth: float = smoothstep(WELL[0], WELL[1], u) * (1.0 - smoothstep(WELL[2], WELL[3], u))
+		# past where it is shut, as wide as it was there: the hood's own tail
+		# comes to a point, and all the points of the ring with it
+		var hw: float = _hood_w(cp, minf(u, WELL[3]))
+		# and back to the way the skin is laid out elsewhere by degrees, before
+		# it and behind: all at once left a crack across the spine
+		var plain: float = maxf(smoothstep(1.0, 1.35, u), smoothstep(0.1, 0.65, z0 - ring[0].z))
+		# The points of the top half are laid out afresh, so that the same one
+		# runs along the hood's edge in every ring: half of those on each side
+		# are the skin outside it, the rest the well. With whichever point came
+		# nearest, the edge jumped from one to the next and left holes and
+		# spikes beside the sill.
+		var sec: Array = stations[r]
+		var q: int = int(ring.size() * 0.25)
+		var k: int = int(q * 0.5)
+		var pw: float = 2.0 / float(sec[4])
+		var edge: float = minf(hw * 1.02, float(sec[1]) * 0.98)
+		var a_edge: float = acos(pow(edge / float(sec[1]), 1.0 / pw))
+		for i in range(1, q * 2):
+			var from_side: int = i if i <= q else q * 2 - i
+			var sx: float = 1.0 if i <= q else -1.0
+			var x: float
+			var up: float
+			if from_side <= k:
+				var a: float = a_edge * float(from_side) / float(k)
+				x = float(sec[1]) * pow(cos(a), pw)
+				up = pow(sin(a), pw)
+			else:
+				x = hw * 0.86 * float(q - from_side) / float(q - k - 1)
+				up = pow(maxf(1.0 - pow(x / float(sec[1]), float(sec[4])), 0.0), 1.0 / float(sec[4]))
+			var y: float = float(sec[3]) + float(sec[2]) * up
+			if from_side > k:
+				y = lerpf(y, minf(y, sill), depth)
+			ring[i] = Vector3(sx * x, y, ring[i].z).lerp(ring[i], plain)
 		rings[r] = ring
+
+## A turbofan in its pod, turned about its own axis: a rounded lip, the fan
+## with its blades and spinner a little way in, the cowling narrowing to the
+## fan's nozzle, and the core's own pipe and plug out of the back of that.
+## `pylon`: "up" to a wing over it, "in" to the fuselage beside it.
+static func _add_fan(root: Node3D, at: Vector3, r: float, length: float, pylon: String,
+		mat_paint: Material, mat_dark: Material) -> Node3D:
+	const SEG := 28
+	# a surface of revolution through (z, radius), each a share of the length
+	# and of the radius; `flip`, seen from inside
+	var turn := func(st: SurfaceTool, prof: Array, flip: bool) -> void:
+		var rows: Array = []
+		for q: Vector2 in prof:
+			var row: Array = []
+			for i in SEG + 1:
+				var a: float = TAU * float(i) / float(SEG)
+				row.append(at + Vector3(cos(a) * q.y * r, sin(a) * q.y * r, q.x * length))
+			rows.append(row)
+		_sheet(st, rows, flip)
+	var skin := MeshKit.begin()
+	turn.call(skin, [Vector2(-0.488, 0.845), Vector2(-0.497, 0.865), Vector2(-0.499, 0.885), Vector2(-0.490, 0.910), Vector2(-0.460, 0.945),
+		Vector2(-0.38, 0.985), Vector2(-0.25, 1.0), Vector2(-0.05, 0.995), Vector2(0.12, 0.955), Vector2(0.26, 0.88), Vector2(0.38, 0.79)], false)
+	# the throat of it, in to the fan
+	turn.call(skin, [Vector2(-0.488, 0.845), Vector2(-0.46, 0.822), Vector2(-0.40, 0.815), Vector2(-0.30, 0.83)], true)
+	if pylon == "in":
+		# a stub wing in to the body, thick in the middle
+		var sx: float = signf(at.x)
+		var stub: Array = []
+		for k in 13:
+			var a: float = TAU * float(k) / 12.0
+			stub.append(Vector2(cos(a) * length * 0.30, sin(a) * r * 0.20))
+		var near: Array = []
+		var far: Array = []
+		for q: Vector2 in stub:
+			near.append(at + Vector3(-sx * r * 0.85, -r * 0.12 + q.y, q.x + length * 0.02))
+			far.append(at + Vector3(-sx * (absf(at.x) - 0.35), -r * 0.30 + q.y * 1.3, q.x * 1.15 + length * 0.02))
+		_sheet(skin, [near, far], sx < 0.0)
+	else:
+		# swept back and up to the wing's leading edge
+		var h: float = 1.05
+		MeshKit.prism(skin, PackedVector2Array([Vector2(-length * 0.30, r * 0.90), Vector2(length * 0.30, r * 0.70),
+			Vector2(length * 0.46, r * 0.8 + h * 0.5), Vector2(-length * 0.04, r * 0.8 + h * 0.5)]),
+			Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0), PackedFloat32Array([0.07, 0.07, 0.10, 0.10]), at)
+	root.add_child(_mounted(MeshKit.mi(MeshKit.finish(skin, mat_paint), "Nacelle")))
+	var dark := MeshKit.begin()
+	turn.call(dark, [Vector2(-0.285, 0.84), Vector2(-0.285, 0.02)], true)
+	# the fan's nozzle: dark from its edge in to the core
+	turn.call(dark, [Vector2(0.38, 0.79), Vector2(0.37, 0.765), Vector2(0.22, 0.74)], true)
+	turn.call(dark, [Vector2(0.23, 0.76), Vector2(0.23, 0.30)], false)
+	turn.call(dark, [Vector2(0.51, 0.45), Vector2(0.50, 0.42), Vector2(0.44, 0.40), Vector2(0.44, 0.10)], false)
+	root.add_child(_mounted(MeshKit.mi(MeshKit.finish(dark, mat_dark), "FanFace")))
+	# blades, spinner, the core's pipe and its plug, in bare metal
+	var metal := MeshKit.begin()
+	# (what stands still: the vanes behind the fan)
+	for k in 16:
+		var va: float = TAU * float(k) / 16.0
+		var vb: float = va + 0.05
+		MeshKit.quad_n(metal, at + Vector3(cos(va) * 0.26 * r, sin(va) * 0.26 * r, -0.283 * length), at + Vector3(cos(va) * 0.83 * r, sin(va) * 0.83 * r, -0.283 * length),
+			at + Vector3(cos(vb) * 0.83 * r, sin(vb) * 0.83 * r, -0.283 * length), at + Vector3(cos(vb) * 0.26 * r, sin(vb) * 0.26 * r, -0.283 * length), Vector3(0, 0, -1))
+	turn.call(metal, [Vector2(0.20, 0.56), Vector2(0.36, 0.53), Vector2(0.51, 0.45)], false)
+	turn.call(metal, [Vector2(0.42, 0.27), Vector2(0.52, 0.22), Vector2(0.62, 0.10), Vector2(0.66, 0.01)], false)
+	root.add_child(_mounted(MeshKit.mi(MeshKit.finish(metal, MeshKit.mat(Color(0.46, 0.47, 0.49), 0.38, 0.75)), "Core")))
+	# What turns: twisted blades, laid flatter toward the tip, swept back on
+	# themselves, and the spinner with the white swirl painted on it that
+	# tells a man on the ramp that it is going round.
+	var rotor := Node3D.new()
+	rotor.name = "Fan"
+	rotor.position = at
+	var bl := MeshKit.begin()
+	const BLADES := 20
+	for k in BLADES:
+		var a0: float = TAU * float(k) / float(BLADES)
+		var edge: Array = []
+		for q in 5:
+			var f: float = float(q) / 4.0
+			var rr: float = lerpf(0.22, 0.836, f) * r
+			var lead: float = a0 + 0.10 * sin(PI * f) - 0.10 * f
+			var wide: float = TAU / float(BLADES) * lerpf(0.95, 0.80, f)
+			var deep: float = lerpf(0.050, 0.018, f) * length
+			edge.append([Vector3(cos(lead) * rr, sin(lead) * rr, -0.330 * length),
+				Vector3(cos(lead + wide) * rr, sin(lead + wide) * rr, -0.330 * length + deep)])
+		for q in 4:
+			var p0: Vector3 = edge[q][0]
+			var p1: Vector3 = edge[q + 1][0]
+			var p2: Vector3 = edge[q + 1][1]
+			var p3: Vector3 = edge[q][1]
+			var bn: Vector3 = (p1 - p0).cross(p3 - p0).normalized()
+			MeshKit.quad_n(bl, p0, p1, p2, p3, bn if bn.z < 0.0 else -bn)
+	rotor.add_child(MeshKit.mi(MeshKit.finish(bl, MeshKit.mat(Color(0.40, 0.42, 0.45), 0.34, 0.65)), "Blades"))
+	var cone := MeshKit.begin()
+	var nose: Array = [Vector2(-0.42, 0.004), Vector2(-0.41, 0.07), Vector2(-0.38, 0.15), Vector2(-0.34, 0.22), Vector2(-0.29, 0.26)]
+	var nose_rows: Array = []
+	for q: Vector2 in nose:
+		var row: Array = []
+		for i in SEG + 1:
+			var a: float = TAU * float(i) / float(SEG)
+			row.append(Vector3(cos(a) * q.y * r, sin(a) * q.y * r, q.x * length))
+		nose_rows.append(row)
+	_sheet(cone, nose_rows, false)
+	rotor.add_child(MeshKit.mi(MeshKit.finish(cone, MeshKit.mat(Color(0.10, 0.10, 0.11), 0.5, 0.2)), "Spinner"))
+	var swirl := MeshKit.begin()
+	for q in 12:
+		var f0: float = float(q) / 12.0
+		var f1: float = float(q + 1) / 12.0
+		var pts: Array = []
+		for e: Vector2 in [Vector2(f0, 0.0), Vector2(f0, 1.0), Vector2(f1, 1.0), Vector2(f1, 0.0)]:
+			# along the nose, and a little proud of it
+			var along: float = 0.6 + e.x * 2.9
+			var n0: Vector2 = nose[int(along)]
+			var prof: Vector2 = n0.lerp(nose[mini(int(along) + 1, 4)], along - floorf(along))
+			var wa: float = e.x * 4.2 + e.y * 0.55 * (0.4 + 0.6 * sin(PI * clampf(e.x, 0.05, 0.95)))
+			pts.append(Vector3(cos(wa) * (prof.y * r + 0.006), sin(wa) * (prof.y * r + 0.006), prof.x * length - 0.008))
+		MeshKit.quad_n(swirl, pts[0], pts[1], pts[2], pts[3], ((pts[0] as Vector3) * Vector3(1, 1, 0)).normalized() + Vector3(0, 0, -0.8))
+	rotor.add_child(MeshKit.mi(MeshKit.finish(swirl, MeshKit.mat(Color(0.92, 0.92, 0.90), 0.6, 0.0)), "Swirl"))
+	root.add_child(_mounted(rotor))
+	return rotor
+
+## The skin between rows of points, shaded smooth. It faces along (the next
+## point on) x (the next row); `flip`, the other way.
+static func _sheet(out: SurfaceTool, rows: Array, flip: bool) -> void:
+	var last: int = (rows[0] as Array).size() - 1
+	var norms: Array = []
+	for r in rows.size():
+		var line: Array = []
+		for i in last + 1:
+			var a: Vector3 = (rows[r][mini(i + 1, last)] as Vector3) - (rows[r][maxi(i - 1, 0)] as Vector3)
+			var b: Vector3 = (rows[mini(r + 1, rows.size() - 1)][i] as Vector3) - (rows[maxi(r - 1, 0)][i] as Vector3)
+			var n: Vector3 = a.cross(b).normalized()
+			line.append(-n if flip else n)
+		norms.append(line)
+	for r in rows.size() - 1:
+		for i in last:
+			MeshKit.tri_smooth(out, rows[r][i], rows[r][i + 1], rows[r + 1][i + 1],
+				norms[r][i], norms[r][i + 1], norms[r + 1][i + 1])
+			MeshKit.tri_smooth(out, rows[r][i], rows[r + 1][i + 1], rows[r + 1][i],
+				norms[r][i], norms[r + 1][i + 1], norms[r + 1][i])
+
+## The pair of intakes on a fighter's cheeks. Each is a four-sided mouth whose
+## inner wall follows the body, standing off it by the diverter's gap; the top
+## inner corner leads and the lip is raked back from it. Behind the lip the
+## trunk runs aft and sinks into the body. `d`: {"z": the leading corner,
+## "end": where it is gone, "top"/"bot": heights, "out": (top, bottom) how far
+## out, "in": no nearer the middle than this, "rake": (down it, across it) how
+## far the lip falls back, "round": the corners' radius, "gap": the diverter's,
+## "bump": in place of a gap, how far the body swells ahead of the mouth}.
+static func _add_inlets(root: Node3D, st: SurfaceTool, stations: Array, d: Dictionary, mat_paint: Material) -> void:
+	const THROAT := 0.30
+	const DEEP := 0.62
+	const LIP := 0.028
+	var top: float = d["top"]
+	var bot: float = d["bot"]
+	var outer: Vector2 = d["out"]
+	var rake: Vector2 = d["rake"]
+	var bump: float = float(d.get("bump", 0.0))
+	var gap0: float = -0.03 if bump > 0.0 else float(d.get("gap", 0.08))
+	var z0: float = d["z"]
+	var z1: float = d["end"]
+	var tall: float = top - bot
+	var wide: float = maxf((outer.x + outer.y) * 0.5 - float(d["in"]), 0.3)
+	# round the mouth as (across, down), 0 to 1 each: straight sides with
+	# points enough to follow the body, and round corners
+	var rim: Array = []
+	var rad := Vector2(float(d["round"]) / wide, float(d["round"]) / tall)
+	var corners: Array = [Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0)]
+	for c in 4:
+		var at: Vector2 = corners[c]
+		var mid := Vector2(lerpf(rad.x, 1.0 - rad.x, at.x), lerpf(rad.y, 1.0 - rad.y, at.y))
+		for q in 5:
+			var ang: float = -PI * 0.5 + PI * 0.5 * (float(c) + float(q) / 4.0)
+			rim.append(mid + Vector2(cos(ang), sin(ang)) * rad)
+		var from: Vector2 = rim[rim.size() - 1]
+		var nxt: Vector2 = corners[(c + 1) % 4]
+		var ahead: Vector2 = Vector2(lerpf(rad.x, 1.0 - rad.x, nxt.x), lerpf(rad.y, 1.0 - rad.y, nxt.y)) \
+			+ Vector2(cos(PI * 0.5 * float(c)), sin(PI * 0.5 * float(c))) * rad
+		for q in range(1, 6):
+			rim.append(from.lerp(ahead, float(q) / 6.0))
+	for sx: float in [1.0, -1.0]:
+		# a ring of it: `t` of the way back along the trunk, or `into` metres
+		# down the duct, drawn in by `inset`
+		var ring_at := func(t: float, into: float, inset: float) -> PackedVector3Array:
+			var ring := PackedVector3Array()
+			# (the duct keeps its inner wall off the body all the way in)
+			var gap: float = lerpf(gap0, -0.16, smoothstep(0.12, 0.6, t)) if into < 0.05 else maxf(gap0, 0.02)
+			for uv: Vector2 in rim:
+				var u: float = 0.5 + (uv.x - 0.5) * (1.0 - 2.0 * inset / wide)
+				var v: float = 0.5 + (uv.y - 0.5) * (1.0 - 2.0 * inset / tall)
+				var lip_z: float = z0 + rake.x * uv.y + rake.y * uv.x
+				var z: float = lerpf(lip_z, z1, t) + into
+				# and narrows as the trunk round it does, or it came out of its side
+				var fade: float = smoothstep(0.35, 1.0, (z - lip_z) / (z1 - lip_z))
+				var sec: Array = _section_at(stations, z)
+				var y: float = lerpf(lerpf(top, bot, v), float(sec[3]), fade * 0.8)
+				var near: float = maxf(_half_width(sec, y, 0.0), lerpf(float(d["in"]), 0.0, fade)) + gap
+				var far: float = lerpf(outer.x, outer.y, v)
+				if into < 0.05:
+					far = maxf(lerpf(far, near, fade), near)
+				else:
+					# inside the trunk, or inside the body where that is wider
+					far = lerpf(far, near - gap - 0.16, fade)
+					near = minf(near, far)
+				ring.append(Vector3(sx * lerpf(near, far, u), y, z))
+			return ring
+		var trunk: Array = []
+		for i in 15:
+			trunk.append(ring_at.call(float(i) / 14.0, 0.0, 0.0))
+		# (which way is out goes by the winding, not by a middle: the mouth is
+		# hollow on the body's side, and faces there came out inside out)
+		var rows_out: Array = []
+		for r: PackedVector3Array in trunk:
+			var closed: Array = Array(r)
+			closed.append(r[0])
+			rows_out.append(closed)
+		_sheet(st, rows_out, sx > 0.0)
+		var tube := func(into_st: SurfaceTool, a: PackedVector3Array, b: PackedVector3Array) -> void:
+			for i in a.size():
+				var k: int = (i + 1) % a.size()
+				var n: Vector3 = (a[k] - a[i]).cross(b[i] - a[i])
+				if n.length_squared() < 1e-14:
+					n = (b[k] - a[k]).cross(b[i] - a[k])
+				if n.length_squared() > 1e-14:
+					MeshKit.quad_n(into_st, a[i], a[k], b[k], b[i], n.normalized() * sx)
+		# the lip, turned in over a round edge, and the painted throat
+		var pst := MeshKit.begin()
+		var edge: Array = [trunk[0], ring_at.call(0.0, -0.016, LIP * 0.25), ring_at.call(0.0, -0.020, LIP * 0.5),
+			ring_at.call(0.0, -0.010, LIP * 0.85), ring_at.call(0.0, 0.03, LIP)]
+		for r in edge.size() - 1:
+			var a: PackedVector3Array = edge[r]
+			var b: PackedVector3Array = edge[r + 1]
+			var ca: Vector3 = MeshKit.centroid(a)
+			for i in a.size():
+				var k: int = (i + 1) % a.size()
+				var n: Vector3 = (a[k] - a[i]).cross(b[i] - a[i])
+				# out of the lip: forward, and away from the middle or to it
+				var want: Vector3 = Vector3(0, 0, -1) + ((a[i] - ca).normalized() * (0.6 if r < 2 else -0.6))
+				if n.length_squared() > 1e-14:
+					MeshKit.quad_n(pst, a[i], a[k], b[k], b[i], n.normalized() * (1.0 if n.dot(want) >= 0.0 else -1.0))
+		var throat: PackedVector3Array = ring_at.call(0.0, THROAT, LIP)
+		tube.call(pst, edge[4], throat)
+		root.add_child(MeshKit.mi(MeshKit.finish(pst, mat_paint), "InletLip"))
+		var dst := MeshKit.begin()
+		var back: PackedVector3Array = ring_at.call(0.0, DEEP, LIP + 0.03)
+		tube.call(dst, throat, back)
+		# (from its middle: a fan from a corner skips the points along that
+		# side, and the sky showed through the join)
+		var hub: Vector3 = MeshKit.centroid(back)
+		for i in back.size():
+			MeshKit.tri(dst, hub, back[i], back[(i + 1) % back.size()], hub + Vector3(0, 0, 2.0))
+		root.add_child(MeshKit.mi(MeshKit.finish(dst, MeshKit.mat(Color(0.03, 0.03, 0.035), 0.95, 0.0)), "InletDuct"))
+		if bump > 0.0:
+			var rows: Array = []
+			for i in 17:
+				var a: float = float(i) / 8.0 - 1.0
+				var row: Array = []
+				for k in 13:
+					var b: float = float(k) / 6.0 - 1.0
+					var z: float = z0 + 0.25 + a * 0.95 + rake.x * 0.4 * (b * 0.5 + 0.5)
+					var y: float = lerpf(top, bot, 0.5 + b * 0.5)
+					var swell: float = bump * pow(1.0 - a * a, 1.5) * pow(1.0 - b * b, 1.2)
+					row.append(Vector3(sx * (_half_width(_section_at(stations, z), y, 0.0) - 0.012 + swell), y, z))
+				rows.append(row)
+			# (a row runs down it and the next is behind: that crosses inward
+			# on the right)
+			_sheet(st, rows, ((rows[8][7] as Vector3) - (rows[8][6] as Vector3)).cross((rows[9][6] as Vector3) - (rows[8][6] as Vector3)).x * sx < 0.0)
+
+## An intake slung under the belly: a wide mouth in the shape of a smile, its
+## top edge the belly's own curve held off it by the splitter's gap, a rounded
+## lip, the duct dark inside, and the fairing behind it running back into the
+## belly. `scoop`: {"z": the lip, "w": half its width, "d": how deep, "end":
+## where it has faded into the belly, "split": a wall down the middle}.
+static func _add_scoop(root: Node3D, st: SurfaceTool, stations: Array, sc: Dictionary, mat_paint: Material) -> void:
+	const N := 28
+	const GAP := 0.07
+	const LIP := 0.030
+	const DUCT := 0.40     # how far in it ends: short of the nose wheel behind it
+	var z0: float = sc["z"]
+	var z1: float = sc["end"]
+	var hw: float = sc["w"]
+	var deep: float = sc["d"]
+	# across the mouth at `z`: the point `u` of the way from the middle to the
+	# corner, `k` of the way down from its top edge, drawn in by `inset`
+	var at := func(u: float, z: float, k: float, inset: float) -> Vector3:
+		var sec: Array = _section_at(stations, z)
+		var t: float = clampf((z - z0) / (z1 - z0), 0.0, 1.0)
+		var w: float = lerpf(hw, hw * 0.80, t) - inset
+		var d: float = deep * (1.0 - smoothstep(0.25, 1.0, t)) - inset * 2.0
+		var gap: float = lerpf(GAP, -0.04, smoothstep(0.0, 1.0, clampf((z - z0) / 1.2, 0.0, 1.0))) + inset
+		var x: float = u * w
+		var p: float = sec[4]
+		var belly: float = float(sec[3]) - float(sec[2]) \
+			* pow(maxf(1.0 - pow(minf(absf(x) / float(sec[1]), 1.0), p), 0.0), 1.0 / p)
+		return Vector3(x, belly - gap - k * maxf(d, 0.0) * pow(maxf(1.0 - pow(absf(u), 3.0), 0.0), 1.0 / 3.0), z)
+	var us: Array = []
+	for i in N + 1:
+		us.append(-cos(PI * float(i) / float(N)))
+	var row_of := func(z: float, k: float, inset: float) -> Array:
+		var row: Array = []
+		for u in us:
+			row.append(at.call(u, z, k, inset))
+		return row
+	# outside: under it from the lip to where it is gone, and the plate on top
+	# (a row runs left to right and the next is behind it: the cross of those
+	# points down)
+	var under: Array = []
+	for i in 21:
+		var f: float = float(i) / 20.0
+		under.append(row_of.call(lerpf(z0, z1, f * f * 0.5 + f * 0.5), 1.0, 0.0))
+	_sheet(st, under, false)
+	var over: Array = []
+	for i in 6:
+		over.append(row_of.call(z0 + 1.25 * float(i) / 5.0, 0.0, 0.0))
+	_sheet(st, over, true)
+	# the lip, turned in over a round edge
+	for k: float in [0.0, 1.0]:
+		var lip: Array = [row_of.call(z0, k, 0.0)]
+		for q in [[-0.018, 0.25], [-0.022, 0.5], [-0.012, 0.85], [0.03, 1.0]]:
+			var lr: Array = row_of.call(z0, k, LIP * float(q[1]))
+			for i in lr.size():
+				lr[i] = (lr[i] as Vector3) + Vector3(0.0, 0.0, float(q[0]))
+			lip.append(lr)
+		_sheet(st, lip, k > 0.5)
+	# the duct: its walls going back into the dark, and an end to it
+	var dst := MeshKit.begin()
+	var pst := MeshKit.begin()
+	for k: float in [0.0, 1.0]:
+		var near: Array = [row_of.call(z0 + 0.025, k, LIP), row_of.call(z0 + 0.16, k, LIP)]
+		_sheet(pst, near, k > 0.5)
+		var far: Array = [near[1], row_of.call(z0 + DUCT, k, LIP + 0.01)]
+		_sheet(dst, far, k > 0.5)
+	var e0: Array = row_of.call(z0 + DUCT, 0.0, LIP + 0.01)
+	var e1: Array = row_of.call(z0 + DUCT, 1.0, LIP + 0.01)
+	for i in N:
+		MeshKit.quad_n(dst, e0[i], e0[i + 1], e1[i + 1], e1[i], Vector3.FORWARD)
+	if bool(sc.get("split", false)):
+		var a0: Vector3 = at.call(0.0, z0 + 0.02, 0.0, 0.0)
+		var a1: Vector3 = at.call(0.0, z0 + 0.02, 1.0, 0.0)
+		MeshKit.box(st, Vector3(0.05, a0.y - a1.y, DUCT - 0.04), Vector3(0.0, (a0.y + a1.y) * 0.5, z0 + DUCT * 0.5))
+	root.add_child(MeshKit.mi(MeshKit.finish(pst, mat_paint), "ScoopThroat"))
+	root.add_child(MeshKit.mi(MeshKit.finish(dst, MeshKit.mat(Color(0.03, 0.03, 0.035), 0.95, 0.0)), "ScoopDuct"))
 
 ## One engine inlet. The duct is lofted from a raked lip back into the fuselage
 ## so it reads as an opening with depth, with a splitter plate holding it off the

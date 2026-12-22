@@ -17,6 +17,10 @@ extends RefCounted
 const RING := 24
 ## How far in from the skin the flight deck's lining sits.
 const LINING := 0.06
+## How far under the top of the glareshield the screens are: seen
+## under its edge from the seats.
+const SCREENS := 0.31
+const LINING_GREY := Color(0.56, 0.59, 0.62)
 ## How high the airliner's door goes above the cabin floor.
 const DOOR_HEAD := 1.95
 
@@ -53,15 +57,10 @@ static func ring_point(sec: Array, deg: float, inset := 0.0) -> Vector3:
 static func zones(spec: Dictionary) -> Array:
 	var out: Array = []
 	var sh: Dictionary = spec["shape"]
-	if sh.has("flight_deck"):
-		var wi := 0
-		for w in sh["flight_deck"]["windows"]:
-			# given for the right side; the left is its mirror (a -> 180 - a)
-			out.append({"kind": "glass", "id": "w%d_r" % wi, "z0": float(w[0]), "z1": float(w[1]),
-				"a0": float(w[2]), "a1": float(w[3])})
-			out.append({"kind": "glass", "id": "w%d_l" % wi, "z0": float(w[0]), "z1": float(w[1]),
-				"a0": 180.0 - float(w[3]), "a1": 180.0 - float(w[2])})
-			wi += 1
+	if sh.has("flight_deck") or sh.has("windows"):
+		for p in panes(sh.get("flight_deck", sh)):
+			# cut by its planes, not by panels: no band of stations or angles
+			out.append({"kind": "glass", "id": "", "planes": p, "z0": INF, "z1": -INF, "a0": 0.0, "a1": 0.0})
 	# Weapon bays that are cut from the skin: each door a band of the ring,
 	# [from, to, hinge] degrees, over the bay's length.
 	for bay in spec.get("bays", []):
@@ -82,14 +81,19 @@ static func zones(spec: Dictionary) -> Array:
 	# showed a gap round its curved edge when shut, and when open the skin
 	# was still there behind it -- one sided, so from inside it was not and
 	# you saw out, and from outside you saw a painted wall.
+	# A light aeroplane's is beside its seat, with a window in it.
+	var dr: Array = []
 	if sh.has("cabin"):
-		var cab: Dictionary = sh["cabin"]
-		var dz0: float = cab["door"][0]
-		var dz1: float = cab["door"][1]
+		var fl: float = sh["cabin"]["floor"]
+		dr = [sh["cabin"]["door"][0], sh["cabin"]["door"][1], fl - 0.2, fl + DOOR_HEAD]
+	elif (sh.get("windows", {}) as Dictionary).has("door"):
+		dr = sh["windows"]["door"]
+	if not dr.is_empty():
+		var dz0: float = dr[0]
+		var dz1: float = dr[1]
 		var sec: Array = JetFactory._section_at(sh["sections"], (dz0 + dz1) * 0.5)
-		var fl: float = cab["floor"]
 		var band := []
-		for y in [fl + DOOR_HEAD, fl - 0.2]:
+		for y in [float(dr[3]), float(dr[2])]:
 			var x: float = -JetFactory._half_width(sec, y, 0.0)
 			var a: float = panel_angle(Vector3(x, y, sec[0]), sh["sections"])
 			# on a ring panel's edge, so the cut runs along the skin's own lines
@@ -103,7 +107,8 @@ static func zones(spec: Dictionary) -> Array:
 	var gear: Array = spec["gear"]
 	for gi in gear.size():
 		var g: Dictionary = gear[gi]
-		if not g.has("fold"):
+		# (what goes straight up has a bulge of its own: `JetFactory._add_sponsons`)
+		if not g.has("fold") or String(g["fold"]) == "up":
 			continue
 		var p: Vector3 = g["pos"]
 		var r: float = g["r"]
@@ -147,11 +152,18 @@ static func deck_of(spec: Dictionary) -> Dictionary:
 static func splits(spec: Dictionary, zs: Array) -> Array:
 	var out: Array = []
 	for z in zs:
+		if String(z["kind"]) == "glass":
+			continue
 		out.append(float(z["z0"]))
 		out.append(float(z["z1"]))
 	var sh: Dictionary = spec["shape"]
 	if sh.has("flight_deck"):
 		out.append(float(deck_of(spec)["bulkhead"]))
+	elif sh.has("windows"):
+		out.append(float(sh["windows"]["bulkhead"]))
+		if (sh["windows"] as Dictionary).has("door"):
+			out.append(float(sh["windows"]["door"][0]))
+			out.append(float(sh["windows"]["door"][1]))
 	if sh.has("cabin"):
 		var cab: Dictionary = sh["cabin"]
 		out.append(float(cab["z1"]))
@@ -178,50 +190,205 @@ static func _ekey(a: Vector3, b: Vector3) -> String:
 	return ka + "|" + kb if ka < kb else kb + "|" + ka
 
 # ----------------------------------------------------------------- windows
-## The panes, each the skin panels it replaced set a little in, with a dark
-## frame round its outer edge and a jamb back to the lining, so the window is
-## an opening in the skin and not a sticker on it.
-static func build_glass(root: Node3D, zs: Array, quads: Dictionary, mat_glass: Material,
-		mat_frame: Material) -> void:
-	var gst := MeshKit.begin()
-	var fst := MeshKit.begin()
-	var any := false
+## The windows of a flight deck, each as the planes that bound it (outward
+## normals). Cut along the skin's own panels they came out as whatever shape
+## the panels were: posts that zigzagged, corners that stuck out into the view.
+## Cut by planes they have level sills and straight posts, however the nose
+## curves behind them.
+##
+## `fd["windows"]` is {"hub": z, "post": half the width of a post, "panes":
+## [[from, to, sill, head], ...]}: from and to in degrees off the nose about
+## the hub on the centre line, sill and head as heights. Right side; the left
+## is its mirror.
+static func panes(fd: Dictionary) -> Array:
+	var w: Dictionary = fd["windows"]
+	var hub := Vector3(0.0, 0.0, float(w["hub"]))
+	var post: float = w["post"]
+	var out: Array = []
+	for side: float in [1.0, -1.0]:
+		for p in w["panes"]:
+			var a0: float = deg_to_rad(float(p[0]))
+			var a1: float = deg_to_rad(float(p[1]))
+			var n0 := Vector3(-cos(a0) * side, 0.0, -sin(a0))
+			var n1 := Vector3(cos(a1) * side, 0.0, sin(a1))
+			out.append([Plane(Vector3.DOWN, -float(p[2])), Plane(Vector3.UP, float(p[3])),
+				Plane(n0, n0.dot(hub) - post), Plane(n1, n1.dot(hub) - post)])
+	return out
+
+## The part of a convex polygon on one side of a plane: under it, or over it.
+static func _clip(poly: PackedVector3Array, pl: Plane, under: bool) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var n: int = poly.size()
+	var sg: float = 1.0 if under else -1.0
+	for i in n:
+		var a: Vector3 = poly[i]
+		var b: Vector3 = poly[(i + 1) % n]
+		var da: float = pl.distance_to(a) * sg
+		var db: float = pl.distance_to(b) * sg
+		if da <= 0.0:
+			out.append(a)
+		if (da < 0.0 and db > 0.0) or (da > 0.0 and db < 0.0):
+			out.append(a.lerp(b, da / (da - db)))
+	return out if out.size() >= 3 else PackedVector3Array()
+
+## A polygon cut by a window: what is inside it (or nothing), and the pieces
+## left outside added to `rest`.
+static func _cut(poly: PackedVector3Array, planes: Array, rest: Array, by := 0.0) -> PackedVector3Array:
+	var left: PackedVector3Array = poly
+	var off: Array = []
+	for p: Plane in planes:
+		var pl := Plane(p.normal, p.d - by)
+		var o: PackedVector3Array = _clip(left, pl, false)
+		if not o.is_empty():
+			off.append(o)
+		left = _clip(left, pl, true)
+		if left.is_empty():
+			rest.append(poly)
+			return left
+	rest.append_array(off)
+	return left
+
+## Does any window take a piece of this panel?
+static func glazed(zs: Array, q: Array) -> bool:
 	for z in zs:
 		if String(z["kind"]) != "glass":
 			continue
-		var qs: Array = quads.get(z["id"], [])
-		var uses := {}
-		for q in qs:
-			for e in 4:
-				var k := _ekey(q[e], q[(e + 1) % 4])
-				uses[k] = int(uses.get(k, 0)) + 1
-		for q in qs:
-			any = true
-			var n: Vector3 = q[4]
-			var cen: Vector3 = (q[0] + q[1] + q[2] + q[3]) * 0.25
-			MeshKit.quad_n(gst, q[0] - n * 0.025, q[1] - n * 0.025, q[2] - n * 0.025,
-				q[3] - n * 0.025, n)
-			for e in 4:
-				var a: Vector3 = q[e]
-				var b: Vector3 = q[(e + 1) % 4]
-				if int(uses[_ekey(a, b)]) > 1:
-					continue
-				var mid := (a + b) * 0.5
-				var k: float = clampf(0.075 / maxf(mid.distance_to(cen), 0.01), 0.0, 0.45)
-				var a2 := a.lerp(cen, k)
-				var b2 := b.lerp(cen, k)
-				var depth := n * LINING
-				MeshKit.quad_n(fst, a, b, b2, a2, n)
-				MeshKit.quad_n(fst, a - depth, b - depth, b2 - depth, a2 - depth, -n)
-				var inward: Vector3 = cen - mid
-				inward = (inward - n * inward.dot(n)).normalized()
-				MeshKit.quad_n(fst, a, b, b - depth, a - depth, inward)
-	if not any:
+		for t in [[0, 1, 2], [0, 2, 3]]:
+			var tri := PackedVector3Array([q[t[0]], q[t[1]], q[t[2]]])
+			for p: Plane in z["planes"]:
+				tri = _clip(tri, p, true)
+				if tri.is_empty():
+					break
+			if not tri.is_empty():
+				return true
+	return false
+
+## The skin's outward normal at a point of it, from the section there, so
+## what is left round a window is shaded as the panels beside it are.
+static func skin_normal(p: Vector3, stations: Array) -> Vector3:
+	var f := func(q: Vector3) -> float:
+		var sec: Array = JetFactory._section_at(stations, q.z)
+		var e: float = sec[4]
+		return pow(absf(q.x) / maxf(float(sec[1]), 0.05), e) \
+			+ pow(absf(q.y - float(sec[3])) / maxf(float(sec[2]), 0.05), e)
+	var d := 0.02
+	var dz := 0.25
+	var g := Vector3((f.call(p + Vector3(d, 0, 0)) - f.call(p - Vector3(d, 0, 0))) / (2.0 * d),
+		(f.call(p + Vector3(0, d, 0)) - f.call(p - Vector3(0, d, 0))) / (2.0 * d),
+		(f.call(p + Vector3(0, 0, dz)) - f.call(p - Vector3(0, 0, dz))) / (2.0 * dz))
+	return g.normalized() if g.length_squared() > 1e-10 else Vector3.UP
+
+static func _fan(st: SurfaceTool, poly: PackedVector3Array, n: Vector3) -> void:
+	for i in range(1, poly.size() - 1):
+		MeshKit.tri_n(st, poly[0], poly[i], poly[i + 1], n)
+
+## A panel cut by every window: the pieces of it left are drawn by `keep`,
+## and what falls in a window goes to `pane` with its planes.
+static func _glaze(zs: Array, q: Array, keep: Callable, pane: Callable) -> void:
+	for t in [[0, 1, 2], [0, 2, 3]]:
+		var pieces: Array = [PackedVector3Array([q[t[0]], q[t[1]], q[t[2]]])]
+		for z in zs:
+			if String(z["kind"]) != "glass":
+				continue
+			var next: Array = []
+			for pc in pieces:
+				var got: PackedVector3Array = _cut(pc, z["planes"], next)
+				if not got.is_empty():
+					pane.call(got, z["planes"])
+			pieces = next
+		for pc in pieces:
+			keep.call(pc)
+
+const FRAME_W := 0.025
+## The windows: the panels they fall across cut to them, what is left put
+## back into the skin (`st`), the glass set a little in, a thin dark frame
+## round it and a jamb back to the lining.
+static func build_glass(root: Node3D, st: SurfaceTool, zs: Array, quads: Array, stations: Array,
+		mat_glass: Material, mat_frame: Material) -> void:
+	if quads.is_empty():
 		return
+	var gst := MeshKit.begin()
+	var fst := MeshKit.begin()
+	var jst := MeshKit.begin()
+	for q in quads:
+		var n: Vector3 = q[4]
+		var keep := func(poly: PackedVector3Array) -> void:
+			var ns: Array = []
+			for p in poly:
+				ns.append(skin_normal(p, stations))
+			for i in range(1, poly.size() - 1):
+				MeshKit.tri_smooth(st, poly[0], poly[i], poly[i + 1], ns[0], ns[i], ns[i + 1])
+		var pane := func(poly: PackedVector3Array, planes: Array) -> void:
+			var frame: Array = []
+			var g: PackedVector3Array = _cut(poly, planes, frame, FRAME_W)
+			for fr in frame:
+				_fan(fst, fr, n)
+				var inner := PackedVector3Array()
+				for p in fr:
+					inner.append(p)
+				_fan(fst, inner, -n)
+			if not g.is_empty():
+				var set_in := PackedVector3Array()
+				for p in g:
+					set_in.append(p - n * 0.02)
+				_fan(gst, set_in, n)
+			# the jamb: along each edge on one of the planes, in that plane,
+			# from the skin to the lining
+			for i in poly.size():
+				var a: Vector3 = poly[i]
+				var b: Vector3 = poly[(i + 1) % poly.size()]
+				for p: Plane in planes:
+					if absf(p.distance_to(a)) > 1e-3 or absf(p.distance_to(b)) > 1e-3:
+						continue
+					var nm: float = n.dot(p.normal)
+					var d: Vector3 = (p.normal * nm - n) * (LINING / maxf(1.0 - nm * nm, 0.2))
+					# a little long each way, so no light shows at the corners or
+					# along the edge of the lining
+					var t: Vector3 = (b - a).normalized() * 0.055
+					MeshKit.quad_n(jst, a - t, b + t, b + t + d * 1.2, a - t + d * 1.2, -p.normal)
+					break
+		_glaze(zs, q, keep, pane)
 	var gmi := MeshKit.mi(MeshKit.finish(gst, mat_glass), "Windscreen")
 	gmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(gmi)
 	root.add_child(MeshKit.mi(MeshKit.finish(fst, mat_frame), "WindowFrames"))
+	root.add_child(MeshKit.mi(MeshKit.finish(jst, MeshKit.mat(LINING_GREY.darkened(0.25), 0.8, 0.05)), "WindowJambs"))
+
+## A fighter's hood: all but clear looked straight through, with only a
+## breath of its coating's colour, and the sky in it where it curves away.
+## One flat colour at one strength all over, it was a brown bag.
+const HOOD_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_back, specular_schlick_ggx;
+uniform vec3 tint;
+uniform float body = 0.10;
+uniform vec3 edge = vec3(0.74, 0.82, 0.90);
+void fragment() {
+	float f = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	ALBEDO = mix(tint, edge, f);
+	ALPHA = mix(body, max(body, 0.62), f);
+	METALLIC = 0.0;
+	ROUGHNESS = 0.05;
+	SPECULAR = mix(0.9, 0.5, body);
+}
+"""
+static var _hood_shader: Shader = null
+## `dark`, 0 to 1: how heavily it is coated (`shape["glass_dark"]`).
+static func hood_glass(tint: Color, dark := 0.0) -> ShaderMaterial:
+	if _hood_shader == null:
+		_hood_shader = Shader.new()
+		_hood_shader.code = HOOD_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _hood_shader
+	var c: Color = tint.lerp(Color(0.56, 0.63, 0.68), 0.55)
+	# a heavy coating is a deep smoke of its own colour, not a paler one
+	# (in linear light, as the shader takes it)
+	c = c.lerp(tint.darkened(0.80).srgb_to_linear(), smoothstep(0.0, 0.8, dark))
+	m.set_shader_parameter("tint", Vector3(c.r, c.g, c.b))
+	m.set_shader_parameter("body", lerpf(0.10, 0.955, dark))
+	var e: Color = Color(0.74, 0.82, 0.90).lerp(tint.darkened(0.45).srgb_to_linear(), smoothstep(0.0, 0.8, dark))
+	m.set_shader_parameter("edge", Vector3(e.r, e.g, e.b))
+	return m
 
 ## Glass that can be seen through. The canopies were opaque mirrors: nobody
 ## could be seen in an aeroplane, so there was nobody in one to shoot.
@@ -239,6 +406,39 @@ static func clear_glass(tint: Color) -> StandardMaterial3D:
 	return m
 
 # --------------------------------------------------------------- the inside
+## The inside of the nose as far back as `bulk`, and the bulkhead there.
+static func build_lining(root: Node3D, stations: Array, zs: Array, bulk: float, door: Array) -> Node3D:
+	# lining: the fuselage's own sections a little in, from the nose back to
+	# the bulkhead, with the windows left open in it
+	var rings: Array = []
+	for s in stations:
+		if float(s[0]) <= bulk + 0.001:
+			rings.append(MeshKit.ring(maxf(float(s[1]) - LINING, 0.04), maxf(float(s[2]) - LINING, 0.04),
+				s[3], s[0], s[4], RING))
+	var lst := MeshKit.begin()
+	var door_zone: Array = zs.filter(func(zz): return String(zz["kind"]) == "cabin_door")
+	var held := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3) -> bool:
+		var q: Array = [a, b, c, d]
+		if zone_at(door_zone, (a + b + c + d) * 0.25, stations, LINING) >= 0:
+			return true            # the door's own inside, on the door
+		if not glazed(zs, q):
+			return false
+		# `n` is the way the skin outside it faces; the lining faces in
+		var axis := Vector3(0.0, float(JetFactory._section_at(stations, a.z)[3]), (a.z + c.z) * 0.5)
+		var to_in: Vector3 = n if n.dot(axis - (a + b + c + d) * 0.25) > 0.0 else -n
+		_glaze(zs, q, func(poly: PackedVector3Array) -> void: _fan(lst, poly, to_in),
+			func(_poly: PackedVector3Array, _planes: Array) -> void: pass)
+		return true
+	MeshKit.loft(lst, rings, Vector3.ZERO, false, false, true, held)
+	# the bulkhead, facing forward into the flight deck, with the doorway
+	# aft through it when there is somewhere to go
+	var back: PackedVector3Array = rings[rings.size() - 1]
+	bulkhead(lst, back, Vector3(0, 0, -1), door)
+	var lining := MeshKit.mi(MeshKit.finish(lst, MeshKit.mat(LINING_GREY, 0.8, 0.05)), "DeckLining")
+	lining.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(lining)
+	return lining
+
 ## The flight deck's lining, floor, panels, seats and the bulkhead behind
 ## them. Returns the parts, for the cockpit list.
 static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Array) -> Array:
@@ -248,26 +448,7 @@ static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Arra
 	var panel_z: float = fd["panel_z"]
 	var parts: Array = []
 
-	# lining: the fuselage's own sections a little in, from the nose back to
-	# the bulkhead, with the windows left open in it
-	var rings: Array = []
-	for s in stations:
-		if float(s[0]) <= bulk + 0.001:
-			rings.append(MeshKit.ring(maxf(float(s[1]) - LINING, 0.04), maxf(float(s[2]) - LINING, 0.04),
-				s[3], s[0], s[4], RING))
-	var lst := MeshKit.begin()
-	var held := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, _n: Vector3) -> bool:
-		var zi: int = zone_at(zs, (a + b + c + d) * 0.25, stations, LINING)
-		return zi >= 0 and String(zs[zi]["kind"]) == "glass"
-	MeshKit.loft(lst, rings, Vector3.ZERO, false, false, true, held)
-	# the bulkhead, facing forward into the flight deck, with the doorway
-	# aft through it when there is somewhere to go
-	var back: PackedVector3Array = rings[rings.size() - 1]
-	bulkhead(lst, back, Vector3(0, 0, -1), fd.get("door", []))
-	var lining := MeshKit.mi(MeshKit.finish(lst, MeshKit.mat(Color(0.56, 0.59, 0.62), 0.8, 0.05)), "DeckLining")
-	lining.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(lining)
-	parts.append(lining)
+	parts.append(build_lining(root, stations, zs, bulk, fd.get("door", [])))
 
 	var bins := {}
 	var mats := {
@@ -321,48 +502,26 @@ static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Arra
 	# glareshield over it, with the autopilot panel along its face
 	var gw: float = JetFactory._half_width(psec, gs_y, LINING) - 0.04
 	box.call("black", Vector3(gw * 2.0, 0.07, 0.36), Vector3(0, gs_y + 0.035, panel_z + 0.16))
-	box.call("panel", Vector3(1.10, 0.10, 0.05), Vector3(0, gs_y - 0.02, panel_z + 0.355))
+	box.call("panel", Vector3(1.10, 0.06, 0.05), Vector3(0, gs_y + 0.034, panel_z + 0.325))
 	for dx in [-0.40, -0.16, 0.08, 0.32]:
-		box.call("amber", Vector3(0.09, 0.025, 0.01), Vector3(dx, gs_y - 0.005, panel_z + 0.383))
-	# Six screens: each pilot's attitude and navigation display, and the
-	# engine and system pages in the middle.
-	var sy: float = gs_y - 0.24
-	for side in [-1.0, 1.0]:
-		for slot in [[0.86, "pfd"], [0.56, "nd"]]:
-			var cx: float = side * float(slot[0])
-			var at := Vector3(cx, sy, panel_z + 0.012)
-			box.call("black", Vector3(0.25, 0.25, 0.02), at)
-			if slot[1] == "pfd":
-				box.call("sky", Vector3(0.13, 0.07, 0.01), at + Vector3(0, 0.035, 0.011))
-				box.call("ground", Vector3(0.13, 0.07, 0.01), at + Vector3(0, -0.035, 0.011))
-				box.call("amber", Vector3(0.07, 0.008, 0.012), at + Vector3(0, 0, 0.012))
-				box.call("white", Vector3(0.03, 0.15, 0.01), at + Vector3(-0.09, 0, 0.011))
-				box.call("white", Vector3(0.03, 0.15, 0.01), at + Vector3(0.09, 0, 0.011))
-			else:
-				box.call("green", Vector3(0.16, 0.006, 0.01), at + Vector3(0, 0.03, 0.011))
-				box.call("green", Vector3(0.11, 0.006, 0.01), at + Vector3(0, -0.02, 0.011))
-				box.call("magenta", Vector3(0.006, 0.12, 0.01), at + Vector3(0.01, 0.0, 0.012))
-				box.call("white", Vector3(0.02, 0.02, 0.012), at + Vector3(0, -0.08, 0.012))
-	for row in [[sy, "upper"], [sy - 0.29, "lower"]]:
-		var at := Vector3(0, float(row[0]), panel_z + 0.012)
-		box.call("black", Vector3(0.25, 0.25, 0.02), at)
-		for gx in [-0.05, 0.05]:
-			box.call("green", Vector3(0.06, 0.06, 0.01), at + Vector3(gx, 0.06, 0.011))
-		for k in 4:
-			box.call("white", Vector3(0.16, 0.006, 0.01), at + Vector3(0, -0.02 - 0.025 * k, 0.011))
+		box.call("amber", Vector3(0.09, 0.025, 0.01), Vector3(dx, gs_y + 0.036, panel_z + 0.351))
+	# The six screens' bezels: each pilot's attitude and navigation display, the
+	# engine and system pages in the middle. The pictures on them, and the
+	# levers, wheels and pedals, are `FlightControls`'.
+	var sy: float = gs_y - SCREENS
+	for cx in [-0.86, -0.56, -0.135, 0.135, 0.56, 0.86]:
+		box.call("black", Vector3(0.26, 0.26, 0.02), Vector3(cx, sy, panel_z + 0.012))
 	# a standby clock and gauges either side of the middle
-	for dx in [-0.22, 0.22]:
+	for dx in [-0.345, 0.345]:
 		box.call("black", Vector3(0.08, 0.08, 0.02), Vector3(dx, sy - 0.03, panel_z + 0.012))
 		box.call("white", Vector3(0.05, 0.05, 0.01), Vector3(dx, sy - 0.03, panel_z + 0.023))
 
 	# centre pedestal: thrust levers, radio and flight management boxes
-	var ped_len := 1.05
+	# (as far back as the seats, which in some are well back from the panel)
+	var ped_len: float = maxf(1.05, float(fd["hips_z"]) - panel_z - 0.10)
 	var ped_z: float = panel_z + ped_len * 0.5 + 0.05
 	box.call("panel", Vector3(0.46, 0.58, ped_len), Vector3(0, floor_y + 0.29, ped_z))
 	box.call("black", Vector3(0.40, 0.02, ped_len - 0.1), Vector3(0, floor_y + 0.585, ped_z))
-	for lx in [-0.07, 0.07]:
-		box.call("metal", Vector3(0.035, 0.16, 0.035), Vector3(lx, floor_y + 0.66, panel_z + 0.42))
-		box.call("black", Vector3(0.09, 0.04, 0.05), Vector3(lx, floor_y + 0.75, panel_z + 0.42))
 	for mx in [-0.11, 0.11]:
 		box.call("black", Vector3(0.15, 0.02, 0.2), Vector3(mx, floor_y + 0.60, panel_z + 0.18))
 		box.call("green", Vector3(0.11, 0.004, 0.06), Vector3(mx, floor_y + 0.612, panel_z + 0.12))
@@ -383,16 +542,13 @@ static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Arra
 			Vector3(x, floor_y + (hy - 0.22 - floor_y) * 0.5, hz + 0.02))
 		for ax in [-0.29, 0.29]:
 			box.call("seat", Vector3(0.06, 0.06, 0.40), Vector3(x + ax, hy + 0.10, hz - 0.02))
-		# rudder pedals
-		for px in [-0.10, 0.10]:
-			box.call("black", Vector3(0.09, 0.16, 0.03), Vector3(x + px, floor_y + 0.12, hz - 0.62))
 		# outboard console and the stick on it
-		var cx: float = side * (sx + 0.58)
+		# (inside the lining at its front corner, in a narrow nose)
 		var cw: float = 0.34
+		var room: float = JetFactory._half_width(JetFactory._section_at(stations, hz - 0.75), floor_y + 0.08, LINING)
+		var cx: float = side * minf(sx + 0.58, room - cw * 0.5)
 		box.call("panel", Vector3(cw, 0.62, 1.25), Vector3(cx, floor_y + 0.31, hz - 0.12))
 		box.call("black", Vector3(cw - 0.04, 0.02, 1.1), Vector3(cx, floor_y + 0.62, hz - 0.12))
-		box.call("black", Vector3(0.07, 0.04, 0.07), Vector3(cx - side * 0.04, floor_y + 0.65, hz - 0.22))
-		box.call("black", Vector3(0.04, 0.15, 0.045), Vector3(cx - side * 0.04, floor_y + 0.74, hz - 0.23))
 	# the overhead panel, under the crown between and above the pilots
 	var ov: Array = overhead_of(fd, stations)
 	var oz0: float = ov[2]
@@ -571,9 +727,10 @@ static func build_cabin(root: Node3D, spec: Dictionary, stations: Array) -> Node
 			"y0": 0.0, "y1": 0.0})
 	# rows: three and three, the aisle down the middle
 	var solids: Array = []
-	var first: float = cab["rows"][0]
-	var pitch: float = cab["rows"][1]
-	var count: int = int(cab["rows"][2])
+	var rows: Array = cab.get("rows", [0.0, 1.0, 0])
+	var first: float = rows[0]
+	var pitch: float = rows[1]
+	var count: int = int(rows[2])
 	var aisle: float = float(cab.get("aisle", 0.27))
 	var sw: float = 0.45
 	for r in count:
@@ -594,6 +751,31 @@ static func build_cabin(root: Node3D, spec: Dictionary, stations: Array) -> Node
 			box.call("trim", Vector3(0.05, 0.06, 0.44), Vector3(side * aisle, 0.62, rz))
 			solids.append([Vector3(side * (aisle + sw * float(per) * 0.5), 0.65, rz + 0.05),
 				Vector3(sw * float(per), 1.3, 0.62)])
+	# An aeroplane that carries no passengers: `consoles` [[z, side], ...], a
+	# desk of screens against the wall with its operator's seat, and
+	# `benches` [[from, to], ...], canvas seats down both walls.
+	for cn in cab.get("consoles", []):
+		var cz: float = cn[0]
+		var cs: float = cn[1]
+		var wall: float = JetFactory._half_width(JetFactory._section_at(stations, cz), floor_y + 1.2, LINING + 0.03)
+		box.call("trim", Vector3(0.55, 1.35, 1.10), Vector3(cs * (wall - 0.275), 0.68, cz))
+		for sz in [-0.26, 0.26]:
+			box.call("window", Vector3(0.015, 0.30, 0.42), Vector3(cs * (wall - 0.557), 1.08, cz + sz))
+		box.call("trim", Vector3(0.24, 0.04, 1.05), Vector3(cs * (wall - 0.66), 0.74, cz))
+		var ox: float = cs * (wall - 1.08)
+		box.call("seat", Vector3(0.46, 0.10, 0.46), Vector3(ox, 0.46, cz))
+		box.call("seat", Vector3(0.10, 0.66, 0.44), Vector3(ox - cs * 0.24, 0.80, cz))
+		box.call("trim", Vector3(0.12, 0.42, 0.12), Vector3(ox, 0.21, cz))
+		solids.append([Vector3(cs * (wall - 0.66), 0.68, cz), Vector3(1.32, 1.36, 1.10)])
+	for bn in cab.get("benches", []):
+		var bm0: float = (float(bn[0]) + float(bn[1])) * 0.5
+		var bl: float = float(bn[1]) - float(bn[0])
+		var bw: float = JetFactory._half_width(JetFactory._section_at(stations, bm0), floor_y + 0.45, LINING + 0.05)
+		for side in [-1.0, 1.0]:
+			box.call("seat", Vector3(0.44, 0.06, bl), Vector3(side * (bw - 0.22), 0.44, bm0))
+			box.call("seat", Vector3(0.05, 0.55, bl), Vector3(side * (bw - 0.04), 0.78, bm0))
+			box.call("trim", Vector3(0.04, 0.42, bl), Vector3(side * (bw - 0.42), 0.21, bm0))
+			solids.append([Vector3(side * (bw - 0.22), 0.45, bm0), Vector3(0.44, 0.9, bl)])
 	# the bins along both sides, and a window at each row
 	for side in [-1.0, 1.0]:
 		# the bins a row at a time, each against the wall where it is
@@ -976,8 +1158,11 @@ static func _tube(st: SurfaceTool, a: Vector3, b: Vector3, r0: float, r1: float,
 ## Its jamb, the skin's edge back to the lining all round the opening, goes in
 ## `jamb`. Returns the hinge node, which `Aircraft._animate` swings by its y.
 static func build_cabin_door(qs: Array, mat_paint: Material, mat_in: Material,
-		jamb: SurfaceTool) -> Node3D:
+		jamb: SurfaceTool, glazed_qs: Array = [], zs: Array = [], stations: Array = [],
+		mat_glass: Material = null, mat_frame: Material = null) -> Node3D:
 	var uses := {}
+	var plain: int = qs.size()
+	qs = qs + glazed_qs
 	for q in qs:
 		for e in 4:
 			var k := _ekey(q[e], q[(e + 1) % 4])
@@ -997,11 +1182,13 @@ static func build_cabin_door(qs: Array, mat_paint: Material, mat_in: Material,
 	var ost := MeshKit.begin()
 	var ist := MeshKit.begin()
 	var depth := LINING
-	for q in qs:
+	for qi in qs.size():
+		var q: Array = qs[qi]
 		var n: Vector3 = q[4]
 		var o: Vector3 = n * depth
-		MeshKit.quad_n(ost, q[0] - h, q[1] - h, q[2] - h, q[3] - h, n)
-		MeshKit.quad_n(ist, q[0] - h - o, q[1] - h - o, q[2] - h - o, q[3] - h - o, -n)
+		if qi < plain:
+			MeshKit.quad_n(ost, q[0] - h, q[1] - h, q[2] - h, q[3] - h, n)
+			MeshKit.quad_n(ist, q[0] - h - o, q[1] - h - o, q[2] - h - o, q[3] - h - o, -n)
 		for e in 4:
 			var a: Vector3 = q[e]
 			var b: Vector3 = q[(e + 1) % 4]
@@ -1013,7 +1200,25 @@ static func build_cabin_door(qs: Array, mat_paint: Material, mat_in: Material,
 			# the leaf's own edge, and the frame round the hole facing into it
 			MeshKit.quad_n(ist, a - h, b - h, b - h - o, a - h - o, out_n)
 			MeshKit.quad_n(jamb, b, a, a - o, b - o, -out_n)
-	hinge.add_child(MeshKit.mi(MeshKit.finish(ost, mat_paint), "Leaf"))
+	if plain > 0:
+		hinge.add_child(MeshKit.mi(MeshKit.finish(ost, mat_paint), "Leaf"))
+	if not glazed_qs.is_empty():
+		# its window, and the skin left round that: seen from both sides
+		var pane_n := Node3D.new()
+		pane_n.name = "DoorWindow"
+		pane_n.position = -h
+		hinge.add_child(pane_n)
+		var gst := MeshKit.begin()
+		build_glass(pane_n, gst, zs, glazed_qs, stations, mat_glass, mat_frame)
+		var gm: ArrayMesh = MeshKit.finish(gst, mat_paint)
+		pane_n.add_child(MeshKit.mi(gm, "LeafRound"))
+		var back := MeshInstance3D.new()
+		back.name = "LeafRoundInner"
+		back.mesh = gm
+		var bm: StandardMaterial3D = (MeshKit.mat(LINING_GREY, 0.85, 0.0) as StandardMaterial3D).duplicate()
+		bm.cull_mode = BaseMaterial3D.CULL_FRONT
+		back.material_override = bm
+		pane_n.add_child(back)
 	var imi := MeshKit.mi(MeshKit.finish(ist, mat_in), "LeafInner")
 	imi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	hinge.add_child(imi)
@@ -1093,6 +1298,9 @@ static func build_cavity(st: SurfaceTool, z: Dictionary, stations: Array, top: f
 		for i in poly.size():
 			MeshKit.tri_n(st, c, poly[i], poly[(i + 1) % poly.size()], n)
 	var mid_x: float = (first0.x + last0.x) * 0.5
-	MeshKit.quad_n(st, first0, first1, up1f, up0f, Vector3(signf(mid_x - first0.x), 0, 0))
-	MeshKit.quad_n(st, last0, last1, up1l, up0l, Vector3(signf(mid_x - last0.x), 0, 0))
+	# (not down the keel, where two doors meet over the one well)
+	if absf(first0.x) > 0.02:
+		MeshKit.quad_n(st, first0, first1, up1f, up0f, Vector3(signf(mid_x - first0.x), 0, 0))
+	if absf(last0.x) > 0.02:
+		MeshKit.quad_n(st, last0, last1, up1l, up0l, Vector3(signf(mid_x - last0.x), 0, 0))
 	MeshKit.quad_n(st, up0f, up0l, up1l, up1f, Vector3.DOWN)

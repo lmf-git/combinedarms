@@ -123,6 +123,73 @@ static func tube(st: SurfaceTool, r0: float, r1: float, z0: float, z1: float, at
 	_touched[st] = true
 	MeshKit.cone(st, r0, r1, z0, z1, Vector3(at.x, at.y, 0.0), seg)
 
+## The same, hollow, with a slot cut along it from `g0` to `g1` degrees round
+## (0 out to the right, 90 the top): a receiver with its bolt seen in it.
+static func slot_tube(st: SurfaceTool, r: float, z0: float, z1: float, at: Vector3, g0: float, g1: float,
+		seg := 14) -> void:
+	if _rec_on:
+		_rec.append(_p([z0, at.y - r, z1, at.y - r, z1, at.y + r, z0, at.y + r]))
+		return
+	_touched[st] = true
+	var ri: float = r - 0.0028
+	var span: float = 360.0 - (g1 - g0)
+	var za: float = minf(z0, z1)
+	var zb: float = maxf(z0, z1)
+	var c := Vector3(at.x, at.y, 0.0)
+	var dir := func(k: int) -> Vector3:
+		var a: float = deg_to_rad(g1 + span * float(k) / float(seg))
+		return Vector3(cos(a), sin(a), 0.0)
+	var fa := Vector3(0, 0, za)
+	var fb := Vector3(0, 0, zb)
+	for k in seg:
+		var u: Vector3 = dir.call(k)
+		var v: Vector3 = dir.call(k + 1)
+		var n: Vector3 = (u + v).normalized()
+		MeshKit.quad_n(st, c + u * r + fa, c + v * r + fa, c + v * r + fb, c + u * r + fb, n)
+		MeshKit.quad_n(st, c + u * ri + fa, c + v * ri + fa, c + v * ri + fb, c + u * ri + fb, -n)
+		for f: Vector3 in [fa, fb]:
+			MeshKit.quad_n(st, c + u * ri + f, c + v * ri + f, c + v * r + f, c + u * r + f,
+				Vector3(0, 0, -1.0 if f == fa else 1.0))
+	# the two lips of the slot
+	for k in [0, seg]:
+		var u: Vector3 = dir.call(k)
+		var n := Vector3(u.y, -u.x, 0.0) * (1.0 if k == 0 else -1.0)
+		MeshKit.quad_n(st, c + u * ri + fa, c + u * r + fa, c + u * r + fb, c + u * ri + fb, n)
+
+## A bolt action's receiver: the ring round the breech, the port the case
+## comes out of and the rounds go in at (`port`: from, to in degrees), the
+## bridge behind it, and the slot the bolt handle turns up out of and is drawn
+## back along. It was a plain closed tube: the bolt was worked inside it where
+## nobody could see, and the handle moved with nothing for it to move in.
+const PORT_Z := Vector2(-0.092, -0.004)
+## `well`: loaded down through the top off a clip -- open underneath as well,
+## into the magazine, with the guides the clip stands in at the back of it.
+static func bolt_receiver(st: SurfaceTool, r: float, port: Vector2, well := false) -> void:
+	var at := Vector3(0, 0.004, 0)
+	tube(st, r, r, PORT_Z.x, -0.13, at, 14)
+	if well:
+		# the two sides of it, between the port above and the well below
+		slot_tube(st, r, PORT_Z.x, PORT_Z.y, at, -127.0, port.y, 7)
+		slot_tube(st, r, PORT_Z.x, PORT_Z.y, at, port.x, 307.0, 5)
+		var mz: float = (PORT_Z.x + PORT_Z.y) * 0.5
+		var ml: float = PORT_Z.y - PORT_Z.x
+		for sx in [-1.0, 1.0]:
+			blk(st, Vector3(0.002, 0.036, ml), Vector3(sx * 0.0085, -0.027, mz))
+			blk(st, Vector3(0.0030, 0.0085, 0.010), Vector3(sx * 0.0086, 0.0195, PORT_Z.y + 0.001))
+		for z in [PORT_Z.x, PORT_Z.y]:
+			blk(st, Vector3(0.018, 0.034, 0.002), Vector3(0, -0.028, z))
+		blk(st, Vector3(0.017, 0.002, ml), Vector3(0, -0.043, mz))
+	else:
+		slot_tube(st, r, PORT_Z.x, PORT_Z.y, at, port.x, port.y)
+	slot_tube(st, r, PORT_Z.y, 0.080, at, 52.0, 80.0)
+	# turned down in the notch; lifted, clear to come back
+	slot_tube(st, r, 0.080, 0.103, at, -24.0, 80.0)
+	slot_tube(st, r, 0.103, 0.114, at, 48.0, 84.0)
+	if well:
+		return
+	# the follower, up under the bolt
+	blk(st, Vector3(0.013, 0.002, 0.070), Vector3(0, -0.0085, (PORT_Z.x + PORT_Z.y) * 0.5))
+
 ## A magazine seen from the side: its top at `y_top` between `zf` (front) and
 ## `zr` (rear), `depth` long, and swept forward by `curve` at the bottom.
 static func mag_prof(zf: float, zr: float, y_top: float, depth: float, curve: float) -> PackedVector2Array:
@@ -473,11 +540,9 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	return root
 
 ## The ports that are not the usual size, and what runs in them: where the
-## middle of it is, how long and how high, and how far the bolt comes back
-## (0: the gun's own file draws the bolt, and `Pilot` works it by hand).
+## middle of it is, how long and how high, and how far the bolt comes back.
 const PORTS := {
 	"fifty": {"at": Vector3(0.031, 0.014, -0.085), "size": Vector2(0.135, 0.026), "travel": 0.085},
-	"sniper": {"at": Vector3(0.0196, 0.008, -0.045), "size": Vector2(0.085, 0.014), "travel": 0.0},
 }
 
 static func _big_port(root: Node3D, p: Dictionary, k: Kit) -> void:
@@ -487,8 +552,6 @@ static func _big_port(root: Node3D, p: Dictionary, k: Kit) -> void:
 	MeshKit.box(pst, Vector3(0.0014, sz.y, sz.x), at)
 	root.add_child(MeshKit.mi(MeshKit.finish(pst, MeshKit.mat(Color(0.02, 0.02, 0.02), 0.9, 0.0)), "Port"))
 	var travel: float = p["travel"]
-	if travel <= 0.0:
-		return
 	# the carrier filling the port, its lugs at the front, and the charging
 	# handle standing out of the side of it: all of it goes back together
 	var st := MeshKit.begin()

@@ -962,6 +962,7 @@ func _parked() -> void:
 	]
 	for e in row:
 		var m: Dictionary = JetFactory.build(spec.duplicate(true))
+		JetFactory.stand(m)
 		var root: Node3D = m["root"]
 		var ab: AABB = MeshKit.local_bounds(root)
 		var at: Vector3 = e[0]

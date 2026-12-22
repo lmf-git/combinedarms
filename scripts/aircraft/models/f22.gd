@@ -63,6 +63,8 @@ static func spec() -> Dictionary:
 			# radar-absorbent grey: darker than a painted fighter
 			"paint": Color(0.30, 0.32, 0.35), "dark": Color(0.13, 0.14, 0.16),
 			"glass": Color(0.58, 0.47, 0.20),
+			# its coating is far heavier than the others': dark smoke and gold
+			"glass_dark": 1.0,
 			"sections": [
 				[-9.4, 0.16, 0.14, 0.10, 2.0],
 				[-8.2, 0.60, 0.34, 0.02, 1.7],
@@ -81,9 +83,17 @@ static func spec() -> Dictionary:
 					 "y": -0.10, "t_root": 0.22, "t_tip": 0.07},
 			"fins": [{"x": 1.52, "cant": 27.0, "poly": [Vector2(2.30, 0.70), Vector2(5.00, 3.45), Vector2(7.00, 3.45), Vector2(7.80, 0.80)],
 					  "t": 0.16}],
-			"canopy": {"z0": -6.9, "z1": -3.0, "w": 0.62, "h": 0.44, "y": 0.72},
-			"intakes": [{"pos": Vector3(2.0, -0.35, -3.6), "size": Vector3(0.95, 1.15, 3.4), "yaw": -6.0}],
-			"nozzles": [Vector3(-1.05, -0.05, 8.3), Vector3(1.05, -0.05, 8.3)],
+			"canopy": {"z0": -6.9, "z1": -3.0, "w": 0.62, "h": 0.52, "y": 0.72},
+			"intakes": [],
+			"inlets": {"z": -5.25, "end": -1.7, "top": 0.28, "bot": -0.72, "out": Vector2(2.28, 1.96), "in": 0.95, "rake": Vector2(0.70, 0.45), "round": 0.04, "gap": 0.09},
+			"nozzles": [Vector3(-0.98, 0.0, 8.05), Vector3(0.98, 0.0, 8.05)],
 			"nozzle_kind": "rect",
 		},
 	}
+
+## The flat tail between the two nozzles, to an edge behind them.
+static func details(root: Node3D, _out: Dictionary, mats: Dictionary) -> void:
+	var st := MeshKit.begin()
+	MeshKit.loft(st, [MeshKit.ring(0.40, 0.44, 0.0, 7.4, 3.0, 20), MeshKit.ring(0.36, 0.36, 0.0, 8.1, 3.0, 20),
+		MeshKit.ring(0.27, 0.16, 0.0, 8.8, 2.6, 20), MeshKit.ring(0.12, 0.03, 0.0, 9.25, 2.2, 20)], Vector3(0, 0, 8.2), false, true, false, Callable(), true)
+	root.add_child(MeshKit.mi(MeshKit.finish(st, mats["paint"]), "TailBeam"))

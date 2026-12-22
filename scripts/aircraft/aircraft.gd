@@ -81,6 +81,7 @@ var _rudders: Array = []
 var _wheels: Array = []
 var _canards: Array = []
 var _props: Array = []
+var _fan_spin := 0.0
 var _burners: Array = []
 var _rotors: Array = []
 var _rotor_spin := 0.0
@@ -105,7 +106,9 @@ func toggle_cabin_door() -> void:
 	if not has_cabin_door():
 		return
 	var st: Variant = _model.get("airstairs")
-	if not cabin_door_open and not (is_instance_valid(st) and (st as Node3D).visible):
+	var parked_up: bool = (st as Node3D).visible if is_instance_valid(st) \
+		else on_ground and linear_velocity.length() < 0.6
+	if not cabin_door_open and not parked_up:
 		say_if("the door stays shut while it is moving")
 		return
 	cabin_door_open = not cabin_door_open
@@ -579,6 +582,15 @@ func set_canopy(open: bool, instant := false) -> void:
 		canopy_anim = 1.0 if open else 0.0
 		_animate(0.0)
 
+## The boarding ladder: its foot, its top, and the cockpit sill beside it.
+func ladder_line() -> Dictionary:
+	return _model["ladder_line"] if _model.has("ladder_line") \
+		else {"foot": Vector3(-1.4, -2.0, -4.0), "top": Vector3(-0.8, 0.8, -4.0), "sill": Vector3(-0.7, 0.8, -4.0)}
+
+## The top of the skin at `x` out and `z` along: what is stood on there.
+func skin_top(x: float, z: float) -> float:
+	return JetFactory.skin_at(spec["shape"], x, z).x
+
 func ladder_offset() -> Vector3:
 	return _model.get("ladder_pos", Vector3(-1.6, 0, -4.0))
 
@@ -710,16 +722,27 @@ func _animate(delta: float) -> void:
 	# other seat read as a copy of himself still at the controls. The
 	# autopilot flies it; the seats are empty until he sits back down.
 	var aboard: bool = manned
+	# nor his own seat filled before he has sat down in it (`Boarding`)
+	manned = manned and not seat_empty
 	if manned != _crew_shown or aboard != _second_shown:
 		_crew_shown = manned
 		_second_shown = aboard
 		_refresh_crew()
+	_work_controls(delta)
 	# The cans follow the vector. A nose up demand deflects the exhaust upward,
 	# which is the opposite way from the force it puts on the airframe, so the
 	# pitch sign is negated here.
 	for i in _nozzles.size():
 		var pv := _nozzles[i] as Node3D
-		if is_instance_valid(pv):
+		if not is_instance_valid(pv):
+			continue
+		if pv.has_meta("flaps"):
+			# a flat nozzle's box is part of the body: only the two flaps move
+			for fl: Node3D in pv.get_meta("flaps"):
+				fl.rotation.x = -nozzle_pitch
+			if i < _ab.size() and is_instance_valid(_ab[i]):
+				(_ab[i] as Node3D).rotation.x = -nozzle_pitch
+		else:
 			pv.rotation = Vector3(-nozzle_pitch, nozzle_yaw, 0.0)
 	ramp_anim = move_toward(ramp_anim, 1.0 if ramp_open else 0.0, delta / 3.0)
 	var ramp_n := _part("ramp")
@@ -745,7 +768,10 @@ func _animate(delta: float) -> void:
 	canopy_anim = move_toward(canopy_anim, 1.0 if canopy_open else 0.0, delta / 2.6)
 	var canopy_n := _part("canopy")
 	if canopy_n != null:
-		canopy_n.rotation.x = deg_to_rad(34.0) * canopy_anim
+		if canopy_n.has_meta("sideways"):
+			canopy_n.rotation.z = deg_to_rad(-62.0) * canopy_anim
+		else:
+			canopy_n.rotation.x = deg_to_rad(34.0) * canopy_anim
 	var ladder_n := _part("ladder")
 	if ladder_n != null:
 		ladder_n.visible = canopy_anim > 0.02
@@ -755,42 +781,24 @@ func _animate(delta: float) -> void:
 		var vel: Vector3 = get_meta("net_vel") if (ghost and has_meta("net_vel")) else linear_velocity
 		(stn as Node3D).visible = on_ground and vel.length() < 0.6 and gear_anim > 0.9
 		# and the door it serves opens out to it, and shuts again
-		var dn: Variant = _model.get("cabin_door")
 		var stairs_now: bool = (stn as Node3D).visible
 		if stairs_now and not _stairs_were:
 			cabin_door_open = true
 		if not stairs_now:
 			cabin_door_open = false
 		_stairs_were = stairs_now
-		if is_instance_valid(dn):
-			var want_open: float = 1.0 if cabin_door_open else 0.0
-			_door_open = move_toward(_door_open, want_open, delta / 1.6)
-			(dn as Node3D).rotation.y = -PI * 0.5 * smoothstep(0.0, 1.0, _door_open)
+	var leaf: Variant = _model.get("cabin_door")
+	if is_instance_valid(leaf):
+		if not is_instance_valid(stn) and cabin_door_open and linear_velocity.length() > 3.0:
+			cabin_door_open = false
+		_door_open = move_toward(_door_open, 1.0 if cabin_door_open else 0.0, delta / 1.2)
+		(leaf as Node3D).rotation.y = -PI * 0.5 * smoothstep(0.0, 1.0, _door_open)
 	var target_gear := 1.0 if gear_down else 0.0
 	gear_anim = move_toward(gear_anim, target_gear, delta / float(spec.get("gear_time", 2.4)))
 	flap_anim = move_toward(flap_anim, flaps, delta / 1.6)
-	# With doors, the doors open first, then the legs travel, then the main
-	# doors close behind them -- the same running backwards on the way up.
-	var gdoors: Array = _model.get("gear_doors", [])
-	var legs_t: float = gear_anim if gdoors.is_empty() else smoothstep(0.2, 0.8, gear_anim)
+	JetFactory.pose_gear(_model, gear_anim)
 	for gi in _gear_nodes.size():
-		var g: Node3D = _gear_nodes[gi]
-		var fold: String = String(g.get_meta("fold", ""))
-		if fold == "in":
-			g.rotation.z = float(g.get_meta("fold_sign")) * deg_to_rad(90.0) * (1.0 - legs_t)
-		elif fold == "fwd":
-			g.rotation.x = deg_to_rad(90.0) * (1.0 - legs_t)
-		else:
-			g.rotation.x = deg_to_rad(88.0) * (1.0 - legs_t)
-		g.visible = gear_anim > 0.01
-		_draw_oleo(g, gi, delta)
-	for d in gdoors:
-		var dn := d as Node3D
-		if not is_instance_valid(dn):
-			continue
-		var o: float = gear_anim if bool(dn.get_meta("stay")) else minf(gear_anim, 1.0 - gear_anim)
-		o = smoothstep(0.0, 1.0, clampf(o / 0.2, 0.0, 1.0))
-		dn.transform.basis = Basis(dn.get_meta("axis") as Vector3, float(dn.get_meta("ang")) * o)
+		_draw_oleo(_gear_nodes[gi], gi, delta)
 	for id in bays:
 		var b: Dictionary = bays[id]
 		if b["kind"] == "external":
@@ -848,6 +856,11 @@ func _animate(delta: float) -> void:
 	for pnode in _props:
 		if is_instance_valid(pnode):
 			(pnode as Node3D).rotation.z = _prop_spin
+	# a big fan is slow to turn over and never quite stops in the wind
+	_fan_spin = fposmod(_fan_spin + delta * (2.0 + power * 34.0 if power > 0.01 or not on_ground else 0.0), TAU)
+	for fan in _model.get("fans", []):
+		if is_instance_valid(fan):
+			(fan as Node3D).rotation.z = _fan_spin
 	for cnd in _canards:
 		if is_instance_valid(cnd):
 			cnd.rotation.x = deg_to_rad(-14.0) * _vis_pitch
@@ -1237,6 +1250,21 @@ func toggle_orbit_direction() -> void:
 		_ap_say("orbit reversed — turning %s" % (
 			"right" if ap_turn > 0.0 else "left"))
 
+## The speed the clean wing stalls at in level flight, at this weight.
+func _ap_stall_speed() -> float:
+	var cl_top: float = float(spec["cl_alpha"]) * float(spec["cl_max_aoa"])
+	return sqrt(2.0 * mass * 9.81 / maxf(1.225 * float(spec["wing_area"]) * maxf(cl_top, 0.4), 1.0))
+
+## The steepest bank the autopilot may hold: what the wing can carry round at
+## this speed with a margin to the stall, and no harder than the airframe is
+## meant to be flown -- a fighter fifty degrees, an airliner about forty. A
+## faster aeroplane then flies a wider circle, instead of falling out of a
+## tight one.
+func _ap_bank_max() -> float:
+	var spare: float = pow(ias / maxf(_ap_stall_speed(), 1.0), 2.0) * 0.62
+	var most_g: float = minf(1.0 + (float(spec["g_limit"]) - 1.0) * 0.25, spare)
+	return minf(acos(1.0 / maxf(most_g, 1.005)), AP_BANK_MAX)
+
 ## Fly it. Sets the same stick and throttle the pilot would, so everything
 ## downstream — the flight model, the fly-by-wire, the g limiter — is untouched.
 func fly_autopilot(_delta: float) -> void:
@@ -1251,7 +1279,10 @@ func fly_autopilot(_delta: float) -> void:
 	var err: float = ap_alt - global_position.y
 	var want_vs: float = clampf(err * 0.20, -35.0, 35.0)
 	var vs: float = linear_velocity.y
-	in_pitch = clampf((want_vs - vs) * 0.055, -0.55, 0.55)
+	var tas: float = maxf(linear_velocity.length(), 55.0)
+	# short of speed, it stops climbing before it stops flying
+	var slow: float = clampf((ias / maxf(_ap_stall_speed(), 1.0) - 1.15) / 0.20, 0.0, 1.0)
+	want_vs = minf(want_vs, lerpf(-6.0, 35.0, slow))
 	# Bank: wings level, held over in the orbit, or turned onto a course.
 	var bank: float = 0.0
 	if ap_mode == "goto" and Sim.objective != Vector3.INF:
@@ -1262,20 +1293,33 @@ func fly_autopilot(_delta: float) -> void:
 		var want_hdg: float = atan2(to.x, -to.z)
 		var hdg: float = global_rotation.y
 		var hdg_err: float = wrapf(-want_hdg - hdg, -PI, PI)
-		bank = clampf(hdg_err * 1.4, -AP_BANK_MAX, AP_BANK_MAX)
+		bank = clampf(hdg_err * 1.4, -_ap_bank_max(), _ap_bank_max())
 		# Arriving: hold over it rather than flying past and turning round.
 		if Vector2(to.x, to.z).length() < AP_RADIUS * 1.2:
 			ap_mode = "loiter"
 			_ap_say("overhead the objective — holding")
 	elif ap_mode == "loiter":
 		var v: float = maxf(linear_velocity.length(), 40.0)
-		bank = clampf(atan((v * v) / (9.81 * AP_RADIUS)), AP_BANK_MIN, AP_BANK_MAX) \
+		var most: float = _ap_bank_max()
+		bank = clampf(atan((v * v) / (9.81 * AP_RADIUS)), minf(AP_BANK_MIN, most), most) \
 			* ap_turn
-	# `basis.x.y` is how far the starboard wing has dropped, which is the roll
-	# angle for anything short of vertical — and it does not wrap, so there is
-	# no discontinuity to fight at the back of the orbit.
-	var roll_now: float = asin(clampf(-global_transform.basis.x.y, -1.0, 1.0))
-	in_roll = clampf((bank - roll_now) * 1.6, -0.85, 0.85)
+	# The true roll angle, on its back as well: by the wing's drop alone, past
+	# ninety degrees it read as coming level again and was rolled on over.
+	var b: Basis = global_transform.basis
+	var roll_now: float = atan2(-b.x.y, b.y.y)
+	# Asked for as rates, and put to the stick as the fly-by-wire reads it.
+	var roll_max: float = maxf(float(spec["max_roll_rate"]), 0.1)
+	in_roll = clampf(clampf((bank - roll_now) * 0.9, -minf(0.6, roll_max * 0.35), minf(0.6, roll_max * 0.35)) / roll_max, -0.85, 0.85)
+	# The pull is what the turn itself takes, and what is wanted to change the
+	# climb on top of that. Without the first an orbit sank until the error in
+	# height was big enough to hold the nose up: five hundred metres, in an A320.
+	var c: float = cos(roll_now)
+	var pull: float = clampf((want_vs - vs) * 1.1, -6.0, 6.0) * c / tas
+	if c > 0.25:
+		pull += 9.81 / tas * (1.0 - c * c) / c
+	var unit: float = minf(float(spec["max_pitch_rate"]),
+		9.81 * (float(spec["g_limit"]) if pull > 0.0 else 3.5) / tas)
+	in_pitch = clampf(pull / maxf(unit, 0.01), -0.55, 0.8)
 	in_yaw = 0.0
 	# and enough power to stay up. A turn costs speed, so the orbit needs more
 	# than straight and level does.
@@ -1553,7 +1597,7 @@ func _forces(state: PhysicsDirectBodyState3D) -> void:
 	# the airframe is over-stressed, the way a modern jet's limiter behaves. Fly
 	# it with the assist off and you can tear the wings off.
 	var demand := throttle
-	if assist:
+	if assist or ap_mode != "":
 		var kias_now := ias * 1.94384
 		var lim: float = float(spec["vne"])
 		if kias_now > lim * 0.94:
@@ -1661,10 +1705,14 @@ func _forces(state: PhysicsDirectBodyState3D) -> void:
 	var p_cmd := in_pitch
 	var r_cmd := in_roll
 	var y_cmd := in_yaw
-	if not assist:
+	# The autopilot flies through the law whatever the pilot's own switch says:
+	# it asks for rates. With the switch off its stick went straight to the
+	# elevator, and an airliner porpoised itself into a red-out and a stall.
+	var law: bool = assist or ap_mode != ""
+	if not law:
 		_pr_i = 0.0
 		_rr_i = 0.0
-	if assist:
+	if law:
 		var v := maxf(speed, 55.0)
 		var rate_cap: float = spec["max_pitch_rate"]
 		# rate that corresponds to a true limit-g turn; the g feedback below
@@ -1979,7 +2027,8 @@ func _gear_forces(state: PhysicsDirectBodyState3D, _force: Vector3, _torque: Vec
 		var grip: float = 1.0 if on_deck else Sim.surface_grip(wp.x, wp.z)
 		var roll_dir := -xf.basis.z
 		if g["steer"]:
-			var steer := deg_to_rad(20.0) * -in_yaw * clampf(1.0 - pv.length() / 45.0, 0.06, 1.0)
+			# a tail wheel turns the other way to bring the nose round
+			var steer := deg_to_rad(20.0 if float((g["pos"] as Vector3).z) < 2.0 else -20.0) * -in_yaw * clampf(1.0 - pv.length() / 45.0, 0.06, 1.0)
 			roll_dir = (-xf.basis.z).rotated(Vector3.UP, steer)
 		roll_dir = (roll_dir - n * roll_dir.dot(n)).normalized()
 		var lat_dir := n.cross(roll_dir).normalized()
@@ -3133,6 +3182,7 @@ var crew: Array = []
 ## flying it until it hits something.
 var crew_dead := false
 var _crew_shown := true
+var seat_empty := false
 ## The seats after the first: shown while anyone is aboard, not only while
 ## somebody is in the left seat.
 var _second_shown := true
@@ -3146,6 +3196,26 @@ func set_eye_view(on: bool) -> void:
 		return
 	_eye_view = on
 	_refresh_crew()
+
+## What the pilot has his hands on, and his instruments: made the first time
+## somebody is near enough to see them, and worked while they are.
+var controls: FlightControls = null
+func _work_controls(delta: float) -> void:
+	if not _model.has("controls_at"):
+		return
+	var eye: Camera3D = get_viewport().get_camera_3d()
+	var near: bool = _eye_view or (eye != null and visible \
+		and eye.global_position.distance_squared_to(to_global(cockpit_offset())) < FlightControls.NEAR * FlightControls.NEAR)
+	if controls == null:
+		if not near:
+			return
+		controls = FlightControls.make(self, _model["controls_at"])
+		(_model["root"] as Node3D).add_child(controls)
+	if not is_instance_valid(controls):
+		return
+	controls.visible = near
+	if near:
+		controls.update(delta, _eye_view and _crew_shown)
 
 func _refresh_crew() -> void:
 	var bow: Variant = _model.get("bow", null)
