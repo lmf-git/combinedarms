@@ -102,7 +102,7 @@ func _tank_keys() -> Array:
 	var drive: Array = [
 		["W / S", "throttle ahead / astern"],
 		["A / D", "steer"],
-		["X", "brake"],
+		["X", "handbrake" if t != null and t.is_civil() else "brake"],
 		["P", "view"],
 		["N", "night vision"],
 		["M", "tactical map"],

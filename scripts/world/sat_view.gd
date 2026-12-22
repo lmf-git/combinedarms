@@ -358,6 +358,9 @@ func leave(hud: CanvasItem) -> void:
 		if not _was_cam.has_meta(&"ride_planes"):
 			_was_cam.far = maxf(_was_cam.far, far)
 			_was_cam.near = minf(_was_cam.near, maxf(near, 0.05))
+			# not past what the light culler can take, as the planet keeps it: a
+			# man on foot sees from a centimetre, under this view's far plane
+			_was_cam.near = maxf(_was_cam.near, _was_cam.far / Planet.FAR_OVER_NEAR)
 		_was_cam.current = true
 	if hud != null:
 		hud.visible = _was_hud

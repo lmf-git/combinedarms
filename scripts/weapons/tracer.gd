@@ -397,8 +397,11 @@ func _fly(delta: float) -> void:
 	# the chin gun and the anti-aircraft guns all fired straight through
 	# houses, and the man behind the wall was hit through it.
 	var wall_t: float = Obstacles.segment(from, to)
+	var wall_id: int = Obstacles.seg_id
 	var dirt_t: float = _ground_t(from, to)
 	var end: Vector3 = to if minf(wall_t, dirt_t) >= 1.0 else from.lerp(to, minf(wall_t, dirt_t))
+	if not harmless:
+		Effects.TANKER_LOAD.fuel_shot(from, end, shooter if is_instance_valid(shooter) else null)
 	Firearm.Frag.struck(get_tree(), from, end)
 	Charge.struck(get_tree(), from, end)
 	global_position = end
@@ -440,7 +443,10 @@ func _fly(delta: float) -> void:
 								shooter if is_instance_valid(shooter) else null)
 			if aboard != null and nodes[i] == aboard:
 				continue
-			var reach: float = half_step + r
+			var car: Tank = nodes[i] as Tank if not men and is_instance_valid(nodes[i]) and nodes[i] is Tank else null
+			if car != null and not car.is_civil():
+				car = null
+			var reach: float = half_step + (8.0 if car != null else r)
 			if pos[i].distance_squared_to(mid) > reach * reach:
 				continue
 			var n: Variant = nodes[i]
@@ -456,9 +462,14 @@ func _fly(delta: float) -> void:
 			# not short of it -- or a round never reached the cockpit
 			if n is Aircraft and cp.distance_squared_to(end) < 1e-6 and end == to:
 				continue
-			if cp.distance_to(np) < r:
+			var hc: Array = car.hull_cross(from, end) if car != null else []
+			if not hc.is_empty() or (car == null and cp.distance_to(np) < r):
+				if car != null:
+					end = from.lerp(end, hc[0])
 				if n.has_method("take_hit") and not harmless:
 					n.take_hit(dmg, shooter if is_instance_valid(shooter) else null)
+					if car != null:
+						car.round_at(end, dmg, shooter if is_instance_valid(shooter) else null)
 				ended_at = end
 				if he > 0.0:
 					_he(end, he, 0.0)
@@ -477,6 +488,9 @@ func _fly(delta: float) -> void:
 			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, end - from, dmg)
 	if wall_t < 1.0 and wall_t <= dirt_t:
 		ended_at = end
+		if not harmless:
+			Effects.TANKER_LOAD.parked_shot(get_tree().current_scene, wall_id, end, vel.normalized(),
+				shooter if is_instance_valid(shooter) else null)
 		# just short of the face, so the burst is on this side of it
 		var face: Vector3 = end - vel.normalized() * 0.08
 		if he > 0.0:
@@ -617,6 +631,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			hold_n = (hold_node.global_transform.basis * (hs["n"] as Vector3)).normalized()
 	if cut < 1.0:
 		stop = from.lerp(to_in, cut)
+	if not harmless:
+		Effects.TANKER_LOAD.fuel_shot(from, stop, shooter if is_instance_valid(shooter) else null)
 	# a grenade in the air, or on the ground, in the round's way
 	Firearm.Frag.struck(get_tree(), from, stop)
 	Charge.struck(get_tree(), from, stop)
@@ -675,6 +691,11 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				var r: Vector2 = n.bullet_hit(from, stop)
 				k = r.x
 				at = r.y
+			elif n is Tank and (n as Tank).is_civil():
+				var hc: Array = (n as Tank).hull_cross(from, stop)
+				if not hc.is_empty():
+					k = 1.0
+					at = hc[0]
 			elif not men:
 				var rad: float = Sim.hit_rad[i]
 				var c: Vector3 = Geometry3D.get_closest_point_to_segment(
@@ -821,7 +842,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			# it -- the engine, the radiator, the fuel -- a magazine or two,
 			# not one. The tyre it went into, if it went into one.
 			best.take_hit(dmg * best_k * CAR_ROUND, shooter if is_instance_valid(shooter) else null)
-			(best as Tank).round_at(where, dmg * best_k)
+			(best as Tank).round_at(where, dmg * best_k, shooter if is_instance_valid(shooter) else null)
 		elif best.has_method("take_hit") and not plate:
 			best.take_hit(dmg * best_k, shooter if is_instance_valid(shooter) else null)
 		elif heavy and best is Tank:
@@ -899,6 +920,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			face_n = -dir          # a bridge deck: not an entry in the field
 		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n,
 			null, Firearm.heft(kit))
+		if wall <= dirt and wall_id >= 0 and not harmless:
+			Effects.TANKER_LOAD.parked_shot(world, wall_id, stop, dir, shooter if is_instance_valid(shooter) else null)
 		if wall <= dirt and chip > 0.0 and wall_id >= 0:
 			BuildingShell.chip(wall_id, stop + dir * 0.05, dir, dmg * chip)
 			# and the street's clutter: a crate, a stall, a bench

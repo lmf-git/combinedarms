@@ -1251,9 +1251,9 @@ func _plan_all_towns() -> Array:
 ## Turn one town's plan into meshes. Main thread: it hangs things in the tree.
 func _town_build(buckets: Array) -> void:
 	var kinds := [
-		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.26, 0.25, 0.23), Color(0.70, 0.67, 0.61)),
-		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.22, 0.23, 0.25), Color(0.58, 0.59, 0.60)),
-		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.29, 0.24, 0.21), Color(0.64, 0.58, 0.51)),
+		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, TOWN_ROOFS[0], Color(0.70, 0.67, 0.61)),
+		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, TOWN_ROOFS[1], Color(0.58, 0.59, 0.60)),
+		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, TOWN_ROOFS[2], Color(0.64, 0.58, 0.51)),
 	]
 	# the walls drawn with windows on every storey, each building in a style
 	# of its own (`Facade`); the roofs keep their kind's colour
@@ -1340,6 +1340,8 @@ func _foundations(lot: Array) -> void:
 
 ## What the three kinds of town block are faced in, for anything built to
 ## match one: see `_town_build`.
+## ...and what their roofs are.
+const TOWN_ROOFS := [Color(0.26, 0.25, 0.23), Color(0.22, 0.23, 0.25), Color(0.29, 0.24, 0.21)]
 const TOWN_WALLS := [Color(0.70, 0.67, 0.61), Color(0.58, 0.59, 0.60), Color(0.64, 0.58, 0.51)]
 
 ## The town block standing at `at`, as [batch, index in it], or nothing.
@@ -1397,9 +1399,9 @@ func block_style(at: Vector3) -> Color:
 	if found.is_empty():
 		var q: Vector3 = Sim.world_to_boot(at)
 		return Facade.style_of(q.x, q.z)
-	var mm: MultiMesh = (found[0]["mmi"] as MultiMeshInstance3D).multimesh
-	if mm.use_custom_data:
-		return mm.get_instance_custom_data(found[1])
+	# Worked out as the batch's was (`_style_batch`), not read back from it: with
+	# no screen, on a server, there is nothing to read, and every building there
+	# was brick with its windows where no player had them.
 	var o: Vector3 = ((found[0]["xforms"] as Array)[found[1]] as Transform3D).origin
 	return Facade.style_of(o.x, o.z)
 

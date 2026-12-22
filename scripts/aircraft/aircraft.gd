@@ -144,6 +144,48 @@ var _pen_roll_auth := 1.0
 ## What is left of the thrust, with engines gone with a wing.
 var _pen_thrust := 1.0
 var _wreck_t := 0.0
+var _ghost_down := false
+
+## On its own from here: the host said it was shot down, and has nothing more
+## to say about it. It falls as it was going, comes apart, and hits the ground.
+var _on_its_own := false
+
+func fall_dead() -> void:
+	if not alive:
+		return
+	alive = false
+	wrecked = true
+	_on_its_own = true
+	remove_from_group("hittable")
+	wreck_visuals()
+
+## Somebody else's wreck coming down on this screen: the bang and the smoke
+## where it hits. The damage it does is its own machine's to deal.
+func _ghost_fall(delta: float) -> void:
+	_wreck_t += delta
+	var stale: bool = Time.get_ticks_msec() - int(get_meta("t_rx", 0)) > 1200
+	if _on_its_own:
+		var v: Vector3 = get_velocity() + Vector3.DOWN * 9.81 * delta
+		set_meta("net_vel", v)
+		var w := Vector3(0.5, 0.15, 0.9)
+		global_transform = Transform3D(global_transform.basis.orthonormalized() * Basis(w.normalized(), w.length() * delta),
+			global_position + v * delta)
+		stale = false
+	var g: float = maxf(Sim.height_at(global_position.x, global_position.z), Sim.sea_at(global_position.x, global_position.z))
+	if global_position.y - g > 6.0 and _wreck_t < 125.0 and not stale:
+		return
+	_ghost_down = true
+	visible = false
+	remove_from_group("hittable")
+	Effects.explosion(get_tree().current_scene, global_position, 26.0, true, false, 0.0, false)
+	Effects.SMOKE.crash(get_tree().current_scene, global_position, _smoke_size(), 200.0)
+	if _on_its_own:
+		queue_free()
+
+## How big a fire it leaves where it comes down: a drone, a fighter, an airliner.
+func _smoke_size() -> float:
+	return clampf(pow(mass / 5000.0, 0.45), 0.7, 5.0)
+
 var _life_t := 0.0
 var _overspeed_warn := 0.0
 var _pending_fire := false
@@ -619,15 +661,20 @@ func _tick_physics(delta: float) -> void:
 		refuel.tick(delta)
 		_animate_paced(delta)
 		_ghost_gun(delta)
+		# somebody else's, come down: it smokes on this screen too
+		if wrecked and not _ghost_down:
+			_ghost_fall(delta)
 		return
 	if wrecked:
 		_wreck_t += delta
 		var g := Sim.height_at(global_position.x, global_position.z)
-		if global_position.y - g < 3.0 or _wreck_t > 24.0:
+		# (from ten kilometres it is the best part of a minute)
+		if global_position.y - g < 3.0 or _wreck_t > 120.0:
 			Effects.explosion(get_tree().current_scene, global_position, 26.0, true, true, -1.0, false)
 			# the hole it leaves: its weight at the speed it hit, the bombs
 			# and missiles still on it, its fuel (`Craters.wreck`)
 			Craters.wreck(global_position, mass, linear_velocity.length(), explosive_aboard(), fuel)
+			Effects.SMOKE.crash(get_tree().current_scene, global_position, _smoke_size(), 200.0)
 			queue_free()
 		return
 	if not alive:
@@ -2890,16 +2937,10 @@ func break_part(id: String) -> void:
 		return
 	lost[id] = true
 	var xf := node.global_transform
-	var arm := xf.origin - global_position
 	node.get_parent().remove_child(node)
-	var d := AirframeDebris.new()
-	d.visual = node
-	d.vel = linear_velocity + angular_velocity.cross(arm) \
-		+ arm.normalized() * randf_range(3.0, 9.0) + Vector3(0, randf_range(0.0, 3.0), 0)
-	d.spin = Vector3(randf_range(-7, 7), randf_range(-7, 7), randf_range(-7, 7))
-	d.smoking = id.begins_with("wing")
-	get_tree().current_scene.add_child(d)
-	d.global_transform = xf
+	# (`get_velocity`: a picture of somebody else's has no speed of its own)
+	AirframeDebris.throw(get_tree().current_scene, node, xf, global_position, get_velocity(),
+		Vector3.ZERO if ghost else angular_velocity, 8.0, id.begins_with("wing"))
 	Effects.dust(get_tree().current_scene, xf.origin, 2.4)
 	Sfx.play_at(get_tree().current_scene, "thump", xf.origin, -6.0, 1.5)
 	# drop any control surface that lived on the part
@@ -2958,12 +2999,8 @@ func _shed(node: Node3D) -> void:
 		return
 	var xf := node.global_transform
 	node.get_parent().remove_child(node)
-	var d := AirframeDebris.new()
-	d.visual = node
-	d.vel = linear_velocity + Vector3(randf_range(-6, 6), randf_range(-2, 4), randf_range(-6, 6))
-	d.spin = Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9))
-	get_tree().current_scene.add_child(d)
-	d.global_transform = xf
+	AirframeDebris.throw(get_tree().current_scene, node, xf, global_position, get_velocity(),
+		Vector3.ZERO if ghost else angular_velocity, 6.0, false)
 
 func _report_part(id: String) -> void:
 	if not is_in_group("player"):

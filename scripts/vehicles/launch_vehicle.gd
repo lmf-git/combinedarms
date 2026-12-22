@@ -735,6 +735,7 @@ class SpentStage extends Node3D:
 		if h < 0.0 or rel.length() > 120000.0:
 			if h < 0.0 and rel.length() < 30000.0:
 				Effects.explosion(get_tree().current_scene, global_position, 25.0)
+				Effects.SMOKE.crash(get_tree().current_scene, global_position, 3.0, 200.0)
 			queue_free()
 			return
 		_turned += _spin * delta
@@ -1247,6 +1248,8 @@ func _wreck(hit: float) -> void:
 	_place()
 	Effects.explosion(get_tree().current_scene, global_position,
 		40.0 if stage < stages.size() - 1 else 10.0)
+	# (its own place is the top of the stack)
+	Effects.SMOKE.crash(get_tree().current_scene, global_position - Vector3.UP * _below(), 5.0 if stage < stages.size() - 1 else 1.2, 240.0)
 	Sim.report("the vehicle is lost: it met the ground at %.0f m/s" % hit, Sim.Ev.BAD)
 	for seg in _segs:
 		if is_instance_valid(seg):

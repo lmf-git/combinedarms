@@ -74,14 +74,36 @@ static func block_material() -> ShaderMaterial:
 
 ## The material for walls built for a building in style `s`: the same face,
 ## with no windows drawn on it -- they are cut in it.
-static func wall_material(s: Color) -> ShaderMaterial:
-	var key := "%d:%.3f" % [style_index(s), s.b]
+##
+## The style goes in as numbers, not as a colour: a Color handed to a shader is
+## taken out of sRGB on the way, and style 1 of 8 came out as style 0, 3 as 1.
+## A white block turned to brick as someone came near it and its walls were
+## built. `roof`, the colour of its kind's roof, or none: the wall's, darker.
+##
+## An office block's walls are glass from floor to floor: `ext` (half across,
+## half as high as its floors over the ground one, half along), the level its
+## first floor starts at and how high a storey is, and the outside of its walls
+## is drawn as the block is, mullions, spandrels and dark glass, round the real
+## windows cut in it.
+static func wall_material(s: Color, roof := Color(0, 0, 0, 0), ext := Vector3.ZERO, base := 0.0,
+		storey := 0.0) -> ShaderMaterial:
+	var key := "%d:%.3f:%.3f:%.3f:%s" % [style_index(s), s.g, s.b, s.a, roof.to_html()]
+	var curtain: bool = style_index(s) == GLASS and storey > 0.0
+	if curtain:
+		key += ":%s:%.2f:%.3f" % [str(ext), base, storey]
 	if not _walls.has(key):
 		var m := ShaderMaterial.new()
 		m.shader = _get_shader()
 		m.set_shader_parameter("use_instance", false)
 		m.set_shader_parameter("windows", false)
-		m.set_shader_parameter("style_u", s)
+		m.set_shader_parameter("style_u", Vector4(s.r, s.g, s.b, s.a))
+		var rl: Color = roof.srgb_to_linear()
+		m.set_shader_parameter("roof_u", Vector4(rl.r, rl.g, rl.b, roof.a))
+		if curtain:
+			m.set_shader_parameter("curtain", true)
+			m.set_shader_parameter("ext_u", ext)
+			m.set_shader_parameter("base_u", base)
+			m.set_shader_parameter("storey_u", storey)
 		_walls[key] = m
 	return _walls[key]
 
@@ -98,6 +120,13 @@ uniform bool use_instance = true;
 global uniform float city_night;
 uniform bool windows = true;
 uniform vec4 style_u = vec4(0.06, 0.5, 0.5, 0.5);
+// its roof, linear; no alpha, none given
+uniform vec4 roof_u = vec4(0.0);
+// built walls of an office block, drawn as its glass (`wall_material`)
+uniform bool curtain = false;
+uniform vec3 ext_u = vec3(1.0);
+uniform float base_u = 0.0;
+uniform float storey_u = 3.1;
 
 varying vec3 lpos;
 varying vec3 lnrm;
@@ -119,7 +148,7 @@ void vertex() {
 	}
 	lpos = VERTEX * sc;
 	lnrm = NORMAL;
-	half_ext = sc * 0.5;
+	half_ext = curtain ? ext_u : sc * 0.5;
 	sty = use_instance ? INSTANCE_CUSTOM : style_u;
 }
 
@@ -148,6 +177,10 @@ void fragment() {
 	float seed = sty.g;
 	float tint = sty.b;
 	float storey = mix(3.0, 3.5, sty.a);
+	if (use_instance) {
+		// the storeys it is built with when its walls are (`BuildingShell`)
+		storey = half_ext.y * 2.0 / max(1.0, floor(half_ext.y * 2.0 / 3.1 + 0.5));
+	}
 	vec3 n = normalize(lnrm);
 	bool side = abs(n.y) < 0.5;
 	// across the face, and how long the face is either way of its middle
@@ -234,19 +267,35 @@ void fragment() {
 	float spec = 0.5;
 
 	// ------------------------------------------------------------ windows
-	if (windows && side && run > 1.6) {
+	bool drawn = windows;
+	float fl_up = 0.0;
+	if (curtain) {
+		// the outside of the outside walls only
+		drawn = abs(n.x) > 0.5 ? lpos.x * sign(n.x) > half_ext.x - 0.05
+			: lpos.z * sign(n.z) > half_ext.z - 0.05;
+		v -= base_u;
+		storey = storey_u;
+		fl_up = 1.0;
+	}
+	if (drawn && side && run > 1.6) {
 		float pitch = style == 3 ? 1.6 : (style == 2 ? 2.4 + 0.6 * seed : 2.8 + 1.0 * seed);
-		float fl = floor(v / storey);
+		float fl = floor(v / storey) + fl_up;
 		float fy = fract(v / storey);
 		// the bays centred on the face, none within a metre of the corner
-		float k = floor((u + run) / pitch);
-		float nb = floor(run * 2.0 / pitch);
+		float nb = floor((run * 2.0 - 2.0) / pitch);
 		float off = (run * 2.0 - nb * pitch) * 0.5;
+		float k = floor((u + run - off) / pitch);
 		float fx = (u + run - off) / pitch - k;
 		bool in_bay = k >= 0.0 && k < nb && abs(u) < run - 0.6;
 		float wx0 = style == 3 ? 0.04 : 0.24;
 		float wy0 = style == 3 ? 0.06 : 0.30;
 		float wy1 = style == 3 ? 0.96 : 0.78;
+		if (style != 3) {
+			// the size and the height of the real ones (`WIN_HALF`, `SILL`)
+			wx0 = 0.5 - 0.6 / pitch;
+			wy0 = 1.2 / storey;
+			wy1 = 2.5 / storey;
+		}
 		// a shopfront on the ground floor of some
 		bool shop = fl < 0.5 && (style == 1 || style == 5) && seed > 0.45;
 		if (shop) {
@@ -311,7 +360,7 @@ void fragment() {
 	}
 	// the top of the box is its roof's: a parapet line round it
 	if (!side) {
-		col = wall * 0.7;
+		col = roof_u.a > 0.5 && n.y > 0.0 ? roof_u.rgb : wall * 0.7;
 	}
 	ALBEDO = col;
 	ROUGHNESS = rough;

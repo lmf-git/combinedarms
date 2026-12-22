@@ -67,6 +67,14 @@ func parse_arg(a: String) -> bool:
 		_mp_hostside = int(a.substr(13))
 	elif a.begins_with("--mpflip="):
 		_mp_flip = float(a.substr(9))
+	elif a.begins_with("--piecetest"):
+		_pc_test = true
+		_pc_dir = a.trim_prefix("--piecetest").trim_prefix("=")
+	elif a.begins_with("--smokenet="):
+		_wn_role = a.substr(11)
+	elif a.begins_with("--carnet="):
+		# two copies: --carnet=host, then --carnet=join
+		_cn_role = a.substr(9)
 	elif a.begins_with("--mptest="):
 		# two copies: --mptest=host, then --mptest=join on the same machine
 		_mp_role = a.substr(9)
@@ -1299,6 +1307,502 @@ func tick_nettest() -> void:
 		print("[net] host() after leave -> %s, port %d" % [str(ok3), world.net.port])
 		world.net.leave()
 		world.get_tree().quit()
+#endregion
+
+
+#region --piecetest, --smokenet
+## --piecetest[=DIR] (--jet=veh:car_saloon --preset=free; with a DIR, windowed,
+## pictures): big aeroplanes and a fighter blown up low down and on the ground:
+## every piece comes to rest on the ground, none through it, and the wings
+## smoke; then a ground target, and a rocket that comes down hard.
+var _pc_test := false
+var _pc_dir := ""
+var _wk_t := 0.0
+
+func tick_wrecks(delta: float) -> void:
+	if world.running and _cn_role != "":
+		_tick_carnet(delta)
+		return
+	if not world.running or (not _pc_test and _wn_role == ""):
+		return
+	_wk_t += delta
+	if _pc_test and _wk_t > 3.0:
+		_pc_test = false
+		_run_pieces()
+	if _wn_role != "":
+		_tick_smokenet(delta)
+
+func _pc_shot(nm: String, at: Vector3, from: Vector3, cam: Camera3D) -> void:
+	if _pc_dir == "":
+		return
+	world.hud.visible = false
+	cam.global_position = at + from
+	cam.look_at(at, Vector3.UP)
+	cam.make_current()
+	for k in 3:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png(_pc_dir.path_join(nm + ".png"))
+
+func _pc_columns() -> int:
+	return Effects.SMOKE.all.filter(func(c: Variant) -> bool: return is_instance_valid(c)).size()
+
+func _run_pieces() -> void:
+	var tree := world.get_tree()
+	var hz: int = Engine.physics_ticks_per_second
+	Effects.SMOKE.testing = true
+	var bad: Array = []
+	var cam := Camera3D.new()
+	cam.far = 6000.0
+	world.add_child(cam)
+	var c0: Vector3 = Vector3(320.0, 0.0, 700.0)
+	var n := 0
+	for what in [["c130", 0.0, 0.0], ["c17", 60.0, 70.0], ["b52", 60.0, 90.0], ["f16", 40.0, 90.0]]:
+		var id: String = what[0]
+		if not JetSpec.ids().has(id):
+			print("[pieces] no %s" % id)
+			continue
+		var at := Vector3(c0.x + 170.0 * n, 0.0, c0.z)
+		n += 1
+		var ac := Aircraft.new()
+		ac.setup(id)
+		world.add_child(ac)
+		at.y = Sim.height_at(at.x, at.z) + maxf(float(what[1]), 4.0)
+		ac.global_position = at
+		ac.linear_velocity = Vector3(0.0, 0.0, -float(what[2]))
+		var before: Array = tree.root.find_children("*", "AirframeDebris", true, false)
+		ac.break_part("wing_l")
+		ac.break_part("wing_r")
+		ac.explode(false)
+		await _pc_wait(int(hz * 0.4))
+		var mine: Array = _pc_debris().filter(func(d: Node) -> bool: return not before.has(d))
+		await _pc_shot("%s_1" % id, at + Vector3(0, -at.y + Sim.height_at(at.x, at.z) + 4.0, -float(what[2]) * 0.4), Vector3(45.0, 18.0, 45.0), cam)
+		await _pc_wait(hz * 14)
+		var still := 0
+		var under := 0
+		var wings := 0
+		var worst := 0.0
+		var up := 0.0
+		for d: Variant in mine:
+			if not is_instance_valid(d):
+				continue
+			var p: AirframeDebris = d
+			var low := INF
+			for c in p.pts:
+				var q: Vector3 = p.global_transform * c
+				low = minf(low, q.y - Sim.height_at(q.x, q.z))
+			still += 1 if p.resting else 0
+			wings += 1 if p.smoking and p.landed else 0
+			under += 1 if low < -0.4 else 0
+			worst = minf(worst, low)
+			up = maxf(up, low)
+			if p.smoking and what[0] != "f16" and n > 0:
+				await _pc_shot("%s_wing%d" % [id, wings], p.global_position, Vector3(24.0, 10.0, 24.0), cam)
+		var left: int = mine.filter(func(d: Variant) -> bool: return is_instance_valid(d)).size()
+		print("[pieces] %s: %d pieces off it, %d left, %d lying still, %d wings down, lowest corner %.2f m, highest off the ground %.2f m, %d columns" % [
+			id, mine.size(), left, still, wings, worst, up, _pc_columns()])
+		if left < mine.size() or still < left or under > 0 or up > 0.4 or wings < 2:
+			bad.append("%s's pieces" % id)
+	var c1: int = _pc_columns()
+	for k in ["sam", "radar", "fuel", "hangar"]:
+		var g := GroundTarget.new()
+		g.team = 1
+		g.setup(k)
+		world.add_child(g)
+		g.global_position = Vector3(200.0, Sim.height_at(200.0, 900.0), 900.0)
+		g.apply_damage(1e6)
+	print("[pieces] four ground targets: %d more columns" % (_pc_columns() - c1))
+	if _pc_columns() - c1 != 4:
+		bad.append("ground targets")
+	c1 = _pc_columns()
+	var r := LaunchVehicle.new()
+	r.setup(Vector3(500.0, Sim.height_at(500.0, 1000.0), 1000.0), "falcon")
+	world.add_child(r)
+	await _pc_wait(10)
+	r._wreck(90.0)
+	print("[pieces] a rocket: %d more, %.0f m from it" % [_pc_columns() - c1,
+		(Effects.SMOKE.all[-1] as Node3D).global_position.distance_to(r.global_position)])
+	if _pc_columns() <= c1:
+		bad.append("rocket")
+	await _pc_wait(hz * 5)
+	await _pc_shot("rocket", r.global_position + Vector3(0, 15, 0), Vector3(60.0, 8.0, 60.0), cam)
+	print("[pieces] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	tree.quit()
+
+func _pc_debris() -> Array:
+	return world.get_tree().current_scene.get_children().filter(func(d: Node) -> bool: return d is AirframeDebris)
+
+func _pc_wait(ticks: int) -> void:
+	for k in ticks:
+		await world.get_tree().physics_frame
+
+## --smokenet=host, then --smokenet=join on the same machine (--headless
+## --preset=conquest:foot): the host loses an AI aeroplane, a sector's
+## installation and a tank, and its own aircraft; the client is to see each
+## come down and smoke where it did on the host.
+## Parked cars are burnt before he joins and after, and dented: both print what
+## has become of each at the end, and the two lists are to be the same.
+var _wn_role := ""
+
+## The town at the first sector built here and kept, wherever this machine's
+## player is: the host's before the other joins, the other's after.
+func _wn_town() -> void:
+	var best := -1
+	var off := INF
+	for i in world.scenery.sites.size():
+		var c: Vector2 = world.scenery.sites[i]["c"]
+		var d: float = c.distance_to(Vector2(-1200.0, 3850.0))
+		if d < off:
+			off = d
+			best = i
+	var ts: TownSet = world.street_fight.town_set(best)
+	world.street_fight._town_tick = 1.0e9
+	print("[smokenet] %s: town %s up, %d cars' boxes" % [_wn_role, ts.key() if ts != null else "-", CarWreck.cars.size()])
+
+## The first `n` whole parked cars blown up on this machine, and `dent` hurt.
+func _wn_cars(n: int, dent: int) -> void:
+	var done := {}
+	for c in CarWreck.cars.duplicate():
+		if done.size() >= n + dent:
+			break
+		if not is_instance_valid(c[0]) or done.has(c[0]) or int(c[3]) > 0 or Obstacles.gone(int(c[1])):
+			continue
+		done[c[0]] = true
+		c[2] = 1.0 if done.size() <= n else 82.0
+		CarWreck.blast((c[0] as Node3D).global_position + Vector3(0, 0.5, 0), 2.0)
+
+func _wn_tally() -> void:
+	var rows: Array = []
+	for k in CarWreck.told:
+		var m: Variant = CarWreck._whose.get(k)
+		var how := "no such car here"
+		if is_instance_valid(m):
+			how = "burnt" if m.has_meta("flat") else ("hurt" if m.has_meta("pristine") else "WHOLE")
+		rows.append("%s %s stage %d: %s" % [k[0], k[1], CarWreck.told[k], how])
+	rows.sort()
+	print("[smokenet] %s: %d towns, %d in the ledger" % [_wn_role, TownSet.live.size(), CarWreck.told.size()])
+	for r in rows:
+		print("[cars] %s" % r)
+var _wn_step := 0
+var _wn_t := 0.0
+var _wn_said := 0.0
+var _wn_seen := {}
+
+func _tick_smokenet(delta: float) -> void:
+	if world.net == null:
+		return
+	Effects.SMOKE.testing = true
+	if _wn_step == 0:
+		_wn_step = 1
+		if _wn_role == "host":
+			world.net.host("f16")
+			world.net.running_mission = String(Sim.mission)
+		else:
+			world.net.join("127.0.0.1", "f16")
+		print("[smokenet] %s up, in %s" % [_wn_role, String(Sim.mission)])
+		# two cars gone before the other machine is even here
+		if _wn_role == "host":
+			_wn_town()
+			_wn_cars(2, 0)
+	for c in Effects.SMOKE.all:
+		if is_instance_valid(c) and not _wn_seen.has(c.get_instance_id()):
+			_wn_seen[c.get_instance_id()] = true
+			var on: Variant = c._on.get_ref() if c._on != null else null
+			print("[smokenet] %s: column size %.1f at (%.0f, %.0f, %.0f) off %s" % [_wn_role, c.size, c.global_position.x,
+				c.global_position.y, c.global_position.z, "the ground" if on == null else (on as Node).get_class() + " " + String(on.name)])
+	if world.net.roster.size() <= 1:
+		if _wn_step > 1:
+			print("[smokenet] %s: the other has gone" % _wn_role)
+			world.get_tree().quit()
+		return
+	_wn_t += delta
+	if _wn_t > 20.0 and not has_meta("tally"):
+		set_meta("tally", true)
+		_wn_tally()
+	if _wn_role != "host":
+		_wn_step = 2
+		if _wn_t > 5.0 and not has_meta("town"):
+			set_meta("town", true)
+			_wn_town()
+		if _wn_t - _wn_said > 4.0:
+			_wn_said = _wn_t
+			print("[smokenet] join t=%.0f ai=%d wings and bits=%d" % [_wn_t, world.net.ai_ghosts.size(), _pc_debris().size()])
+		return
+	if _wn_step == 1 and _wn_t > 6.0:
+		_wn_step = 2
+		var a := AIPlane.new()
+		a.setup("c130" if JetSpec.ids().has("c130") else String(JetSpec.ids()[0]))
+		a.team = 1
+		a.name = "Doomed"
+		world.add_child(a)
+		a.global_position = Vector3(600.0, Sim.height_at(600.0, 800.0) + 350.0, 800.0)
+		a.linear_velocity = -a.global_transform.basis.z * 120.0
+		set_meta("a", weakref(a))
+	elif _wn_step == 2 and _wn_t > 8.0:
+		_wn_step = 3
+		var a2: Variant = (get_meta("a") as WeakRef).get_ref()
+		if a2 != null:
+			print("[smokenet] host: the AI aeroplane shot down at (%.0f, %.0f, %.0f)" % [a2.global_position.x, a2.global_position.y, a2.global_position.z])
+			(a2 as Aircraft).explode(false)
+	elif _wn_step == 3 and _wn_t > 10.0:
+		_wn_step = 4
+		_wn_cars(2, 2)
+		var kinds := {}
+		for z in world.get_tree().get_nodes_in_group("zones"):
+			for x in z.assets:
+				if is_instance_valid(x) and bool(x.alive) and not kinds.has(x is Tank):
+					kinds[x is Tank] = true
+					print("[smokenet] host: %s destroyed at (%.0f, %.0f, %.0f)" % ["a tank" if x is Tank else "a " + String(x.kind), x.global_position.x,
+						x.global_position.y, x.global_position.z])
+					x.apply_damage(1e6)
+		print("[smokenet] host: %d kinds of asset" % kinds.size())
+	elif _wn_step == 4 and _wn_t > 12.0:
+		_wn_step = 5
+		var p: Aircraft = world.player
+		if is_instance_valid(p):
+			p.freeze = false
+			p.global_position = Vector3(900.0, Sim.height_at(900.0, 900.0) + 250.0, 900.0)
+			p.linear_velocity = Vector3(0, 0, -120.0)
+			print("[smokenet] host: its own aircraft shot down")
+			p.explode(false)
+			set_meta("p", weakref(p))
+			p.tree_exiting.connect(func() -> void: print("[smokenet] host: it went at %s, %.0f m over the ground, %.1f s after; %d columns" % [
+				str(p.global_position.round()), p.global_position.y - Sim.height_at(p.global_position.x, p.global_position.z), p._wreck_t, _pc_columns()]))
+	elif _wn_step == 5 and _wn_t > float(get_meta("say", 13.0)) and _wn_t < 30.0:
+		set_meta("say", _wn_t + 1.5)
+		var q: Variant = (get_meta("p") as WeakRef).get_ref() if has_meta("p") else null
+		print("[smokenet] host: it is %s" % ("gone" if q == null else "at %.0f m over the ground, doing %.0f m/s" % [
+			q.global_position.y - Sim.height_at(q.global_position.x, q.global_position.z), q.linear_velocity.length()]))
+	elif _wn_step == 5 and _wn_t > 30.0:
+		world.net.leave()
+		world.get_tree().quit()
+#endregion
+
+
+#region --carnet
+## The street's cars from both ends: a tanker holed and cars run over and shot
+## before the other machine joins, and after; a tanker holed, lit and gone up
+## from the joining end; a car driven off and left. Both print the same
+## `[cars]` lists. Then each leaves, starts by itself, and says whether
+## anything of the match came with it.
+##   --preset=free:f16 --carnet=host     then     --preset=free:f16 --carnet=join
+var _cn_role := ""
+var _cn_t := 0.0
+var _cn_step := 0
+var _cn_balls := {}
+var _cn_wall := 0
+var _cn_town: TownSet = null
+
+func _cn_up() -> void:
+	# the town with the most tankers in it
+	var best := -1
+	var most := -1
+	for i in world.scenery.sites.size():
+		var ts: TownSet = world.street_fight.town_set(i)
+		var n: int = _cn_cars(ts, true).size() if ts != null else -1
+		if n > most:
+			most = n
+			best = i
+		if most >= 3:
+			break
+	world.street_fight._town_tick = 1.0e9
+	_cn_town = world.street_fight.town_set(best)
+	print("[carnet] %s: town %s, %d tankers, %d cars" % [_cn_role, _cn_town.key(), most, _cn_cars(_cn_town, false).size()])
+
+## The whole ones in `ts`, in a fixed order: tankers, or the others.
+func _cn_cars(ts: TownSet, wet: bool) -> Array:
+	return ts._cars.filter(func(m: Variant) -> bool:
+		return TownSet._drivable(m) and not (m as Node).has_meta("pristine") \
+			and (String(((m as Node).get_meta("street_car") as Array)[0]) == "tanker") == wet)
+
+func _cn_box(m: Node) -> int:
+	return int(((m.get_meta("street_car") as Array)[3] as PackedInt32Array)[0])
+
+func _cn_shoot_tanker(m: MeshInstance3D) -> TankerLoad:
+	var at: Vector3 = m.to_global(Vector3(StreetCars.TANK_R.x, StreetCars.TANK_AT.y - 0.3, StreetCars.TANK_AT.z))
+	var dir: Vector3 = -m.global_transform.basis.x
+	var was: Array = TankerLoad.leaking.duplicate()
+	TankerLoad.parked_shot(world, _cn_box(m), at, dir, null)
+	for l in TankerLoad.leaking:
+		if not was.has(l):
+			return l
+	print("[carnet] %s: FAILED, no leak" % _cn_role)
+	return null
+
+func _cn_shoot_car(m: MeshInstance3D) -> void:
+	var bb: AABB = m.mesh.get_aabb()
+	var nose: Vector3 = m.to_global(Vector3(0.0, 0.7, bb.position.z))
+	for i in 4:
+		TownSet.prop_shot(_cn_box(m), nose, m.global_transform.basis.z, 30.0)
+	for g in m.get_children():
+		if g.has_meta("pane"):
+			for p in TownSet.panes.duplicate():
+				if is_same(p[0], g):
+					TownSet.glass_hit((p[1] as Vector3) - (p[2] as Vector3) * 0.2, (p[1] as Vector3) + (p[2] as Vector3) * 0.2)
+			break
+
+func _cn_crush(kinds: Array) -> void:
+	for id in _cn_town._breaks.keys():
+		var e: Array = _cn_town._breaks[id]
+		if kinds.has(e[1]) and is_instance_valid(e[0]) and not (e[0] as Node).has_meta("pristine") \
+				and not (e[0] as Node).has_meta("shots"):
+			TownSet.crush(Obstacles.centre_of(id) + Vector3(0, 0.4, 0), 0.5, Vector3(0, 0, 8.0))
+			return
+
+func _cn_tally() -> void:
+	var rows: Array = []
+	for k in CarWreck.told:
+		var m: Variant = CarWreck._whose.get(k)
+		rows.append("%s stage %d, %s" % [str(k), CarWreck.told[k], "none here" if not is_instance_valid(m) \
+			else ("flat" if m.has_meta("flat") else ("hurt" if m.has_meta("pristine") else "WHOLE"))])
+	for k in CarWreck.shots:
+		var m: Variant = CarWreck._whose.get(k)
+		if not is_instance_valid(m):
+			for x in _cn_town._cars:
+				if is_instance_valid(x) and CarWreck._name_of(x) == k:
+					m = x
+		var glass := 0
+		if is_instance_valid(m):
+			for g in m.get_children():
+				glass += 1 if g.has_meta("pane") else 0
+		rows.append("%s shot %d, %s done, %d panes left" % [str(k), CarWreck.shots[k].size(),
+			str(m.get_meta("shots", {}).size()) if is_instance_valid(m) else "none here", glass])
+	for key in CarSync.LOOSE.all:
+		var e: Dictionary = CarSync.LOOSE.all[key]
+		var t: Tank = CarSync.LOOSE._car(e)
+		var still: bool = CarSync.LOOSE._parked_as(e) != null
+		rows.append("%s loose: %s%s" % [key, "no car" if t == null else "%s %s at (%.0f, %.0f), %d holes%s" % [t.kind,
+			"whole" if t.alive else "wreck", t.global_position.x, t.global_position.z,
+			t.cargo.holes.size() if t.cargo != null and t.alive else 0,
+			", burning" if t.cargo != null and t.alive and t.cargo.burning else ""],
+			", AND STILL PARKED" if still else ""])
+		if t != null and t.cargo != null:
+			print("[carnet] %s: %s %.0f litres left" % [_cn_role, key, t.cargo.litres])
+	rows.append("%d walls, crates and the like standing" % _cn_town._breaks.values().filter(
+		func(b: Array) -> bool: return b[1] != "car" and b[1] != "truck").size())
+	rows.append("%d fireballs seen" % _cn_balls.size())
+	rows.append("%d cars being driven by others" % world.net.veh_ghosts.values().filter(func(g: Variant) -> bool: return is_instance_valid(g)).size())
+	rows.sort()
+	for r in rows:
+		print("[cars] %s" % r)
+
+func _tick_carnet(delta: float) -> void:
+	if world.net == null:
+		return
+	for n in world.get_children():
+		if n is TankerLoad.Fireball:
+			_cn_balls[n.get_instance_id()] = true
+	if _cn_step == 0:
+		_cn_step = 1
+		if _cn_role == "host":
+			world.net.host("f16")
+			world.net.running_mission = String(Sim.mission)
+			_cn_up()
+			_cn_shoot_tanker(_cn_cars(_cn_town, true)[0])
+			_cn_shoot_car(_cn_cars(_cn_town, false)[0])
+			_cn_crush(["car"])
+			_cn_crush(["wall", "crates", "stack"])
+		else:
+			world.net.join("127.0.0.1", "f16")
+		print("[carnet] %s up" % _cn_role)
+		return
+	if _cn_step < 90 and world.net.roster.size() <= 1:
+		return
+	_cn_t += delta
+	var host: bool = _cn_role == "host"
+	var due: Callable = func(step: int, at: float) -> bool:
+		if _cn_step == step and _cn_t > at:
+			_cn_step = step + 1
+			_cn_t = at
+			return true
+		return false
+	if host:
+		if due.call(1, 12.0):
+			_cn_shoot_car(_cn_cars(_cn_town, false)[3])
+			_cn_crush(["car"])
+			_cn_crush(["wall", "crates", "stack"])
+		if due.call(2, 13.0):
+			# into one, along the street a bit, and out
+			var t: Tank = world.crew.free_street_car(_cn_cars(_cn_town, false)[6])
+			set_meta("drove", t)
+			world.crew.enter_tank(t)
+		if due.call(3, 16.0):
+			var t: Tank = get_meta("drove")
+			t.global_position += t.global_transform.basis.x * 9.0
+			t.damage_fx.dent_local(Vector3(0.0, 0.6, t.bounds.position.z), Vector3(0, 0, 1), 14.0, true)
+		if due.call(4, 19.0):
+			world.crew.leave_tank()
+	else:
+		if due.call(1, 6.0):
+			_cn_up()
+		if due.call(2, 10.0):
+			set_meta("wet", _cn_shoot_tanker(_cn_cars(_cn_town, true)[0]))
+		if due.call(3, 14.0):
+			(get_meta("wet") as TankerLoad).light(null, Vector2(2.0, 2.0))
+		if _cn_step == 4:
+			_cn_step = 5
+		for id in world.net.veh_ghosts:
+			var g: Variant = world.net.veh_ghosts[id]
+			if is_instance_valid(g) and not has_meta("saw"):
+				set_meta("saw", true)
+				var twins := 0
+				for v in world.get_tree().get_nodes_in_group("vehicles"):
+					if v != g and v is Tank and not v.is_queued_for_deletion() \
+							and (v as Node3D).global_position.distance_to((g as Node3D).global_position) < 6.0:
+						twins += 1
+				print("[carnet] join: his %s is being driven here, %d others on the same spot" % [(g as Tank).kind, twins])
+	if due.call(5, 26.0):
+		_cn_tally()
+		_cn_wall = Time.get_ticks_msec()
+		_cn_step = 90
+	if _cn_step == 90 and Time.get_ticks_msec() - _cn_wall > 9000:
+		_cn_step = 91
+		_cn_alone()
+
+## Out of the match and into one of his own.
+func _cn_alone() -> void:
+	var gone: bool = world.net.roster.size() <= 1
+	world.net.leave()
+	var bad: Array = []
+	var clean: Callable = func(when: String) -> void:
+		if CarWreck.told.size() + CarWreck.shots.size() + CarSync.LOOSE.all.size() + CarSync.out.size() \
+				+ DamageSync.out.size() + CarSync.history.size() > 0:
+			bad.append("something of the match kept %s" % when)
+	clean.call("on leaving")
+	world._start("f16", "free")
+	for i in 60:
+		await world.get_tree().physics_frame
+	_cn_up()
+	for i in 60:
+		await world.get_tree().physics_frame
+	var hurt := 0
+	for t in TownSet.live:
+		for m in t.get_children():
+			if m is MeshInstance3D and (m.has_meta("pristine") or m.has_meta("flat")):
+				hurt += 1
+	if hurt > 0:
+		bad.append("%d cars and props damaged at the start" % hurt)
+	var loose := 0
+	for v in world.get_tree().get_nodes_in_group("vehicles"):
+		if v is Tank and (v as Tank).is_civil() and not v.is_queued_for_deletion():
+			loose += 1
+	if loose > 0:
+		bad.append("%d loose cars left over" % loose)
+	# and it all still works
+	_cn_shoot_car(_cn_cars(_cn_town, false)[0])
+	_cn_crush(["car"])
+	var balls: int = _cn_balls.size()
+	var tl := _cn_shoot_tanker(_cn_cars(_cn_town, true)[0])
+	tl.light(null, Vector2(0.5, 0.5))
+	for i in 150:
+		await world.get_tree().physics_frame
+	if tl.tank.alive or _cn_balls.size() != balls + 1:
+		bad.append("a tanker lit by himself did not go up")
+	clean.call("after playing alone")
+	for b in bad:
+		print("[carnet] %s alone: %s" % [_cn_role, b])
+	print("[carnet] %s alone (other gone first: %s): %s" % [_cn_role, str(gone), "ok" if bad.is_empty() else "FAILED"])
+	world.get_tree().quit()
 #endregion
 
 

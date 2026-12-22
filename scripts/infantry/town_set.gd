@@ -195,9 +195,39 @@ static func crush(at: Vector3, r: float, push: Vector3) -> int:
 			var id: int = Obstacles.hit(at, r)
 			if id < 0 or not t._breaks.has(id):
 				break
+			t._say_crushed(id, push)
 			t._smash(id, push)
 			n += 1
 	return n
+
+## Said to every other machine: what drives over it there is only a picture.
+func _say_crushed(id: int, push: Vector3) -> void:
+	if not DamageSync.live():
+		return
+	var e: Array = _breaks[id]
+	if e[1] == "car" or e[1] == "truck":
+		if is_instance_valid(e[0]):
+			CarWreck._tell(e[0], 4)
+		return
+	var c: Vector3 = Obstacles.centre_of(id)
+	DamageSync.push(["s", key(), Vector2(c.x - centre.x, c.z - centre.y), push])
+
+static func crush_remote(town: String, off: Vector2, push: Vector3) -> void:
+	for t in live:
+		if is_instance_valid(t) and (t as TownSet).key() == town:
+			var id: int = (t as TownSet)._prop_at_off(off)
+			if id >= 0:
+				(t as TownSet)._smash(id, push)
+			return
+
+## The prop's box standing `off` from the middle of the town, or -1.
+func _prop_at_off(off: Vector2) -> int:
+	var want := Vector2(centre.x + off.x, centre.y + off.y)
+	for id in _breaks:
+		var c: Vector3 = Obstacles.centre_of(int(id))
+		if Vector2(c.x, c.z).distance_squared_to(want) < 0.01:
+			return int(id)
+	return -1
 
 ## How much shooting each kind of clutter takes before it comes apart: a
 ## crate a third of a magazine of 5.56, a garden wall a couple of magazines.
@@ -216,6 +246,11 @@ static func prop_shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 	for t in live:
 		if is_instance_valid(t) and (t as TownSet)._breaks.has(id):
 			var ts: TownSet = t
+			var en: Array = ts._breaks[id]
+			if en[1] == "car" or en[1] == "truck":
+				if is_instance_valid(en[0]):
+					CarWreck.shot(en[0], at, dmg)
+				return true
 			if DamageSync.live():
 				var c: Vector3 = Obstacles.centre_of(id)
 				DamageSync.push(["p", ts.key(), Vector2(c.x - ts.centre.x, c.z - ts.centre.y),
@@ -230,23 +265,14 @@ static func prop_remote(town: String, off: Vector2, rel: Vector3, dir: Vector3, 
 		if not is_instance_valid(t) or (t as TownSet).key() != town:
 			continue
 		var ts: TownSet = t
-		var want := Vector2(ts.centre.x + off.x, ts.centre.y + off.y)
-		for id in ts._breaks:
-			var c: Vector3 = Obstacles.centre_of(int(id))
-			if Vector2(c.x, c.z).distance_squared_to(want) < 0.01:
-				ts._prop_hit(int(id), c + rel, dir, dmg)
-				return
+		var id: int = ts._prop_at_off(off)
+		if id >= 0:
+			ts._prop_hit(id, Obstacles.centre_of(id) + rel, dir, dmg)
+		return
 
 func _prop_hit(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 	var entry: Array = _breaks[id]
 	var kind: String = entry[1]
-	if kind == "car" and is_instance_valid(entry[0]):
-		# a car takes it in its panels: a round into the front or the back
-		# springs its bonnet or its boot lid in the end (`CarLids`)
-		var lids: Node = (entry[0] as Node).get_node_or_null("Lids")
-		if lids is CarLids:
-			(lids as CarLids).kick(at, dmg)
-		return true
 	if not PROP_HP.has(kind) or not is_instance_valid(entry[0]):
 		return false
 	var mi: MeshInstance3D = entry[0]
@@ -402,7 +428,7 @@ func undermine(at: Vector3, r: float, reach: float) -> void:
 		if mi == null or not meshes.has(mi):
 			continue
 		var p: Vector3 = mi.global_position
-		if Vector2(p.x - at.x, p.z - at.z).length() > r * 1.1 + 0.5:
+		if Vector2(p.x - at.x, p.z - at.z).length() > Craters.takes(r):
 			continue
 		for id in _box_mesh.keys():
 			if (_box_mesh[id] as Array)[0] == mi:
@@ -517,6 +543,7 @@ func flatten(at: Vector3, r: float) -> int:
 		shatter_on(mi, false)
 		if cars.has(mi):
 			# a car is a car still, burnt and pressed down (`CarWreck`)
+			CarWreck._tell(mi, 5)
 			CarWreck.make(mi, "pressed", p - at)
 			continue
 		# pressed into its own footprint, and thrown a little out of true
@@ -561,7 +588,7 @@ func settle_flat(at: Vector3, reach: float, drop: Callable, gone: float) -> void
 ## Not on a ramp up to a road bridge, and not under a deck lower than `over`:
 ## a bridge is not in the obstacle field, so a car was parked across the foot
 ## of the ramp and a market stall stood up through the deck.
-func _room(x: float, z: float, r: float, over := ROOM_OVER) -> bool:
+func _room(x: float, z: float, r: float, over := ROOM_OVER, holes := true) -> bool:
 	# Not on ground somebody else needs bare: a race's course through the
 	# town. Dressed for a street fight, the carriageway had cars and lorries
 	# abandoned across it, a wall, sandbags and fuel drums, and the whole
@@ -570,7 +597,7 @@ func _room(x: float, z: float, r: float, over := ROOM_OVER) -> bool:
 		return false
 	# Not in a crater: what stood there went with the ground, and a town set
 	# up again as you come back to it does not put it back (`Craters`).
-	if Craters.in_any(x, z, r):
+	if holes and Craters.in_any(x, z, r):
 		return false
 	var g: float = _ground(x, z)
 	if Sim.roads.bridge_headroom(x, z, r, g) < over:
@@ -634,13 +661,58 @@ const DEEP := 0.7
 const NEED := {"car": 3.4, "truck": 5.0, "army": 4.4, "bus": 6.4, "container": 4.6, "stall": 2.6, "small": 1.6,
 	"tree": 1.6}
 
+## What has been put down where there is a crater now: [node, ...] and the
+## boxes with it, taken away again once the town is up (`_swallow`).
+##
+## A place in a crater was passed over instead, and the dice that would have
+## been thrown for what stood there were not: everything after it came out as
+## something else. A town left and come back to was another town, and one
+## built after the shelling on one machine was not the one another machine had
+## been standing in.
+var _in_holes: Array = []
+
 func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
+	var kids: int = get_child_count()
+	var boxes: int = _boxes.size()
+	if not _prop_at(kind, x_in, z_in, yaw):
+		return false
+	var x: float = centre.x + _snap(x_in - centre.x)
+	var z: float = centre.y + _snap(z_in - centre.y)
+	# (what a player puts up himself is put where he says, and is never taken)
+	if self is BuildSet or not Craters.took(x, z):
+		return true
+	var nodes: Array = []
+	for i in range(kids, get_child_count()):
+		var n := get_child(i) as Node3D
+		if n != null:
+			n.visible = false
+			nodes.append(n)
+	_in_holes.append([nodes, _boxes.slice(boxes)])
+	return false
+
+func _swallow() -> void:
+	for h in _in_holes:
+		for id in h[1]:
+			Obstacles.remove(int(id))
+			_breaks.erase(int(id))
+			_box_mesh.erase(int(id))
+			TankerLoad.parked.erase(int(id))
+		for n in h[0]:
+			if not is_instance_valid(n):
+				continue
+			if n is MeshInstance3D:
+				_cars.erase(n)
+				shatter_on(n, false)
+			(n as Node).free()
+	_in_holes.clear()
+
+func _prop_at(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 	# On a grid point of the route survey, always. Something lying between two
 	# of them is something the AI cannot see is there.
 	var x: float = centre.x + _snap(x_in - centre.x)
 	var z: float = centre.y + _snap(z_in - centre.y)
 	var need: float = NEED.get(kind, 2.5)
-	if not _room(x, z, need):
+	if not _room(x, z, need, ROOM_OVER, false):
 		return false
 	var at := Vector3(x, _seat(x, z, need * 0.45), z)
 	var st := MeshKit.begin()
@@ -712,12 +784,19 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			# this one is laid out as it was)
 			_rng.randi()
 			var lp: Color = tones[_rng.randi() % tones.size()]
-			_place_mesh(at, yaw, StreetCars.lorry(lp, StreetCars.lorry_box(lp), faction))
-			CarLids.attach(_last_mesh, "lorry", lp)
+			# one in five or so has a tank of petrol on the back (`TankerLoad`);
+			# by where it stands, as the army's crates are, and not one a
+			# player has put up himself
+			var wet: bool = not (self is BuildSet) \
+				and absi(hash(Vector2i(roundi(at.x * 4.0) + 7, roundi(at.z * 4.0) + 3))) % 100 < 22 \
+				and _room(x, z, 6.4, ROOM_OVER, false)
+			var lstyle: String = "tanker" if wet else "lorry"
+			_place_mesh(at, yaw, StreetCars.lorry(lp, StreetCars.lorry_box(lp), faction, true, true, false, wet))
+			CarLids.attach(_last_mesh, lstyle, lp)
 			_glaze_prop(_last_mesh, StreetCars.prop_glazing("lorry"), "lorry|prop")
 			var lids_l: CarLids = _last_mesh.get_node_or_null("Lids") as CarLids if is_instance_valid(_last_mesh) else null
 			var lids_ids := PackedInt32Array()
-			for sb in StreetCars.lorry_solids():
+			for sb in (StreetCars.tanker_solids() if wet else StreetCars.lorry_solids()):
 				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
 				var lid_id: int = _boxes[_boxes.size() - 1]
 				lids_ids.append(lid_id)
@@ -728,9 +807,11 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 						if lids_l != null:
 							lids_l.gate = lid_id
 			if is_instance_valid(_last_mesh):
-				StreetCars.lorry_slots(_last_mesh)
+				StreetCars.lorry_slots(_last_mesh, StreetCars.cab_shift(lstyle), wet)
 				# and, as a car is, it can be got into and driven away
-				_last_mesh.set_meta("street_car", ["lorry", lp, faction, lids_ids])
+				_last_mesh.set_meta("street_car", [lstyle, lp, faction, lids_ids])
+				if wet:
+					Effects.TANKER_LOAD.park(_last_mesh, lids_ids)
 				_cars.append(_last_mesh)
 		"army":
 			# one of the army's own, left where it stopped
@@ -920,7 +1001,12 @@ func _barrels() -> void:
 		var z: float = centre.y + _snap(brng.randf_range(-HALF + 10.0, HALF - 10.0))
 		# in twos and threes, against something, as they are left
 		var group: int = 1 + brng.randi() % 3
-		if not _room(x, z, 1.4):
+		if not _room(x, z, 1.4, ROOM_OVER, false):
+			continue
+		if Craters.in_any(x, z, 1.4):
+			# gone with the ground; the numbers of the rest stay theirs
+			for k in group:
+				barrels.append(null)
 			continue
 		for k in group:
 			var bx: float = x + (k % 2) * 0.68
@@ -1120,6 +1206,9 @@ func furnish_next() -> bool:
 
 ## Opening a building of the outskirts, not of the arena (`open_near`).
 var _opening_out := false
+## Its floors one at a time (`BuildingShell.build_interior`); off for a check
+## that it comes out the same either way.
+static var staged := true
 
 ## Whether hollowed entry `h` is one of the outskirts': out past the street
 ## fight's arena, where its men have no grid to walk.
@@ -1177,7 +1266,6 @@ func _hollow(id: int) -> void:
 	# its walls in the style the block was drawn in
 	var sty: Color = scenery.block_style(c) if scenery.has_method("block_style") \
 		else Facade.style_of(c.x, c.z)
-	var wall_mat: Material = Facade.wall_material(sty)
 	# where the stairs go up, and the lift, if this one is to be gone into
 	var crng := RandomNumberGenerator.new()
 	crng.seed = hash(Vector2i(roundi(c.x * 2.0), roundi(c.z * 2.0)))
@@ -1187,6 +1275,12 @@ func _hollow(id: int) -> void:
 		plan = BuildingShell.plan_core(half, mini(floors_up, BuildingShell.INSIDE_FLOORS), crng)
 	var keep_clear: Array = BuildingShell.plan_spans(plan)
 	var o := Vector3(c.x, g_lo, c.z)
+	# (the block over it, lifted: its floors as `BuildingShell.setup` counts them)
+	var over_h: float = Obstacles.height_of(id)
+	var wall_mat: Material = Facade.wall_material(sty, Scenery.TOWN_ROOFS[clampi(kind, 0, 2)],
+		Vector3(half.x, over_h * 0.5, half.y), Obstacles.centre_of(id).y - g_lo,
+		over_h / float(maxi(1, roundi(over_h / STOREY))))
+	var office: bool = Facade.style_index(sty) == Facade.GLASS
 	var top: float = g_hi + STOREY + 0.15 - g_lo      # into the block above
 	var sill: float = g_hi + 1.0 - g_lo
 	var lintel: float = g_hi + DOOR_H - g_lo
@@ -1274,11 +1368,19 @@ func _hollow(id: int) -> void:
 		# windows every so often along the rest of it
 		var pitch: float = 5.5
 		var k_n: int = int((run * 2.0 - 3.0) / pitch)
+		var wh := 0.8
+		var gap_w := 1.9
+		if office:
+			# one to a bay, as on the floors over it
+			pitch = Facade.window_pitch(sty)
+			k_n = int((run * 2.0 - 2.0) / pitch) - 1
+			wh = BuildingShell.OFFICE_HALF
+			gap_w = wh + 0.15
 		for k in k_n + 1:
 			var wu: float = (float(k) - float(k_n) * 0.5) * pitch
 			var room := true
 			for cut in cuts:
-				if absf(wu - float(cut[0])) < float(cut[1]) + 1.9:
+				if absf(wu - float(cut[0])) < float(cut[1]) + (gap_w if float(cut[2]) <= 0.0 or not office else 0.0):
 					room = false
 			# not where the partition across the middle meets this wall: a
 			# window was cut there with the stud wall standing in the middle
@@ -1286,15 +1388,15 @@ func _hollow(id: int) -> void:
 			if parted and along_x == long_x and absf(wu) < 0.8 + PARTITION_T + 0.6:
 				room = false
 			for hs in held:
-				if wu + 0.8 > float(hs[0]) and wu - 0.8 < float(hs[1]):
+				if wu + wh > float(hs[0]) and wu - wh < float(hs[1]):
 					room = false
 			# nor where another building stands against this wall
 			if room:
 				var wc: Vector3 = a_l * wu + n_l * off + Vector3(0, (sill + lintel) * 0.5, 0)
 				if Obstacles.segment(o + bs * (wc - n_l * 1.0), o + bs * (wc + n_l * 1.5)) < 1.0:
 					room = false
-			if room and absf(wu) < run - 1.8:
-				cuts.append([wu, 0.8, sill])
+			if room and absf(wu) < run - (1.0 if office else 1.8):
+				cuts.append([wu, wh, sill])
 		cuts.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 		var from: float = -run
 		for cut in cuts:
@@ -1332,7 +1434,7 @@ func _hollow(id: int) -> void:
 	add_child(mi)
 	mi.global_transform = Transform3D(bs, o)
 	for pn in panes_here:
-		_pane(mi, o, bs, float(pn[0]), float(pn[1]), float(pn[2]), lintel, pn[3], pn[4])
+		_pane(mi, o, bs, float(pn[0]), float(pn[1]), float(pn[2]), lintel, pn[3], pn[4], office)
 	for df in door_frames:
 		Door.hang(self, df[0], df[1], df[2])
 	door_frames.clear()
@@ -1345,7 +1447,7 @@ func _hollow(id: int) -> void:
 	# the floors above, to be gone into: stairs, rooms, windows, a lift
 	if not plan.is_empty():
 		var t0: int = Time.get_ticks_usec()
-		shell.build_interior()
+		shell.build_interior(_opening_out and staged)
 		var spent: int = Time.get_ticks_usec() - t0
 		stats["interior_us"] = int(stats.get("interior_us", 0)) + spent
 		stats["interior_worst_us"] = maxi(int(stats.get("interior_worst_us", 0)), spent)
@@ -1427,11 +1529,7 @@ static var panes: Array = []
 static var _glass_mat: StandardMaterial3D = null
 
 func _pane(floor_mi: Node3D, o: Vector3, bs: Basis, u: float, hw: float, sill: float,
-		lintel: float, along: Vector3, off: Vector3) -> void:
-	if _glass_mat == null:
-		_glass_mat = MeshKit.mat(Color(0.55, 0.68, 0.74, 0.32), 0.05, 0.6)
-		_glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_glass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		lintel: float, along: Vector3, off: Vector3, office := false) -> void:
 	var hh: float = (lintel - sill) * 0.5
 	var mid_l: Vector3 = off + along * u + Vector3(0, sill + hh, 0)
 	var is_x: bool = absf(along.x) > 0.5
@@ -1439,7 +1537,7 @@ func _pane(floor_mi: Node3D, o: Vector3, bs: Basis, u: float, hw: float, sill: f
 	bm.size = Vector3(hw * 2.0, hh * 2.0, 0.02) if is_x else Vector3(0.02, hh * 2.0, hw * 2.0)
 	var mi := MeshInstance3D.new()
 	mi.mesh = bm
-	mi.material_override = _glass_mat
+	mi.material_override = glass_material(office)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.name = "Pane"
 	floor_mi.add_child(mi)
@@ -1448,7 +1546,16 @@ func _pane(floor_mi: Node3D, o: Vector3, bs: Basis, u: float, hw: float, sill: f
 	panes.append([mi, o + bs * mid_l, n_w, (bs * along).normalized(), hw, hh])
 
 ## The glass the windows are glazed with.
-static func glass_material() -> StandardMaterial3D:
+static var _office_glass: StandardMaterial3D = null
+
+static func glass_material(office := false) -> StandardMaterial3D:
+	if office:
+		# tinted, as an office block's is drawn from far off
+		if _office_glass == null:
+			_office_glass = MeshKit.mat(Color(0.09, 0.12, 0.15, 0.62), 0.08, 0.2)
+			_office_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_office_glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+		return _office_glass
 	if _glass_mat == null:
 		_glass_mat = MeshKit.mat(Color(0.55, 0.68, 0.74, 0.32), 0.05, 0.6)
 		_glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1478,7 +1585,15 @@ static func glass_hit(a: Vector3, b: Vector3) -> void:
 		var q: Vector3 = a.lerp(b, t) - c
 		var up: Vector3 = p[6] if p.size() > 6 else Vector3.UP
 		if absf(q.dot(p[3])) <= float(p[4]) and absf(q.dot(up)) <= float(p[5]):
+			CarWreck.pane_shot(p[0])
 			_shatter(i)
+
+## Pane `g` broken, wherever it is in the list.
+static func pane_gone(g: Node) -> void:
+	for i in panes.size():
+		if is_same(panes[i][0], g):
+			_shatter(i)
+			return
 
 ## Everything glazed within `r` of a blast goes.
 static func glass_blast(at: Vector3, r: float) -> void:
@@ -1551,6 +1666,7 @@ func _glaze_prop(mi: MeshInstance3D, quads: Array, which: String) -> void:
 		var q: Array = quads[i]
 		var g := MeshInstance3D.new()
 		g.name = "Pane"
+		g.set_meta("pane", i)
 		g.mesh = StreetCars.pane_mesh("%s|%d" % [which, i], q)
 		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.add_child(g)
@@ -2313,6 +2429,9 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 	# after everything else, so the rest of the town comes out as it always
 	# did -- and the same drums, in the same order, on every machine.
 	await _barrels()
+	if not is_inside_tree():
+		return
+	_swallow()
 	# Last, so that a door is only cut where nothing has been stood in front
 	# of it: the ground floors of the buildings themselves.
 	await _open_buildings()

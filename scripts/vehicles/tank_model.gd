@@ -441,8 +441,8 @@ func _build_car(ch: Dictionary) -> void:
 	var kd: Dictionary = VehicleSpec.KINDS[tank.kind]
 	var style: String = String(kd.get("style", "saloon"))
 	var paint: Color = tank.paint if tank.paint.a > 0.0 else Color(kd["hull"])
-	if style == "lorry":
-		_build_lorry(paint)
+	if StreetCars.cab_over(style):
+		_build_lorry(paint, style)
 		return
 	var d: Dictionary = StreetCars.dims(style)
 	var wb: float = float(ch.get("wb", d["wb"]))
@@ -528,16 +528,15 @@ func _build_car(ch: Dictionary) -> void:
 ## on six wheels, the front pair steering, and its driver up in the cab over
 ## the engine. Its engine and its load have their places marked
 ## (`StreetCars.lorry_slots`).
-func _build_lorry(paint: Color) -> void:
-	var style := "lorry"
+func _build_lorry(paint: Color, style := "lorry") -> void:
 	var d: Dictionary = StreetCars.dims(style)
 	var bmi := MeshKit.mi(StreetCars.lorry(paint, StreetCars.lorry_box(paint), tank.faction_look,
-		false, false, true), "Chassis")
+		false, false, true, style == "tanker"), "Chassis")
 	tank.add_child(bmi)
 	CarLids.attach(bmi, style, paint, true)
 	CarPanels.attach(bmi, tank, style, paint)
 	CarParts.attach(bmi, tank, style, paint, tank.faction_look)
-	StreetCars.lorry_slots(bmi)
+	StreetCars.lorry_slots(bmi, StreetCars.cab_shift(style), style == "tanker")
 	var quads: Array = StreetCars.fixed_glazing(style)
 	for i in quads.size():
 		var g := MeshInstance3D.new()
@@ -547,8 +546,9 @@ func _build_lorry(paint: Color) -> void:
 		tank.add_child(g)
 	var drv: float = 1.0 if tank.faction_look == "uk" else -1.0
 	var at: Array = StreetCars.steering.get("%s|%s" % [style, tank.faction_look], [])
+	var cz: float = StreetCars.cab_shift(style).z
 	var sxw := 0.55
-	var eye_z: float = (float(at[2]) + 0.02) if at.size() > 2 else StreetCars.LORRY_CAB_B - 0.6
+	var eye_z: float = (float(at[2]) + 0.02) if at.size() > 2 else StreetCars.LORRY_CAB_B - 0.6 + cz
 	tank.eye_local = Vector3(drv * sxw, float(d["roof"]) - 0.32, eye_z)
 	if at.size() > 3:
 		var rng := RandomNumberGenerator.new()
@@ -561,20 +561,24 @@ func _build_lorry(paint: Color) -> void:
 		tank.add_child(tank.cockpit)
 	for side in [drv, -drv]:
 		var fig: Node3D = FlightDeck.crew_figure("airline", 1.0, hash(tank.kind) + int(side), true)
-		fig.position = Vector3(side * sxw, 1.28 - 0.08, StreetCars.LORRY_CAB_B - 0.62)
+		fig.position = Vector3(side * sxw, 1.28 - 0.08, StreetCars.LORRY_CAB_B - 0.62 + cz)
 		fig.visible = false
 		tank.add_child(fig)
 		tank.crew.append({"node": fig, "alive": true})
 	var wr: float = d["r"]
 	var tk: float = StreetCars.LORRY_HW - 0.22
-	for zz in StreetCars.LORRY_AXLES:
+	var wet: bool = style == "tanker"
+	for zz in (StreetCars.TANKER_AXLES if wet else StreetCars.LORRY_AXLES):
 		for sx in [-1.0, 1.0]:
 			var w := Node3D.new()
 			w.position = Vector3(sx * tk, wr, float(zz))
 			w.rotation_degrees = Vector3(0, 0, 90)
 			tank.add_child(w)
 			var wst := MeshKit.begin()
-			StreetCars._wheel(wst, Vector3.ZERO, wr, 0.34, sx)
+			StreetCars._wheel(wst, Vector3.ZERO, wr, 0.30 if wet else 0.34, sx)
+			if wet and float(zz) > 0.0:
+				# twin tyres
+				StreetCars._wheel(wst, Vector3(-sx * 0.34, 0.0, 0.0), wr, 0.30, sx)
 			var wm := MeshKit.mi(MeshKit.finish(wst, StreetCars.material()), "Wheel")
 			wm.rotation_degrees = Vector3(0, 0, -90)
 			w.add_child(wm)
@@ -582,7 +586,7 @@ func _build_lorry(paint: Color) -> void:
 				"rest_y": wr, "r": wr, "comp": 0.0, "steer": float(zz) < 0.0})
 	tank._turret = Node3D.new()
 	tank._turret.name = "Turret"
-	tank._turret.position = Vector3(0, float(d["roof"]), (StreetCars.LORRY_CAB_B - StreetCars.LORRY_L * 0.5) * 0.5)
+	tank._turret.position = Vector3(0, float(d["roof"]), (StreetCars.LORRY_CAB_B - StreetCars.LORRY_L * 0.5) * 0.5 + cz)
 	tank.add_child(tank._turret)
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"

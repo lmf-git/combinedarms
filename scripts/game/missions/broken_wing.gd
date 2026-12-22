@@ -89,7 +89,9 @@ func _wreck(at: Vector3) -> void:
 	# (kept on it, so it lives as long as the boxes it put in the field)
 	root.set_meta("kit", k)
 	root.tree_exiting.connect(k.free_all)
+	Effects.spare_player = true
 	Effects.explosion(world, at + Vector3(0, 1.5, 0), 6.0)
+	Effects.spare_player = false
 	Effects.dust(world, at + Vector3(0, 1.0, 0), 5.0)
 
 ## Two of ours, attack helicopters, over the town for the rest of it.

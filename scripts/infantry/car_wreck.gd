@@ -163,6 +163,239 @@ const CRIPPLED_AT := 45.0
 static func track(mi: MeshInstance3D, box_id: int) -> void:
 	cars.append([mi, box_id, 100.0, 0])
 	Obstacles.set_tough(box_id)
+	if not (told.is_empty() and shots.is_empty() and CarSync.LOOSE.all.is_empty()):
+		# a town built, or built again, after it happened
+		_catch_up_soon()
+
+# ---------------------------------------------------- the same on every machine
+## What has become of the parked cars in this match, by town and where each
+## stands in it: {[town, place]: stage}, 1 dented, 2 crippled, 3 burnt out,
+## 4 run over, 5 flattened by something very large.
+##
+## Each machine works out its own blasts, and a car at the edge of one, or in
+## a town the other machine had not built yet, burnt on one screen and stood
+## there whole on the next. So the machine a car gets worse on says so
+## (`DamageSync`, "v"), and it is never better anywhere than it is at its worst.
+static var told := {}
+
+## A parked car's name on every machine: its town, and where it is from the
+## middle of that, to half a metre. Empty if it is not a town's.
+static func _name_of(mi: MeshInstance3D) -> Array:
+	var ts := mi.get_parent() as TownSet
+	if ts == null:
+		return []
+	return [ts.key(), Vector2i(roundi((mi.global_position.x - ts.centre.x) * 2.0),
+		roundi((mi.global_position.z - ts.centre.y) * 2.0))]
+
+static func _tell(mi: MeshInstance3D, stage: int) -> void:
+	if Sim.net == null or not Sim.net.active:
+		return
+	var k: Array = _name_of(mi)
+	if k.is_empty():
+		return
+	_whose[k] = mi
+	if int(told.get(k, 0)) >= stage:
+		return
+	told[k] = stage
+	DamageSync.push(["v", k[0], k[1], stage])
+
+## All of it, for a machine that has just joined or started again.
+static func events() -> Array:
+	var out: Array = []
+	for k in told:
+		out.append(["v", k[0], k[1], told[k]])
+	for k in shots:
+		for s in shots[k]:
+			out.append(["h", k[0], k[1], s[0], s[1]])
+	return out
+
+## What has been shot out of each, the same way: {[town, place]: [[uid,
+## what]]}, `what` [where in its own frame, how hard] for a round into its
+## panels, or [which pane].
+static var shots := {}
+static var _n := 0
+const SHOTS_MAX := 60
+
+## A round into the panels of parked car `mi`: into the front or the back, it
+## springs its bonnet or its boot lid in the end (`CarLids`).
+static func shot(mi: MeshInstance3D, at: Vector3, dmg: float) -> void:
+	_say_shot(mi, [mi.to_local(at), dmg])
+	var lids: Node = mi.get_node_or_null("Lids")
+	if lids is CarLids:
+		(lids as CarLids).kick(at, dmg)
+
+static func pane_shot(g: Variant) -> void:
+	if is_instance_valid(g) and (g as Node).has_meta("pane"):
+		var mi := (g as Node).get_parent() as MeshInstance3D
+		if mi != null and mi.has_meta("street_car"):
+			_say_shot(mi, [int((g as Node).get_meta("pane"))])
+
+static func _say_shot(mi: MeshInstance3D, what: Array) -> void:
+	if not DamageSync.live():
+		return
+	var k: Array = _name_of(mi)
+	if k.is_empty():
+		return
+	_n += 1
+	var uid: int = int(Sim.net.my_id) * 1000000 + _n
+	_keep_shot(k, uid, what)
+	_shots_on(mi)[uid] = true
+	DamageSync.push(["h", k[0], k[1], uid, what])
+
+static func _keep_shot(k: Array, uid: int, what: Array) -> void:
+	if not shots.has(k):
+		shots[k] = []
+	var l: Array = shots[k]
+	for s in l:
+		if s[0] == uid:
+			return
+	l.append([uid, what])
+	if l.size() > SHOTS_MAX:
+		l.pop_front()
+
+## Those already done to `mi`.
+static func _shots_on(mi: MeshInstance3D) -> Dictionary:
+	if not mi.has_meta("shots"):
+		mi.set_meta("shots", {})
+	return mi.get_meta("shots")
+
+static func shot_remote(town: String, place: Vector2i, uid: int, what: Array) -> void:
+	_keep_shot([town, place], uid, what)
+	_catch_up_soon()
+
+static func _play_shots(mi: MeshInstance3D, l: Array) -> void:
+	var seen: Dictionary = _shots_on(mi)
+	for s in l:
+		if seen.has(s[0]):
+			continue
+		seen[s[0]] = true
+		if mi.has_meta("flat"):
+			continue
+		var what: Array = s[1]
+		if what.size() == 1:
+			for g in mi.get_children():
+				if int(g.get_meta("pane", -1)) == int(what[0]) and not g.is_queued_for_deletion():
+					TownSet.pane_gone(g)
+					break
+			continue
+		var lids: Node = mi.get_node_or_null("Lids")
+		if lids is CarLids:
+			(lids as CarLids).kick(mi.to_global(what[0]), float(what[1]))
+
+## Told by another machine.
+static func remote(town: String, place: Vector2i, stage: int) -> void:
+	var key: Array = [town, place]
+	if int(told.get(key, 0)) >= stage:
+		return
+	told[key] = stage
+	_catch_up_soon()
+
+## Which car here each of those is, once it has been found.
+static var _whose := {}
+static var _due := false
+## A town built late puts a car a pace or two over from where it stood on the
+## machine that built it first, or leaves it out, for a crater or a wreck in
+## its place: the nearest within this (half metres) is the one meant.
+const PLACE_OFF := 6.0
+
+## Everything told of, done to the cars here it has not been done to: once for
+## however much has come in, and not to a town still being put up, where the
+## nearest car may not be the one.
+static func _catch_up_soon() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	if _due or tree == null:
+		return
+	_due = true
+	tree.create_timer(0.3, false).timeout.connect(_catch_all)
+
+static func _catch_all() -> void:
+	_due = false
+	# those that have come off the street, first
+	CarSync.LOOSE.settle()
+	var again := false
+	var here := {}                  # every car there is: mesh -> its name
+	for c in cars:
+		if is_instance_valid(c[0]) and not here.has(c[0]):
+			here[c[0]] = _name_of(c[0])
+	for k in _whose:
+		if is_instance_valid(_whose[k]) and not here.has(_whose[k]):
+			here[_whose[k]] = _name_of(_whose[k])
+	var towns := {}
+	for m in here:
+		if (here[m] as Array).is_empty():
+			continue
+		if ((m as Node).get_parent() as TownSet).building:
+			again = true
+			continue
+		if not towns.has(here[m][0]):
+			towns[here[m][0]] = []
+		(towns[here[m][0]] as Array).append([m, here[m][1]])
+	var known: Array = told.keys()
+	for k in shots:
+		if not told.has(k):
+			known.append(k)
+	for k in known:
+		var mi: Variant = _whose.get(k)
+		if not is_instance_valid(mi):
+			# (no two are parked this close: the one a pace off is the one)
+			var off: float = PLACE_OFF
+			for e in towns.get(k[0], []):
+				var d: float = Vector2((e[1] as Vector2i) - (k[1] as Vector2i)).length()
+				if d <= off:
+					off = d
+					mi = e[0]
+			if not is_instance_valid(mi):
+				continue
+			_whose[k] = mi
+		if (mi as Node).is_queued_for_deletion():
+			continue
+		_play_shots(mi, shots.get(k, []))
+		if told.has(k):
+			_catch_up(mi, int(told[k]))
+	if again:
+		_catch_up_soon()
+
+## A new match: nothing has happened to any of them.
+static func forget() -> void:
+	told.clear()
+	shots.clear()
+	_whose.clear()
+
+static func _catch_up(mi: MeshInstance3D, stage: int) -> void:
+	var ts := mi.get_parent() as TownSet
+	if ts != null:
+		ts.scarred = true
+	if stage > 3:
+		if ts == null or mi.has_meta("flat"):
+			return
+		for id in ts._breaks:
+			if is_same((ts._breaks[id] as Array)[0], mi):
+				ts._smash(id, Vector3.ZERO)
+				break
+		if stage == 5:
+			make(mi, "pressed")
+		return
+	var heap := true
+	var worse := false
+	for i in range(cars.size() - 1, -1, -1):
+		var c: Array = cars[i]
+		if not is_instance_valid(c[0]) or c[0] != mi or int(c[3]) >= stage:
+			continue
+		worse = true
+		c[3] = stage
+		c[2] = minf(float(c[2]), CRIPPLED_AT - 1.0 if stage == 2 else DENTED_AT - 1.0)
+		if stage < 3:
+			continue
+		# the town takes it from there (`TownSet._fall_props`)
+		cars.remove_at(i)
+		Obstacles.untough(int(c[1]))
+		Obstacles.break_box(int(c[1]))
+		if heap:
+			heap = false
+			Obstacles._leave_rubble(int(c[1]), 0.35)
+	if worse and stage < 3:
+		TownSet.shatter_on(mi, false)
+		make(mi, "crippled" if stage == 2 else "dented", Vector3.ZERO)
 
 ## A blast at `at` of reach `r` (as `Scenery.damage_area` is given it).
 static func blast(at: Vector3, r: float) -> void:
@@ -186,6 +419,11 @@ static func blast(at: Vector3, r: float) -> void:
 		if hp <= 0.0:
 			# its box out of the field: the town takes it from there, burnt
 			# out on its rims (`TownSet._fall_props`)
+			if TankerLoad.parked.has(id):
+				cars.remove_at(i)
+				TankerLoad.parked_caught(mi.get_tree().current_scene, id, at)
+				continue
+			_tell(mi, 3)
 			cars.remove_at(i)
 			Obstacles.untough(id)
 			Obstacles.break_box(id)
@@ -194,6 +432,7 @@ static func blast(at: Vector3, r: float) -> void:
 		var stage: int = 2 if hp < CRIPPLED_AT else (1 if hp < DENTED_AT else 0)
 		if stage > int(c[3]):
 			c[3] = stage
+			_tell(mi, stage)
 			TownSet.shatter_on(mi, false)
 			make(mi, "crippled" if stage == 2 else "dented", push)
 
@@ -213,25 +452,18 @@ static func _burn(mi: MeshInstance3D) -> void:
 	fire.emitting = true
 	fire.position = top
 	mi.add_child(fire)
-	var smoke := Effects.trail_particles(Color(0.12, 0.12, 0.13), 3.2, 28)
-	smoke.emitting = true
-	smoke.position = top + Vector3(0, 0.6, 0)
-	mi.add_child(smoke)
 	var tree := mi.get_tree()
 	if tree == null:
 		return
+	Effects.SMOKE.rise(tree.current_scene, top, clampf(mi.mesh.get_aabb().size.z / 4.6, 0.8, 1.6), 180.0, mi)
 	# held weakly: a restarted fight frees the wreck long before these go off,
 	# and a lambda holding a freed node errors on being called at all
 	var fire_w: WeakRef = weakref(fire)
-	var smoke_w: WeakRef = weakref(smoke)
 	tree.create_timer(60.0, false).timeout.connect(func() -> void:
 		var f: Object = fire_w.get_ref()
 		if f != null:
 			f.emitting = false)
 	tree.create_timer(180.0, false).timeout.connect(func() -> void:
-		var sm: Object = smoke_w.get_ref()
-		if sm != null:
-			sm.emitting = false
 		var f: Object = fire_w.get_ref()
 		if f != null:
 			f.queue_free())

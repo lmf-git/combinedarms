@@ -6,6 +6,9 @@ static var _puff: GradientTexture2D
 
 ## Soft round sprite. Without a texture every billboard is a hard-edged square,
 ## which is what made the flares look like flying paper.
+const SMOKE := preload("res://scripts/weapons/smoke_column.gd")
+const TANKER_LOAD := preload("res://scripts/vehicles/tanker_load.gd")
+
 static func glow_texture() -> GradientTexture2D:
 	if _glow == null:
 		var g := Gradient.new()
@@ -1036,6 +1039,22 @@ static func splash(world: Node, pos: Vector3, size: float) -> void:
 static var credit: Node = null
 static var spare_team := -1
 static var mute_blast := false
+## A weapon that has its own sums for the player on foot, or a set piece he is
+## only to watch: the blast itself leaves him alone.
+static var spare_player := false
+
+## Everyone on foot: the men, and the player, who is on the radar's list and
+## not on theirs. A blast that asked only for "infantry" -- a tanker going up,
+## a tank, an aeroplane coming down -- went off round him and did nothing.
+static func on_foot(tree: SceneTree) -> Array:
+	var who: Array = tree.get_nodes_in_group("infantry")
+	for n in tree.get_nodes_in_group("walkers"):
+		if is_instance_valid(n) and n.is_in_group("hittable") and not who.has(n):
+			who.append(n)
+	return who
+
+## How big the ball of a burst is drawn against how big it is.
+static var boom_k := 1.0
 
 static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 	if mute_blast or world == null or not world.is_inside_tree():
@@ -1046,15 +1065,16 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 	var was_cause: String = KillFeed.cause
 	if was_cause == "":
 		KillFeed.cause = "explosion"
-	for n in world.get_tree().get_nodes_in_group("infantry"):
-		if not is_instance_valid(n) or not n.has_method("take_hit"):
+	for n in on_foot(world.get_tree()):
+		if not is_instance_valid(n) or not n.has_method("take_hit") or (spare_player and n.is_in_group("walkers")):
 			continue
 		var d: float = ((n as Node3D).global_position + Vector3(0, 0.9, 0)).distance_to(pos)
 		# knocked about further out than it hurts, and whichever side it was
 		# meant for: a blast spared to a side still shoves its men
 		if d < r * 1.7 and n.has_method("blast_push"):
 			n.blast_push(pos, 1.0 - d / (r * 1.7))
-		if spare_team >= 0 and "team" in n and n.team == spare_team:
+		if spare_team >= 0 and (("team" in n and n.team == spare_team) \
+				or (n.is_in_group("walkers") and int(n.get("side")) == spare_team)):
 			continue
 		if d < r:
 			# scorched and torn on the side toward it (`Wounds`)
@@ -1075,6 +1095,8 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 		flatten := true, breach := -1.0, dig := true) -> void:
 	var shell: bool = breach >= 0.0
+	# petrol, first: a tanker parked in it is a tanker, not a box to flatten
+	TANKER_LOAD.blast(world, pos, radius)
 	TownSet.scar_at(pos)
 	TownSet.glass_blast(pos, radius * 3.0)
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
@@ -1100,7 +1122,7 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	Sfx.play_at(world, "boom", pos, clampf(-14.0 + radius * 0.6, -14.0, 4.0),
 		clampf(1.5 - radius * 0.03, 0.55, 1.5), 4500.0)
 	var e := Boom.new()
-	e.radius = radius
+	e.radius = radius * boom_k
 	e.smoke = smoke
 	world.add_child(e)
 	e.global_position = pos
@@ -1125,13 +1147,19 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 		shooter: Node = null, team := -1) -> void:
 	if world == null or not is_instance_valid(world):
 		return
+	if not mute_blast:
+		TANKER_LOAD.blast(world, pos, 1.3 * scale)
 	TownSet.glass_blast(pos, 6.0 * scale)
 	TownSet.rig_blast(pos, 1.2 * scale)
 	TownSet.facade_blast(pos, 1.1 * scale)
 	CarLids.blast(pos, 1.5 * scale)
 	CarPanels.blast(pos, 1.0 * scale)
 	CarParts.blast(pos, 1.0 * scale)
+	# (with `dmg`, the player is in the list below)
+	var was_sp: bool = spare_player
+	spare_player = was_sp or dmg > 0.0
 	_blast_infantry(world, pos, 3.2 * scale)
+	spare_player = was_sp
 	if dmg > 0.0 and world.is_inside_tree():
 		var rv: float = 2.4 * scale
 		for n in world.get_tree().get_nodes_in_group("hittable"):

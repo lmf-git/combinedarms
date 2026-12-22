@@ -1544,8 +1544,11 @@ func _ground_burst(at: Vector3) -> void:
 	var was_credit: Node = Effects.credit
 	Effects.credit = _from_who()
 	KillFeed.cause = "missile"
+	var was_sp: bool = Effects.spare_player
+	Effects.spare_player = true
 	Effects._blast_infantry(get_tree().current_scene, at,
 		maxf(float(ws.get("lethal", 9.0)), 6.0))
+	Effects.spare_player = was_sp
 	KillFeed.cause = ""
 	Effects.credit = was_credit
 	var scn = get_tree().current_scene.get("scenery")
@@ -1697,7 +1700,10 @@ func _die_body(big: bool) -> void:
 				print("[nuke] %s detonated at %s: lethal radius %.0f m, %d units hit, %d structures flattened" % [
 					wid, str(global_position.round()), lethal, hit, flattened])
 		else:
+			var was_sp: bool = Effects.spare_player
+			Effects.spare_player = true
 			Effects.explosion(get_tree().current_scene, global_position, 30.0)
+			Effects.spare_player = was_sp
 	queue_free()
 
 func get_velocity() -> Vector3:

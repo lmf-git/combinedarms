@@ -20,7 +20,10 @@ extends RefCounted
 ## ["p", town, prop, at, dir, dmg] a prop; ["f", code, dir, dmg] a bench or a
 ## kiosk; ["d", town, x, z, at, dir, dmg] a door; ["l", batch, index] a street lamp; ["i", town, building, index] a
 ## lamp indoors; ["x", town, building, floors] a tower built up to that many
-## floors as someone climbed it (`BuildingShell.extend_to`).
+## floors as someone climbed it (`BuildingShell.extend_to`); ["v", town, place,
+## stage] a parked car dented, crippled, burnt out, run over or flattened
+## (`CarWreck`); ["h", town, place, uid, what] one shot, in its panels or its
+## glass; ["s", town, prop, push] a prop run over.
 
 static var out: Array = []
 ## Set while a remote event is being played: what it does is not sent back.
@@ -87,6 +90,12 @@ static func apply(events: Array) -> void:
 					Scenery.current.furniture_remote(int(e[1]), e[2], float(e[3]))
 			"d":
 				Door.shot_remote(String(e[1]), e[2], e[3], e[4], e[5], float(e[6]))
+			"v":
+				CarWreck.remote(String(e[1]), e[2], int(e[3]))
+			"h":
+				CarWreck.shot_remote(String(e[1]), e[2], int(e[3]), e[4])
+			"s":
+				TownSet.crush_remote(String(e[1]), e[2], e[3])
 			"t", "c":
 				Gathering.remote(e)
 			"l":

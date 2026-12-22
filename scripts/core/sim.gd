@@ -1010,6 +1010,10 @@ func hit_scan() -> void:
 		hit_pos[k] = (n as Node3D).global_position
 		hit_rad[k] = float(n.hit_radius()) if n.has_method("hit_radius") else 6.0
 		hit_team[k] = int(n.team) if "team" in n else (int(n.side) if "side" in n else -1)
+		# somebody's car with nobody in it is on no side: come off the street
+		# as one of yours, it could not be shot by you at all
+		if n is Tank and (n as Tank).is_civil() and not (n as Tank).manned():
+			hit_team[k] = -1
 		k += 1
 	hit_pos.resize(k)
 	hit_rad.resize(k)

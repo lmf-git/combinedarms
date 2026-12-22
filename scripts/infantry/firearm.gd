@@ -1128,6 +1128,28 @@ class Frag extends Node3D:
 					vel.z *= 0.7
 				to = was.lerp(to, maxf(t_wall - 0.05, 0.0)) + n * 0.02
 				_clink()
+		# and off a car or a lorry, or onto its bonnet: they are not in that
+		# field, and it flew through them
+		Sim.hit_scan()
+		for i in Sim.hit_nodes.size():
+			if Sim.hit_pos[i].distance_squared_to(was) > 81.0:
+				continue
+			var hv: Variant = Sim.hit_nodes[i]
+			if not is_instance_valid(hv) or not (hv is Tank) or not (hv as Tank).is_civil():
+				continue
+			var hc: Array = (hv as Tank).hull_cross(was, to)
+			if hc.is_empty():
+				continue
+			var hn: Vector3 = hc[1]
+			var on: Vector3 = (hv as Tank).linear_velocity
+			var closing: float = (vel - on).dot(hn)
+			if closing < 0.0:
+				if closing < -1.5:
+					_clink()
+				vel -= hn * closing * 1.35
+				vel = on + (vel - on) * 0.75
+			to = was.lerp(to, float(hc[0])) + hn * 0.03
+			break
 		var floor_y: float = maxf(Sim.height_under(to.x, to.y, to.z), Obstacles.floor_under(to.x, to.z, to.y + 0.3)) + 0.05
 		if to.y <= floor_y:
 			to.y = floor_y
@@ -1197,6 +1219,12 @@ class Frag extends Node3D:
 		Effects.mute_blast = true          # the walls are checked below
 		Effects.he_impact(world, at, 2.4)
 		Effects.mute_blast = false
+		# petrol near it, and a tanker's tank
+		if not harmless:
+			var was_who: Node = Effects.credit
+			Effects.credit = thrower if is_instance_valid(thrower) else null
+			Effects.TANKER_LOAD.blast(world, at, 3.0)
+			Effects.credit = was_who
 		if harmless:
 			KillFeed.cause = was_cause
 			queue_free()
@@ -1565,7 +1593,7 @@ class Rocket extends Node3D:
 		# than the step and the widest thing it can strike is asked anything
 		Sim.hit_scan()
 		var seg_mid: Vector3 = (from + to) * 0.5
-		var near_by: float = span * 0.5 + 6.0
+		var near_by: float = span * 0.5 + 8.0
 		near_by *= near_by
 		for pass_i in 2:
 			var pos: PackedVector3Array = Sim.hit_pos if pass_i == 0 else Sim.man_pos
@@ -1582,6 +1610,13 @@ class Rocket extends Node3D:
 				var r: float = 0.6 if n.has_method("bullet_hit") else \
 					(n.hit_radius() if n.has_method("hit_radius") else 4.0)
 				var mid: Vector3 = (n as Node3D).global_position + Vector3(0, 1.0, 0)
+				if n is Tank and (n as Tank).is_civil():
+					# on its body, wherever along it that is
+					var hc: Array = (n as Tank).hull_cross(from, to)
+					if not hc.is_empty() and float(hc[0]) < best:
+						best = hc[0]
+						struck = n
+					continue
 				var c: Vector3 = Geometry3D.get_closest_point_to_segment(mid, from, to)
 				if c.distance_to(mid) < minf(r, 4.5) and from.distance_to(c) / span < best:
 					best = from.distance_to(c) / span

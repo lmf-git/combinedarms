@@ -1317,6 +1317,7 @@ func _start(id: String, mission: String) -> void:
 	preview.visible = false
 	hud.visible = true
 	running = true
+	Effects.SMOKE.clear()
 	_audit_spawns.call_deferred()
 	_slot_home = Vector3.INF
 	_slot_said = -1
@@ -1715,6 +1716,41 @@ func _stance(spec: Dictionary) -> float:
 	return h + 0.02
 
 ## Footprint of a body on the ground, in world XZ, from its actual meshes.
+## How far `a` and `b` are into each other on the ground, each as a box square
+## to itself; none or less if they are clear.
+func _overlap(a: Node3D, b: Node3D) -> float:
+	var pa: PackedVector2Array = _corners(a)
+	var pb: PackedVector2Array = _corners(b)
+	var least := INF
+	for n in [a, b]:
+		var x: Vector3 = (n as Node3D).global_transform.basis.x
+		var ax := Vector2(x.x, x.z).normalized()
+		for d in [ax, ax.orthogonal()]:
+			var lo := [INF, INF]
+			var hi := [-INF, -INF]
+			for k in 2:
+				for p in (pa if k == 0 else pb):
+					lo[k] = minf(lo[k], p.dot(d))
+					hi[k] = maxf(hi[k], p.dot(d))
+			least = minf(least, minf(hi[0], hi[1]) - maxf(lo[0], lo[1]))
+	return least
+
+## The corners of what `n` stands on, square to itself.
+func _corners(n: Node3D) -> PackedVector2Array:
+	var box := AABB()
+	var first := true
+	var inv: Transform3D = n.global_transform.affine_inverse()
+	for c in n.find_children("*", "MeshInstance3D", true, false):
+		var mi := c as MeshInstance3D
+		var ab: AABB = inv * mi.global_transform * mi.get_aabb()
+		box = ab if first else box.merge(ab)
+		first = false
+	var out := PackedVector2Array()
+	for k in 4:
+		var p: Vector3 = n.global_transform * (box.position + Vector3(box.size.x * float(k & 1), 0.0, box.size.z * float(k >> 1)))
+		out.append(Vector2(p.x, p.z))
+	return out
+
 func _footprint(n: Node3D) -> Rect2:
 	var r := Rect2()
 	var first := true
@@ -1780,6 +1816,10 @@ func _audit_spawns() -> void:
 				continue
 			var ov := ra.intersection(rb)
 			if ov.size.x < 0.5 or ov.size.y < 0.5:
+				continue
+			# those boxes are square to the map, and two cars side by side on a
+			# road that is not are in each other's: asked again square to each
+			if _overlap(items[i][2] as Node3D, items[j][2] as Node3D) < 0.5:
 				continue
 			Sim.report("SPAWN CONFLICT: %s inside %s by %.1f x %.1f m" % [
 				items[i][0], items[j][0], ov.size.x, ov.size.y], Sim.Ev.BAD)

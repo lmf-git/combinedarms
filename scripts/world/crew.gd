@@ -410,6 +410,7 @@ func enter_tank(t: Tank) -> void:
 		t.died.connect(world.session.on_crew_down)
 	_put_away_walker()
 	world.tank = t
+	CarSync.LOOSE.entered(t)
 	# in through the door he opened, and it shut behind him (`CarPanels`)
 	var cp_in := CarPanels.of(t)
 	if cp_in != null:
@@ -424,7 +425,7 @@ func enter_tank(t: Tank) -> void:
 		Sim.report("in the driver's seat — W/S drive, A/D steer, mouse lays the gun", Sim.Ev.INFO)
 	# A light 4x4 has no main gun and no coaxial: it has the thing on the roof.
 	if t.is_civil():
-		Sim.report("in the driver's seat — W/S drive, A/D steer, %s brake, U to get out" % Sim.keys.label(&"brakes"), Sim.Ev.INFO)
+		Sim.report("in the driver's seat — W/S drive and brake, A/D steer, %s handbrake, U to get out" % Sim.keys.label(&"brakes"), Sim.Ev.INFO)
 	elif t.vclass() == "lav":
 		Sim.report("SPACE roof gun, C sight, U to get out", Sim.Ev.INFO)
 	else:
@@ -472,6 +473,7 @@ func leave_tank() -> void:
 			world.cam.pod_slew = false
 	world.hud.tank = null
 	world.map.tank = null
+	CarSync.LOOSE.left(world.tank)
 	world.tank = null
 	# U is getting out and getting in: the press that got him out is not
 	# also the one that puts him straight back in
@@ -678,14 +680,20 @@ func take_street_car(mi: MeshInstance3D) -> void:
 ## A car parked in the street off it, and a car of its own -- with doors that
 ## open (`CarPanels`) -- where it stood, nobody in it yet.
 func free_street_car(mi: MeshInstance3D) -> Tank:
+	var nm: Array = CarWreck._name_of(mi) if is_instance_valid(mi) else []
 	var got: Array = TownSet.take_car(mi)
 	if got.is_empty() or not VehicleSpec.KINDS.has(String(got[0])):
 		return null
-	var xf: Transform3D = got[3]
+	var t: Tank = stand_car(String(got[0]), got[1], String(got[2]), got[3])
+	CarSync.LOOSE.freed(t, nm)
+	return t
+
+## A car of `kind` stood at `xf`, nobody in it.
+func stand_car(kind: String, paint: Color, faction: String, xf: Transform3D) -> Tank:
 	var t := Tank.new()
-	t.paint = got[1]
-	t.faction_look = String(got[2])
-	t.setup(0, String(got[0]))
+	t.paint = paint
+	t.faction_look = faction
+	t.setup(0, kind)
 	t.name = "Car"
 	world.add_child(t)
 	# facing the way it was parked: the street's car and the driven one both

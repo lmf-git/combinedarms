@@ -107,6 +107,7 @@ func tick_before_sensors(delta: float) -> void:
 func tick_after_input(delta: float) -> void:
 	session_tests.tick_nettest()
 	session_tests.tick_mptest(delta)
+	session_tests.tick_wrecks(delta)
 	session_tests.tick_mploadout(delta)
 	session_tests.tick_lobby(delta)
 	session_tests.tick_redeploy(delta)

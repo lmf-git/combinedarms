@@ -503,7 +503,7 @@ static func prompt_for(w: Node3D, n: Node) -> String:
 	var what: String = String(part[0])
 	if what != "door":
 		var nm: String = what.replace("boot", "boot lid")
-		if of_style == "lorry":
+		if StreetCars.cab_over(of_style):
 			# a cab-over's engine is behind a hatch, and a box has a shutter
 			nm = {"bonnet": "engine hatch", "boot": "shutter"}.get(what, nm)
 		return "U   %s the %s" % ["shut" if lids != null and lids.is_open(what) else "open", nm]

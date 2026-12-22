@@ -442,10 +442,12 @@ func _slide(s: Soldier, side: int, delay: float) -> void:
 func _scuttle() -> void:
 	var scene: Node = world.get_tree().current_scene
 	var spots := [sp("cargo"), sp("hold_mid"), sp("hold_fore"), sp("hold_aft")]
+	Effects.spare_player = true
 	for i in spots.size():
 		Effects.explosion(scene, (spots[i] as Vector3) + Vector3(0.0, 1.5, 0.0), 30.0)
 	Effects.explosion(scene, sp("fore_hatch") + Vector3(0.0, 2.0, 0.0), 22.0)
 	Effects.explosion(scene, sp("aft_hatch") + Vector3(0.0, 2.0, 0.0), 22.0)
+	Effects.spare_player = false
 	ship.lights(false)
 	# everyone left aboard goes with her
 	for s in fight.soldiers:

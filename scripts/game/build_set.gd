@@ -28,7 +28,7 @@ func setup_chunk(c: Vector2i) -> void:
 	name = "Built_%d_%d" % [c.x, c.y]
 	site = {"r": Builds.CHUNK * 0.5}
 
-func _room(x: float, z: float, r: float, over := ROOM_OVER) -> bool:
+func _room(x: float, z: float, r: float, over := ROOM_OVER, _holes := true) -> bool:
 	if _forced:
 		return true
 	return super._room(x, z, r, over)

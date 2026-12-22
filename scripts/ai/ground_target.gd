@@ -260,6 +260,7 @@ func apply_damage(amount: float) -> void:
 	if health <= 0.0:
 		alive = false
 		Effects.explosion(get_tree().current_scene, global_position + Vector3(0, 3, 0), 20.0)
+		Effects.SMOKE.crash(get_tree().current_scene, global_position, 2.0, 200.0)
 		if _mesh:
 			_mesh.queue_free()
 		remove_from_group("hittable")

@@ -4,9 +4,9 @@ extends Node3D
 ## of what it came down on, each one solid. A blast cuts them up -- it splits a
 ## slab into pieces no bigger than it reaches across and takes away the ones it
 ## is on -- so a street can be cleared of it, a charge at a time. And it does
-## not lie still: what has lost what it was lying on drops, and what is piled
-## up high or stands on its end gives way now and then, with a cloud of dust,
-## until it is all lying low.
+## not lie still for a blast: what has lost what it was lying on drops, and for
+## a while after, what is piled up high or stands on its end gives way, with a
+## cloud of dust. Left alone, it lies where it fell.
 ##
 ## All of it decided the same on every machine: where the slabs lie is worked
 ## out from where the tower lay, not thrown; the blasts that cut them are the
@@ -37,6 +37,11 @@ const UNSTABLE := 1.6
 ## own frame), yaw, obstacle id, style]
 var pieces: Array = []
 var _dirty := true
+## How many more times it gives way (`_slump`): so many after each blast.
+var _stirred := 0
+const STIR := 3
+## The pieces still dropping to where they lie, as drawn: id -> [height, speed].
+var _air := {}
 var _ticks := 0
 var _check := 0
 var _owner_town: Node = null
@@ -64,7 +69,7 @@ func _exit_tree() -> void:
 func add_piece(at: Vector3, size: Vector3, yaw: float, sty: Color) -> void:
 	if pieces.size() >= CAP:
 		return
-	var foot: Vector3 = Vector3(at.x, _rest_y(at, size, yaw, -1), at.z)
+	var foot: Vector3 = Vector3(at.x, _rest_y(at, size, yaw, -1, true), at.z)
 	var id: int = Obstacles.add_box(foot, size.x * 0.5, size.y, size.z * 0.5, yaw)
 	_all_ids[id] = true
 	if is_instance_valid(_owner_town) and "_boxes" in _owner_town:
@@ -73,7 +78,12 @@ func add_piece(at: Vector3, size: Vector3, yaw: float, sty: Color) -> void:
 	_dirty = true
 
 ## The highest thing under a piece's footprint, it not counted.
-func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int) -> float:
+## `low`: a slab of a tower being laid. What it came down on is still on its
+## way down, and it is not to be laid up on the roof of that and dropped after:
+## only what lies low counts, a heap or another slab.
+const LIE_LOW := 6.0
+
+func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int, low := false) -> float:
 	if own >= 0:
 		Obstacles.remove(own)
 	var b := Basis(Vector3.UP, yaw)
@@ -82,7 +92,7 @@ func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int) -> float:
 		for v in [-0.4, 0.0, 0.4]:
 			var q: Vector3 = at + b * Vector3(size.x * float(u), 0.0, size.z * float(v))
 			var g: float = Sim.height_at(q.x, q.z)
-			top = maxf(top, maxf(g, Obstacles.floor_under(q.x, q.z, at.y + (size.y * 0.5 if rock else size.y + 60.0))))
+			top = maxf(top, maxf(g, Obstacles.floor_under(q.x, q.z, (g + LIE_LOW) if low else (at.y + (size.y * 0.5 if rock else size.y + 60.0)))))
 	return top - 0.25
 
 ## A blast of reach `r` at `pos`: every fall's pieces it reaches cut up and the
@@ -99,6 +109,9 @@ func blast(pos: Vector3, r: float) -> void:
 		_blast_rock(pos, r)
 		return
 	var hit := false
+	var near: bool = pieces.any(func(p: Array) -> bool: return _dist(p, pos) < r)
+	if near:
+		_stirred = STIR
 	var keep: Array = []
 	var cut: float = maxf(2.5, r * 0.9)
 	var queue: Array = pieces.duplicate()
@@ -166,8 +179,9 @@ func _resettle() -> void:
 			loose.append(p)
 			continue
 		if y < foot.y - 0.3:
-			if foot.y - y > 3.0:
-				Effects.dust(get_tree().current_scene, Vector3(foot.x, y + 1.0, foot.z), 3)
+			# solid there at once; seen to drop there
+			if not _air.has(int(p[3])):
+				_air[int(p[3])] = [foot.y, 0.0, foot.y - y > 3.0]
 			foot = Vector3(foot.x, y, foot.z)
 			p[0] = foot
 			_dirty = true
@@ -463,10 +477,30 @@ func _physics_process(delta: float) -> void:
 		_resettle()
 	if _ticks >= SLUMP_TICKS and not rock:
 		_ticks = 0
-		_slump()
+		if _stirred > 0:
+			_stirred -= 1
+			_slump()
+	if not _air.is_empty():
+		_drop_drawn(delta)
 	if _dirty:
 		_dirty = false
 		_draw()
+
+func _drop_drawn(delta: float) -> void:
+	var still := {}
+	for p in pieces:
+		var a: Variant = _air.get(int(p[3]))
+		if a == null:
+			continue
+		a[1] = float(a[1]) + G * delta
+		a[0] = float(a[0]) - float(a[1]) * delta
+		var foot: Vector3 = p[0]
+		if float(a[0]) > foot.y:
+			still[int(p[3])] = a
+		elif bool(a[2]):
+			Effects.dust(get_tree().current_scene, foot + Vector3.UP, 3)
+	_air = still
+	_dirty = true
 
 ## The least stable piece gives way: it breaks in two, lower and spread,
 ## and comes down onto whatever is under it.
@@ -558,7 +592,10 @@ func _draw() -> void:
 		for i in l.size():
 			var p: Array = l[i]
 			var sz: Vector3 = p[1]
-			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(p[2])) * Basis.from_scale(sz), p[0]) if p.size() < 6 \
+			var ft: Vector3 = p[0]
+			if _air.has(int(p[3])):
+				ft.y = maxf(ft.y, float(_air[int(p[3])][0]))
+			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(p[2])) * Basis.from_scale(sz), ft) if p.size() < 6 \
 				else _lump_xf((p[0] as Vector3) + Vector3(0, sz.y * 0.43, 0), p[5][0], p[5][1]))
 			# the concrete grey, a little of the paint it had on it
 			var sty: Color = p[4]

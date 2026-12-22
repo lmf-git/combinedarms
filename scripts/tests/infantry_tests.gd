@@ -180,6 +180,17 @@ func parse_arg(a: String) -> bool:
 	elif a == "--runovertest":
 		_drive_test = true
 		_runover = true
+	elif a.begins_with("--tankertest"):
+		_drive_test = true
+		_tanker_test = true
+		_tanker_dir = a.trim_prefix("--tankertest").trim_prefix("=")
+	elif a.begins_with("--smoketest"):
+		_drive_test = true
+		_smoke_test = true
+		_tanker_dir = a.trim_prefix("--smoketest").trim_prefix("=")
+	elif a == "--slidetest":
+		_drive_test = true
+		_slide_test = true
 	elif a == "--turntest":
 		_turn_test = true
 	elif a == "--drivetest":
@@ -250,6 +261,11 @@ func parse_arg(a: String) -> bool:
 	elif a == "--carstagetest":
 		_cs_test = true
 		world.street_fight.skip_deploy = true
+	elif a == "--crushtest" or a == "--fuelkill" or a.begins_with("--floortest") \
+				or a == "--refall" or a.begins_with("--openbench") or a.begins_with("--loadshots="):
+		_kt_test = a.substr(2)
+		world.street_fight.skip_deploy = true
+		return true
 	elif a == "--towertest":
 		_tw_test = true
 		world.street_fight.skip_deploy = true
@@ -2894,6 +2910,21 @@ func tick_tower_test() -> void:
 	if _tw_show and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
 		_tw_show = false
 		_run_tower_show()
+	if _kt_test != "" and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		if _kt_test == "crushtest":
+			_run_crush_test()
+		elif _kt_test.begins_with("openbench"):
+			TownSet.staged = not _kt_test.ends_with("=whole")
+			_run_open_bench()
+		elif _kt_test == "refall":
+			_run_refall()
+		elif _kt_test.begins_with("loadshots"):
+			_run_load_shots(_kt_test.get_slice("=", 1))
+		elif _kt_test.begins_with("floortest"):
+			_run_floor_test(_kt_test.get_slice("=", 1) if _kt_test.contains("=") else "")
+		else:
+			_run_fuel_kill()
+		_kt_test = ""
 	if not _tw_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
 		return
 	_tw_test = false
@@ -3296,6 +3327,501 @@ func _run_tower_test() -> void:
 	var doors_after: int = doors_in.call()
 	print("[tower] doors hung in it: %d before, %d left after" % [doors_before, doors_after])
 	print("[tower] RESULT: %s" % ("PASS" if down and doors_after == 0 else "FAIL"))
+	world.get_tree().quit()
+#endregion
+
+#region --crushtest, --fuelkill
+## --crushtest: a tower blown out at its foot falls across the street onto
+## buildings that have been opened up. The player on the roof of the first of
+## them, and stand-ins in the street, inside and on the upper floors along the
+## line: all killed as it lands. And of every building it brought down nothing
+## is left drawn: no floor, no furniture.
+## --fuelkill: a tanker goes up 18 m from the player, in the open: he dies.
+## --floortest[=DIR]: buildings brought down every way there is, and nothing of
+## them left drawn where they stood (with a DIR, windowed, a picture of each).
+## --preset=cqb:foot --cqbtown=1 --crushtest (or --fuelkill, --floortest)
+var _kt_test := ""
+
+class StandIn extends Node3D:
+	var hurt := 0.0
+	var at_t := 0.0
+	func _init() -> void:
+		add_to_group("infantry")
+	func take_hit(a: float, _by: Node = null) -> void:
+		if hurt < 100.0 and hurt + a >= 100.0:
+			at_t = Time.get_ticks_msec() / 1000.0
+		hurt += a
+	func is_alive() -> bool:
+		return hurt < 100.0
+
+func _kt_still(w: Walker, at: Vector3) -> void:
+	w.sheltered = false
+	w.shelter(false)
+	w.set_physics_process(false)
+	w.set_process(false)
+	w.health = 100.0
+	w.global_position = at
+
+func _kt_alone() -> void:
+	world.cqb.set_process(false)
+	world.cqb.set_physics_process(false)
+	for s in world.cqb.soldiers.duplicate():
+		if is_instance_valid(s):
+			(s as Node).queue_free()
+	world.cqb.soldiers.clear()
+	await world.get_tree().physics_frame
+
+func _run_crush_test() -> void:
+	await _kt_alone()
+	var ts: TownSet = world.cqb.dressing
+	var best := -1
+	var best_d := INF
+	for id in Obstacles.ids_in(ts.centre - Vector2(700, 700), ts.centre + Vector2(700, 700)):
+		if Obstacles.height_of(id) < 100.0 or minf(Obstacles.half_of(id).x, Obstacles.half_of(id).y) < 12.0:
+			continue
+		var cc: Vector3 = Obstacles.centre_of(id)
+		var d: float = Vector2(cc.x - ts.centre.x, cc.z - ts.centre.y).length()
+		if d < best_d:
+			best_d = d
+			best = id
+	ts._hollow(best)
+	var sh: BuildingShell = null
+	for h in ts._hollowed:
+		if int(h[0]) == best and h.size() > 6:
+			sh = h[6]
+	var dir: Vector3 = sh.frame.basis.x.normalized()
+	var side := Vector3(dir.z, 0.0, -dir.x)
+	var foot: Vector3 = sh.frame * Vector3(sh.half.x, 0.0, 0.0)
+	var long: float = Obstacles.height_of(best) * 0.9
+	# everything along the line opened, and who stands where
+	var hit: Array = []
+	for id in Obstacles.ids_in(Vector2(foot.x - 200, foot.z - 200), Vector2(foot.x + 200, foot.z + 200)):
+		var hv: Vector2 = Obstacles.half_of(id)
+		var q: Vector3 = Obstacles.centre_of(id) - foot
+		if id == best or Obstacles.gone(id) or not Obstacles._squash.has(id) or hv.x < 4.0 or hv.y < 4.0 \
+				or q.dot(dir) < 5.0 or q.dot(dir) > long or absf(q.dot(side)) > sh.half.y + minf(hv.x, hv.y) * 0.5:
+			continue
+		var n0: int = ts._hollowed.size()
+		if not ts._opened.has(id):
+			ts._hollow(id)
+		for h in ts._hollowed:
+			if int(h[0]) == id and h.size() > 6:
+				hit.append([id, h[6], q.dot(dir), h[2]])
+		if ts._hollowed.size() == n0 and hit.is_empty():
+			print("[crush] block %d would not open" % id)
+	hit.sort_custom(func(a: Array, b: Array) -> bool: return a[2] < b[2])
+	var men: Array = []
+	var put := func(what: String, at: Vector3) -> void:
+		var m := StandIn.new()
+		world.add_child(m)
+		m.global_position = at
+		men.append([what, m])
+	for h in hit:
+		var o: BuildingShell = h[1]
+		var tag: String = "%.0f m along, %.0f m tall" % [h[2], o._plan_base + o._block_h - o.frame.origin.y]
+		put.call("ground floor (%s)" % tag, o.frame * Vector3(0.5, 0.1, 0.5))
+		put.call("roof (%s)" % tag, o.frame * Vector3(0.5, o._plan_base + o._block_h - o.frame.origin.y + 0.05, 0.5))
+	var d2 := 8.0
+	while d2 < long:
+		for u in [-0.6, 0.0, 0.6]:
+			var p: Vector3 = foot + dir * d2 + side * sh.half.y * float(u)
+			p.y = Sim.height_at(p.x, p.z)
+			if Obstacles.blocks(p + Vector3.UP, 0.4) < 0:
+				put.call("street %.0f m along, %.1f across" % [d2, u], p)
+		d2 += 12.0
+	var me := Vector3.INF
+	if not hit.is_empty():
+		var o1: BuildingShell = hit[0][1]
+		me = o1.frame * Vector3(-0.5, o1._plan_base + o1._block_h - o1.frame.origin.y + 0.05, -0.5)
+	else:
+		me = foot + dir * 30.0
+		me.y = Sim.height_at(me.x, me.z)
+	_kt_still(world.walker, me)
+	print("[crush] a %.0f m tower, %d buildings under its line, %d stand-ins" % [long / 0.9, hit.size(), men.size()])
+	for i in 60:
+		await world.get_tree().physics_frame
+	var gy: float = sh._gfy
+	var z := -sh.half.y + 1.5
+	while z < sh.half.y and not sh._toppling:
+		sh.blast(sh.frame * Vector3(sh.half.x, gy + 1.6, z), 2.6)
+		z += 3.0
+	var piece: Node = sh._f.get("piece")
+	var f: Dictionary = sh._f
+	var hp: Vector3 = f["hp"]
+	var under := {}
+	var kill := {}
+	men.append(["the player", world.walker])
+	var is_dead := func(m: Variant) -> bool:
+		return not is_instance_valid(m) or (m.dead if m is Walker else not m.is_alive())
+	for i in 120 * 34:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(piece):
+			break
+		# who the tower, as it is drawn, is on
+		var inv: Transform3D = (piece as Node3D).global_transform.affine_inverse()
+		for m in men:
+			if is_dead.call(m[1]):
+				if not kill.has(m[0]):
+					kill[m[0]] = i
+				if not is_instance_valid(m[1]):
+					continue
+			var q: Vector3 = inv * ((m[1] as Node3D).global_position + Vector3(0, 0.9, 0))
+			if absf(q.x + hp.x) < sh.half.x and absf(q.z + hp.z) < sh.half.y and q.y > 0.0 and q.y < float(f["h_up"]):
+				if not under.has(m[0]):
+					under[m[0]] = i
+	print("[crush] it lay at %.2f rad, turned %.2f, sunk %.0f m of %.0f" % [f["th"], f["psi"], f["sink"], f["h_up"]])
+	for i in 120 * 9:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	for m in men:
+		var dead: bool = is_dead.call(m[1])
+		if under.has(m[0]) and not dead:
+			bad.append("lived under it: %s" % m[0])
+		elif under.has(m[0]) and kill.has(m[0]) and absi(int(kill[m[0]]) - int(under[m[0]])) > 60:
+			print("[crush]   %s: dead %.1f s from it reaching them" % [m[0], (int(kill[m[0]]) - int(under[m[0]])) / 120.0])
+	print("[crush] it came down on %d of %d; %d dead; the player %s" % [under.size(), men.size(),
+		men.filter(func(m: Array) -> bool: return is_dead.call(m[1])).size(),
+		"dead" if kill.has("the player") else "ALIVE"])
+	if not kill.has("the player"):
+		bad.append("the player lived")
+	for h in hit:
+		var gone: bool = Obstacles.gone(h[0])
+		var left := -1.0
+		if is_instance_valid(h[1]) and not (h[1] as BuildingShell).storeys.is_empty():
+			left = (h[1] as BuildingShell)._left(0)
+		var drawn: bool = is_instance_valid(h[3]) and (h[3] as Node3D).is_visible_in_tree()
+		print("[crush] building %.0f m along: gone %s, walls left on the ground floor %.2f, still drawn %s" % [h[2], str(gone), left, str(drawn)])
+		if drawn and (gone or left < 0.05):
+			bad.append("the building %.0f m along is down and its floor is left" % h[2])
+	for b in bad:
+		print("[crush]   %s" % b)
+	print("[crush] RESULT: %s" % ("PASS" if bad.is_empty() else "FAIL"))
+	world.get_tree().quit()
+
+## What a building costs the frame it is opened in, and those after it, as
+## someone walks up to it: every step of it timed, each a tick of its own.
+func _run_open_bench() -> void:
+	await _kt_alone()
+	world.street_fight._open_tick = 1.0e9
+	var steps: Array = []
+	var opened := 0
+	for tv in TownSet.live:
+		var ts: TownSet = tv
+		while ts.furnish_next():
+			pass
+		var at: Array = []
+		for i in 7:
+			for k in 7:
+				at.append(Vector3(ts.centre.x + (i - 3) * 110.0, 0.0, ts.centre.y + (k - 3) * 110.0))
+		for p in at:
+			for n in 4:
+				if opened >= 45:
+					break
+				var t0: int = Time.get_ticks_usec()
+				var did: bool = ts.open_near(p)
+				var us: int = Time.get_ticks_usec() - t0
+				if not did:
+					break
+				opened += 1
+				var sh: BuildingShell = ts._hollowed[-1][6]
+				steps.append([us, "opened, %d floors in, style %d, %.0f x %.0f" % [sh._inside_n, Facade.style_index(sh.style), sh.half.x * 2, sh.half.y * 2]])
+				for more in 40:
+					await world.get_tree().process_frame
+					var t1: int = Time.get_ticks_usec()
+					if not ts.furnish_next():
+						break
+					steps.append([Time.get_ticks_usec() - t1, "furnished"])
+	steps.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	print("[open] %d buildings opened in %d steps" % [opened, steps.size()])
+	for kind in ["opened", "drawn", "furnished"]:
+		var of: Array = steps.filter(func(x: Array) -> bool: return String(x[1]).begins_with(kind))
+		if of.is_empty():
+			continue
+		print("[open] %s: %d, worst %.1f ms, middle one %.1f ms" % [kind, of.size(), of[0][0] / 1000.0, of[of.size() >> 1][0] / 1000.0])
+	for st in steps.slice(0, 8):
+		print("[open]   %.1f ms: %s" % [st[0] / 1000.0, st[1]])
+	# what they came out as: the same, staged or whole (`--openbench=whole`)
+	for tv in TownSet.live:
+		for h in (tv as TownSet)._hollowed:
+			if h.size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var sh2: BuildingShell = h[6]
+			if not sh2.furnished:
+				continue
+			var parts := 0
+			var kinds := {}
+			var sum: int = hash([sh2._inside_n, sh2.upper, sh2.storeys.size(), snappedf(sh2._built_top, 0.01),
+				sh2.lift.tops.size() if is_instance_valid(sh2.lift) else 0,
+				Obstacles.centre_of(sh2.block_id).snapped(Vector3.ONE * 0.01), snappedf(Obstacles.height_of(sh2.block_id), 0.01)])
+			for st2 in sh2.storeys:
+				for pt in (st2 as Dictionary)["parts"]:
+					parts += 1
+					var kd: String = pt[4]
+					kinds[kd] = hash([kinds.get(kd, 0), (pt[0] as Vector3).snapped(Vector3.ONE * 0.01), (pt[1] as Vector3).snapped(Vector3.ONE * 0.01)]) % 10000
+					sum = hash([sum, pt[4], (pt[0] as Vector3).snapped(Vector3.ONE * 0.01), (pt[1] as Vector3).snapped(Vector3.ONE * 0.01),
+						int(pt[2]) == sh2.block_id, Obstacles.gone(int(pt[2]))])
+			print("[openb] %.1f %.1f: %d floors, %d parts, sum %d %s" % [sh2.block_at.x, sh2.block_at.z, sh2._inside_n, parts, sum, str(kinds)])
+	# one hit while it is still being opened
+	for tv in TownSet.live:
+		var ts3: TownSet = tv
+		var n0: int = ts3._hollowed.size()
+		for i in 60:
+			if ts3._hollowed.size() > n0:
+				break
+			ts3.open_near(Vector3(ts3.centre.x + cos(i * 2.4) * (150.0 + i * 12.0), 0.0, ts3.centre.y + sin(i * 2.4) * (150.0 + i * 12.0)))
+		if ts3._hollowed.size() == n0:
+			continue
+		var sh3: BuildingShell = ts3._hollowed[-1][6]
+		var was: int = sh3._inside_n
+		TownSet.facade_blast(sh3.frame * Vector3(sh3.half.x, 1.5, 0.0), 4.0)
+		var up0: float = sh3._left(0)
+		var ticks := 0
+		while ticks < 60 and not sh3._waiting.is_empty():
+			await world.get_tree().physics_frame
+			ticks += 1
+		var up1: float = sh3._left(0)
+		print("[open] hit with %d of %d floors in: %d ticks later %d in, walls %.2f -> %.2f, %s" % [was, sh3._open_to, ticks,
+			sh3._inside_n, up0, up1, "ok" if sh3._inside_n >= sh3._open_to and ticks > 0 and up1 < up0 else "FAILED"])
+		break
+	world.get_tree().quit()
+
+func _run_refall() -> void:
+	await _kt_alone()
+	var ts: TownSet = world.cqb.dressing
+	var tall: Array = []
+	for id in Obstacles.ids_in(ts.centre - Vector2(500, 500), ts.centre + Vector2(500, 500)):
+		if not Obstacles.gone(id) and Obstacles._squash.has(id) and Obstacles.height_of(id) > 40.0 \
+				and minf(Obstacles.half_of(id).x, Obstacles.half_of(id).y) > 6.0:
+			tall.append(id)
+	var used: Array = []
+	var shells: Array = []
+	for id in tall:
+		var c: Vector3 = Obstacles.centre_of(id)
+		if shells.size() >= 5 or used.any(func(q: Vector3) -> bool: return q.distance_to(c) < 170.0):
+			continue
+		if not ts._opened.has(id):
+			ts._hollow(id)
+		for h in ts._hollowed:
+			if int(h[0]) == id and h.size() > 6:
+				used.append(c)
+				shells.append([h[6], id, Obstacles.height_of(id)])
+	for i in 120:
+		await world.get_tree().physics_frame
+	for j in shells:
+		var sh: BuildingShell = j[0]
+		for p in (sh.storeys[0] as Dictionary)["parts"]:
+			if String(p[4]) == "wall" and (p[1] as Vector3).x > -sh.half.x * 0.5:
+				sh._kill_part(p)
+		sh._draw(0)
+		sh._settle()
+	var falls := {}
+	var was := {}
+	var moved := 0
+	var landed := -1
+	for i in 120 * 35:
+		await world.get_tree().physics_frame
+		for n in world.get_children():
+			var nm: String = String(n.name)
+			if (nm.contains("FallingTower") or nm.contains("BlockFalling")) and not falls.has(n.get_instance_id()):
+				falls[n.get_instance_id()] = true
+				print("[refall] %.1f s: %s starts at %s" % [i / 120.0, nm, str((n as Node3D).global_position.round())])
+		if i % 30 != 0:
+			continue
+		var up: int = shells.filter(func(j: Array) -> bool: return is_instance_valid(j[0]) and j[0]._toppling).size()
+		if up == 0 and landed < 0:
+			landed = i
+			print("[refall] %.1f s: all of them down" % (i / 120.0))
+		for fr in FallenRubble.live:
+			for p in (fr as FallenRubble).pieces:
+				var id: int = int(p[3])
+				var y: float = (p[0] as Vector3).y
+				if was.has(id) and absf(float(was[id]) - y) > 1.0:
+					moved += 1
+					print("[refall] %.1f s: a slab %s of fall %d goes from %.1f to %.1f (ground %.1f)" % [i / 120.0,
+						str((p[1] as Vector3).round()), fr.get_instance_id() % 1000, was[id], y, Sim.height_at(p[0].x, p[0].z)])
+				elif not was.has(id):
+					was[id] = y
+					if landed >= 0 and i > landed + 60:
+						print("[refall] %.1f s: a new slab %s at %.1f" % [i / 120.0, str((p[1] as Vector3).round()), y])
+				was[id] = y
+	# and a charge laid against them still cuts them up and stirs them
+	var cut := 0
+	for fr in FallenRubble.live.duplicate():
+		if (fr as FallenRubble).pieces.is_empty():
+			continue
+		var n0: int = fr.pieces.size()
+		var at: Vector3 = fr.pieces[0][0]
+		fr.blast(at, 6.0)
+		cut += 1 if fr.pieces.size() != n0 and fr._stirred > 0 else 0
+	for i in 120 * 8:
+		await world.get_tree().physics_frame
+	print("[refall] blasted: %d of %d falls cut up; still in the air %d" % [cut, FallenRubble.live.size(),
+		FallenRubble.live.filter(func(f: Variant) -> bool: return not f._air.is_empty()).size()])
+	print("[refall] %d towers, %d falls started, %d slab drops" % [shells.size(), falls.size(), moved])
+	world.get_tree().quit()
+
+## The same building from the same place, before and after it is opened up.
+func _run_load_shots(dir: String) -> void:
+	await _kt_alone()
+	world.hud.visible = false
+	var ts: TownSet = world.cqb.dressing
+	var cam := Camera3D.new()
+	cam.far = 4000.0
+	world.add_child(cam)
+	var used: Array = []
+	var styles := {}
+	var n := 0
+	for id in Obstacles.ids_in(ts.centre - Vector2(600, 600), ts.centre + Vector2(600, 600)):
+		if n >= (3 if OS.get_cmdline_user_args().has("--office") else 6) or Obstacles.gone(id) or not Obstacles._squash.has(id) or ts._opened.has(id) or Obstacles.height_of(id) < 6.0:
+			continue
+		var hv: Vector2 = Obstacles.half_of(id)
+		var c: Vector3 = Obstacles.centre_of(id)
+		if minf(hv.x, hv.y) < 6.0 or used.any(func(q: Vector3) -> bool: return q.distance_to(c) < 60.0):
+			continue
+		var sty: Color = ts.scenery.block_style(c)
+		if (OS.get_cmdline_user_args().has("--office") and Facade.style_index(sty) != Facade.GLASS) \
+				or (styles.has(Facade.style_index(sty)) and not OS.get_cmdline_user_args().has("--office")):
+			continue
+		used.append(c)
+		styles[Facade.style_index(sty)] = true
+		var h: float = minf(Obstacles.height_of(id), 25.0)
+		var view := func(nm: String) -> void:
+			cam.look_at_from_position(c + Vector3(hv.x + h * 0.9 + 6.0, h * 0.7 + 3.0, hv.y + h * 0.9 + 6.0), c + Vector3(0, h * 0.4, 0), Vector3.UP)
+			for i in 12:
+				cam.current = true
+				await world.get_tree().process_frame
+			RenderingServer.force_draw()
+			world.get_viewport().get_texture().get_image().save_png("%s/load_%d_%s.png" % [dir, n, nm])
+		await view.call("a_far")
+		ts._hollow(id)
+		await view.call("b_open")
+		for hh in ts._hollowed:
+			if int(hh[0]) == id and hh.size() > 6:
+				(hh[6] as BuildingShell).ensure_upper()
+		await view.call("c_built")
+		print("[load] %d: style %d, tint %.2f, %.0f m tall" % [n, Facade.style_index(sty), sty.b, Obstacles.height_of(id)])
+		n += 1
+	world.get_tree().quit()
+
+func _run_floor_test(dir: String) -> void:
+	await _kt_alone()
+	var ts: TownSet = world.cqb.dressing
+	for id in Obstacles.ids_in(ts.centre - Vector2(170, 170), ts.centre + Vector2(170, 170)):
+		if not Obstacles.gone(id) and Obstacles._squash.has(id) and Obstacles.height_of(id) < 60.0:
+			ts._hollow(id)
+	for i in 240:
+		await world.get_tree().physics_frame
+	var ways := ["crushed", "blasted", "bombed", "flattened", "shelled", "half crushed"]
+	var used: Array = []
+	var jobs: Array = []
+	for h in ts._hollowed:
+		if h.size() < 7 or not is_instance_valid(h[6]) or jobs.size() >= ways.size() * 2:
+			continue
+		var sh: BuildingShell = h[6]
+		var o: Vector3 = sh.frame.origin
+		if used.any(func(q: Vector3) -> bool: return q.distance_to(o) < 40.0):
+			continue
+		used.append(o)
+		jobs.append([ways[jobs.size() % ways.size()], sh, int(h[0]), sh.frame, sh.half, sh._plan_base + sh._block_h - o.y])
+	for j in jobs:
+		var sh: BuildingShell = j[1]
+		var fr: Transform3D = j[3]
+		var top: float = j[5]
+		var way: String = j[0]
+		var all := func(_p: Vector3, _pad: float) -> bool: return true
+		var some := func(p: Vector3, _pad: float) -> bool: return (fr.affine_inverse() * p).x > -2.0
+		if not is_instance_valid(sh):
+			continue
+		match way:
+			"crushed", "half crushed":
+				var u: Callable = all if way == "crushed" else some
+				var t := 0.0
+				while t < 1.0 and is_instance_valid(sh):
+					sh.crushed_under(u, 5.0, fr.origin.y + top * (1.0 - t * t))
+					t += 0.1 / BuildingShell._sink_time(top)
+					for i in 12:
+						await world.get_tree().physics_frame
+				if is_instance_valid(sh):
+					sh.crushed_under(u, 5.0)
+			"blasted":
+				sh.blast(fr * Vector3(0, 1.5, 0), 14.0)
+			"bombed":
+				Effects.explosion(world, fr * Vector3(0, 1.0, 0), 20.0)
+			"flattened":
+				ts.flatten(fr.origin, 12.0)
+			"shelled":
+				var n := 0
+				while is_instance_valid(sh) and not Obstacles.gone(j[2]) and n < 40:
+					var a: float = float(n) * 2.4
+					sh.blast(fr * Vector3(cos(a) * sh.half.x, 1.5, sin(a) * sh.half.y), 3.5)
+					n += 1
+					for i in 30:
+						await world.get_tree().physics_frame
+	for i in 120 * 9:
+		await world.get_tree().physics_frame
+	var bad := 0
+	for j in jobs:
+		var sv: Variant = j[1]
+		var gone: bool = Obstacles.gone(j[2])
+		var fr: Transform3D = j[3]
+		var left := {}
+		var stack: Array = [world]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			stack.append_array(n.get_children())
+			var mi := n as MeshInstance3D
+			if mi == null or mi.mesh == null or not mi.is_visible_in_tree() or mi.is_queued_for_deletion():
+				continue
+			var nm: String = String(mi.name).rstrip("0123456789")
+			if not (nm in ["Floor", "Furniture", "GroundFloor", "Storey", "Pane"]):
+				continue
+			var lp: Vector3 = fr.affine_inverse() * mi.to_global(mi.mesh.get_aabb().get_center())
+			if absf(lp.x) < (j[4] as Vector2).x and absf(lp.z) < (j[4] as Vector2).y:
+				left[nm] = int(left.get(nm, 0)) + 1
+		var walls := -1.0
+		if is_instance_valid(sv) and not sv.storeys.is_empty():
+			walls = sv._left(0)
+		var fault: bool = (gone or walls < 0.05) and not left.is_empty()
+		bad += 1 if fault else 0
+		print("[floor] %s, %.0f m tall: %s, ground floor walls %.2f, drawn there: %s%s" % [j[0], j[5],
+			"down" if gone else "standing", walls, str(left), "  <-- LEFT" if fault else ""])
+		if dir != "":
+			var cam := Camera3D.new()
+			world.add_child(cam)
+			cam.look_at_from_position(fr.origin + Vector3(16, 20, 22), fr.origin, Vector3.UP)
+			cam.current = true
+			for i in 8:
+				cam.current = true
+				await world.get_tree().process_frame
+			world.get_viewport().get_texture().get_image().save_png("%s/floor_%d_%s.png" % [dir, jobs.find(j), String(j[0]).replace(" ", "_")])
+			cam.queue_free()
+	print("[floor] RESULT: %s" % ("PASS" if bad == 0 and not jobs.is_empty() else "FAIL"))
+	world.get_tree().quit()
+
+func _run_fuel_kill() -> void:
+	await _kt_alone()
+	var w: Walker = world.walker
+	var at: Vector3 = w.global_position
+	_kt_still(w, at)
+	var out: Array = []
+	for d in [60.0, 32.0, 18.0]:
+		var p: Vector3 = at + Vector3(0, 0, d)
+		p.y = Sim.height_at(p.x, p.z)
+		var t: Tank = world.crew.stand_car("car_tanker", Color.WHITE, "usa", Transform3D(Basis(), p))
+		for i in 30:
+			await world.get_tree().physics_frame
+		w.health = 100.0
+		w.armour = 0.0
+		t.cargo.light(null, Vector2(0.1, 0.1))
+		for i in 20:
+			await world.get_tree().physics_frame
+		out.append("%.0f m: %.0f left%s" % [d, w.health, ", dead" if w.dead else ""])
+		for s in TankerLoad.Spill.all.duplicate():
+			if is_instance_valid(s):
+				(s as Node).queue_free()
+		t.queue_free()
+	print("[fuel] tanker %s" % ", ".join(PackedStringArray(out)))
+	print("[fuel] RESULT: %s" % ("PASS" if w.dead else "FAIL"))
 	world.get_tree().quit()
 #endregion
 
@@ -6664,6 +7190,11 @@ func _gt_shoot(p: Array) -> bool:
 	var n: Vector3 = _gt_out(p)
 	var src: Vector3 = c + n * 12.0
 	world.obstacles.pin(c)
+	# from the street, not from inside the house over the road
+	var clear: float = Obstacles.segment(c + n * 0.3, src)
+	if clear < 1.0:
+		print("[glass]   (something stands %.1f m out from it: fired from nearer)" % (0.3 + 11.7 * clear))
+		src = c + n * maxf(0.3 + 11.7 * clear - 0.3, 0.5)
 	var t := Tracer.new()
 	t.small = true
 	t.team = 1
@@ -6752,6 +7283,8 @@ func _run_glass_test() -> void:
 								k, sp[0], out_l, what, hid, hc, sh.frame.affine_inverse() * hc, Obstacles.half_of(hid),
 								Obstacles.height_of(hid), sh.block_id, sh.frame.origin])
 	print("[glass] windows upstairs with a wall inside across them: %d of %d" % [across, n_win])
+	for ts in TownSet.live:
+		print("[glass] pieces of furniture: %d in %d buildings" % [int((ts as TownSet).stats.get("furniture", 0)), (ts as TownSet)._hollowed.size()])
 	if across > 0:
 		bad.append("%d windows upstairs with a wall across them" % across)
 	var tries: Array = []
@@ -6836,10 +7369,11 @@ func _crash_drive(rc: Race) -> void:
 		return
 	var shell: BuildingShell = best[6]
 	var c0: Vector3 = best[3]
-	# square on to a long face, from twenty-five metres out
+	# square on to a long face, from fourteen metres out: clear of what is
+	# across the street, for a lorry too
 	var fr: Transform3D = shell.frame
 	var face_n: Vector3 = fr.basis.z.normalized()
-	var start: Vector3 = c0 + face_n * (shell.half.y + 25.0)
+	var start: Vector3 = c0 + face_n * (shell.half.y + 14.0)
 	start.y = Sim.height_at(start.x, start.z)
 	var aim: Vector3 = -face_n
 	aim.y = 0.0
@@ -6848,6 +7382,8 @@ func _crash_drive(rc: Race) -> void:
 	for g in tk.get_children():
 		if String(g.name).begins_with("Glass") and (g as Node3D).visible:
 			glass0 += 1
+	var walls0: int = _walls_up(shell)
+	var blocks0: int = _blocks_up(c0, 60.0)
 	var hp0: float = tk.health
 	var verts0: PackedVector3Array = (tk.get_node("Chassis") as MeshInstance3D).mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	tk.global_transform = Transform3D(Basis(Vector3.UP, atan2(-aim.x, -aim.z)), start + Vector3(0, tk.rest_height() + 0.05, 0))
@@ -6855,8 +7391,10 @@ func _crash_drive(rc: Race) -> void:
 	tk.angular_velocity = Vector3.ZERO
 	tk.reset_physics_interpolation()
 	Input.action_press(&"pitch_down")
+	var deepest := INF
 	for k in Engine.physics_ticks_per_second * 4:
 		await world.get_tree().physics_frame
+		deepest = minf(deepest, tk.global_position.dot(face_n))
 	Input.action_release(&"pitch_down")
 	var glass1 := 0
 	for g in tk.get_children():
@@ -6875,6 +7413,8 @@ func _crash_drive(rc: Race) -> void:
 		if ch is GPUParticles3D and (ch as GPUParticles3D).emitting:
 			fx += 1
 	print("[crash] house at %s, %.0f m off: knocks %s" % [str(c0.round()), best_d, str(tk.crash_log)])
+	print("[crash] %.0f kg: %d bays broken in, %.1f m past the wall's line" % [tk.mass,
+		tk.crash_log.reduce(func(a, b): return a + int(b[2]), 0), c0.dot(face_n) + shell.half.y - deepest])
 	print("[crash] car: health %.0f -> %.0f, %d of %d vertices bent (most %.2f m), glass %d -> %d, %d smoke/fire emitters" % [
 		hp0, tk.health, bent, verts0.size(), most, glass0, glass1, fx])
 	if tk.crash_log.is_empty():
@@ -6885,8 +7425,52 @@ func _crash_drive(rc: Race) -> void:
 		bad.append("no dent")
 	if tk.health >= hp0:
 		bad.append("the car took nothing")
+	# and burning out against it: a car's fuel, not a bomb. The wall it is up
+	# against may be holed; the house stands, and so does the street.
+	var walls1: int = _walls_up(shell)
+	# (put back nose to it: it bounces off, and rolls)
+	var up_to: Vector3 = c0 + face_n * (shell.half.y + 2.5)
+	up_to.y = Sim.height_at(up_to.x, up_to.z)
+	tk.global_transform = Transform3D(Basis(Vector3.UP, atan2(-aim.x, -aim.z)), up_to + Vector3(0, tk.rest_height(), 0))
+	tk.linear_velocity = Vector3.ZERO
+	tk.angular_velocity = Vector3.ZERO
+	tk.reset_physics_interpolation()
+	await world.get_tree().physics_frame
+	tk.apply_damage(9999.0)
+	for k in Engine.physics_ticks_per_second * 5:
+		await world.get_tree().physics_frame
+	var walls2: int = _walls_up(shell)
+	var blocks2: int = _blocks_up(c0, 60.0)
+	print("[crash] blown up %.1f m from the house's middle: its walls %d -> %d rammed -> %d after, buildings standing within 60 m %d -> %d" % [
+		Vector2(tk.global_position.x - c0.x, tk.global_position.z - c0.z).length(), walls0, walls1, walls2, blocks0, blocks2])
+	if walls2 < walls0 * 0.75:
+		bad.append("the house came down")
+	if blocks2 < blocks0:
+		bad.append("%d buildings flattened" % (blocks0 - blocks2))
 	print("[crash] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
 	world.get_tree().quit()
+
+## Bays of wall still up in `sh`; none if the block has gone.
+func _walls_up(sh: Variant) -> int:
+	if not is_instance_valid(sh) or Obstacles.gone(sh.block_id):
+		return 0
+	var n := 0
+	for st in sh.storeys:
+		for p in st["parts"]:
+			if bool(p[3]) and String(p[4]) == "wall":
+				n += 1
+	return n
+
+## Opened-up buildings still standing within `r` of `c`.
+func _blocks_up(c: Vector3, r: float) -> int:
+	var n := 0
+	for t in TownSet.live:
+		if not is_instance_valid(t):
+			continue
+		for h in t._hollowed:
+			if (h as Array).size() > 6 and (h[3] as Vector3).distance_to(c) < r and _walls_up(h[6]) > 0:
+				n += 1
+	return n
 
 func _rail_drive(rc: Race) -> void:
 	var tk: Tank = rc.me
@@ -7195,6 +7779,12 @@ func tick_drive_test() -> void:
 		_drive_test = false
 		if _turn_test:
 			_run_turn(world.tank)
+		elif _slide_test:
+			_run_slide(world.tank)
+		elif _smoke_test:
+			_run_smoke(world.tank)
+		elif _tanker_test:
+			_run_tanker(world.tank)
 		elif _runover:
 			_run_runover(world.tank)
 		else:
@@ -7203,6 +7793,9 @@ func tick_drive_test() -> void:
 	if not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
 		return
 	_drive_test = false
+	if _tanker_test:
+		_run_tanker_parked()
+		return
 	_run_drive_test()
 
 var _runover := false
@@ -7266,6 +7859,382 @@ func _turn_at(tk: Tank, spot: Vector3, want: float) -> Array:
 	var w: float = yaw_sum / maxf(float(n), 1.0)
 	var v: float = v_sum / maxf(float(n), 1.0)
 	return [v * 3.6, v / maxf(w, 0.001), v * w / 9.81, rad_to_deg(absf(tk._steer)), slip_max]
+
+## --smoketest[=DIR] (--jet=veh:car_saloon --preset=free; with a DIR, windowed,
+## pictures): a car, a tank and an aeroplane come to grief, and each sends up a
+## column of smoke; more than there may be at once stay at the most; and those
+## off a wreck stop when it goes.
+var _smoke_test := false
+
+func _run_smoke(tk: Tank) -> void:
+	var bad: Array = []
+	var hz: int = Engine.physics_ticks_per_second
+	Effects.SMOKE.testing = true
+	var cam := Camera3D.new()
+	cam.far = 6000.0
+	world.add_child(cam)
+	await _slide_from(tk, 0.0)
+	var at: Vector3 = tk.global_position + tk.global_transform.basis.x * 14.0
+	var car := Tank.new()
+	car.setup(0, "car_saloon")
+	world.add_child(car)
+	car.global_transform = Tank.ground_pose(at, 0.3, car.rest_height())
+	world.hud.visible = false
+	var t2 := Tank.new()
+	t2.setup(1, "m1a2")
+	world.add_child(t2)
+	t2.global_transform = Tank.ground_pose(at + Vector3(45.0, 0.0, 0.0), 0.6, t2.rest_height())
+	for k in hz:
+		await world.get_tree().physics_frame
+	car.apply_damage(1e6)
+	t2.apply_damage(1e6)
+	Effects.SMOKE.crash(world, at + Vector3(110.0, 0.0, 0.0), 2.2, 200.0)
+	var mid: Vector3 = at + Vector3(50.0, 22.0, 0.0)
+	print("[smoke] %d columns off a car, a tank with its turret off, and an aeroplane" % Effects.SMOKE.all.size())
+	if Effects.SMOKE.all.size() != 4:
+		bad.append("%d columns, not 4" % Effects.SMOKE.all.size())
+	for s in [2, 9, 9]:
+		for k in hz * int(s):
+			await world.get_tree().physics_frame
+		await _tanker_shot("smoke_%s_%d" % ["up", int(Engine.get_physics_frames() / 100.0)], mid, Vector3(10.0, -12.0, 105.0), cam)
+	await _tanker_shot("smoke_car", at + Vector3(0, 4, 0), Vector3(-8.0, 1.0, 16.0), cam)
+	await _tanker_shot("smoke_far", mid, Vector3(200.0, 60.0, 900.0), cam)
+	# a real aeroplane coming down, and a ship going
+	var n0: int = Effects.SMOKE.all.size()
+	if is_instance_valid(world.player):
+		world.player.explode(false)
+		for k in hz * 3:
+			await world.get_tree().physics_frame
+		print("[smoke] aeroplane blown up on the field: %d more" % (Effects.SMOKE.all.size() - n0))
+		if Effects.SMOKE.all.size() <= n0:
+			bad.append("none off the aeroplane")
+	var sh := world.get_tree().get_first_node_in_group("ships") as Ship
+	if sh != null:
+		n0 = Effects.SMOKE.all.size()
+		sh._break_up()
+		print("[smoke] ship %s: %d more" % [sh.kind, Effects.SMOKE.all.size() - n0])
+		if Effects.SMOKE.all.size() <= n0:
+			bad.append("none off the ship")
+	else:
+		print("[smoke] no ship about: not tried")
+	print("[smoke] %.1f fps" % Engine.get_frames_per_second())
+	for k in 40:
+		Effects.SMOKE.rise(world, at + Vector3(float(k) * 5.0, 0.0, 60.0), 1.0, 300.0)
+	var going := 0
+	for c in Effects.SMOKE.all:
+		going += 0 if c._out else 1
+	if going > Effects.SMOKE.MOST:
+		bad.append("%d at once" % going)
+	t2.queue_free()
+	for k in 30:
+		await world.get_tree().physics_frame
+	for c in Effects.SMOKE.all:
+		if is_instance_valid(c) and not c._out and c._on != null and c._on.get_ref() == null:
+			bad.append("one off a wreck that has gone")
+	print("[smoke] %d going with 40 more asked for" % going)
+	print("[smoke] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+
+## --tankertest[=DIR] (--jet=veh:car_tanker --preset=free; with a DIR,
+## windowed, pictures): a round holes it and it leaks, driven off it leaves a
+## trail, the far end of that lit burns back to it and it goes up -- and one
+## nearly empty goes up smaller.
+var _tanker_test := false
+var _tanker_dir := ""
+
+func _tanker_shot(nm: String, at: Vector3, from: Vector3, cam: Camera3D) -> void:
+	if _tanker_dir == "":
+		return
+	cam.global_position = at + from
+	cam.look_at(at, Vector3.UP)
+	cam.make_current()
+	for k in 4:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png(_tanker_dir.path_join(nm + ".png"))
+
+func _run_tanker(tk: Tank) -> void:
+	var bad: Array = []
+	var hz: int = Engine.physics_ticks_per_second
+	var tl: TankerLoad = tk.cargo as TankerLoad
+	if tl == null:
+		print("[tanker] RESULT: FAILED -- no load in it")
+		world.get_tree().quit()
+		return
+	var cam := Camera3D.new()
+	cam.far = 4000.0
+	world.add_child(cam)
+	await _slide_from(tk, 0.0)
+	await _tanker_shot("1_whole", tk.global_position + Vector3(0, 1.6, 0), Vector3(8.0, 2.5, -7.0), cam)
+	await _tanker_shot("2_back", tk.global_position + Vector3(0, 1.6, 0), Vector3(-6.0, 2.5, 8.5), cam)
+	# a round high up, over nothing but air once it has run down a bit, and one low
+	var side: Vector3 = tk.global_transform * Vector3(1.14, 1.75, 1.0)
+	tk.round_at(side, 30.0, null)
+	var full: float = tl.litres
+	var m0: float = tk.mass
+	for k in hz * 4:
+		await world.get_tree().physics_frame
+	await _tanker_shot("3_leak", side - Vector3(0, 0.7, 0), Vector3(4.5, 1.2, -1.5), cam)
+	print("[tanker] one hole, 4 s: %.0f of %.0f litres gone, %d pools" % [full - tl.litres, full, TankerLoad.Spill.all.size()])
+	if tl.litres >= full or TankerLoad.Spill.all.is_empty():
+		bad.append("it does not leak")
+	# and split: driven off, it leaves a trail
+	tl.hole(Vector3(1.0, 1.4, 1.5), TankerLoad.LEAK_SPLIT)
+	Input.action_press(&"pitch_down")
+	for k in hz * 7:
+		await world.get_tree().physics_frame
+	Input.action_release(&"pitch_down")
+	print("[tanker] driven 7 s: %.0f litres left, %.0f -> %.0f kg, %d pools behind it, %.0f m of trail" % [tl.litres, m0, tk.mass,
+		TankerLoad.Spill.all.size(), (TankerLoad.Spill.all[0] as Node3D).global_position.distance_to(tk.global_position)])
+	if TankerLoad.Spill.all.size() < 6 or tk.mass >= m0:
+		bad.append("no trail, or no lighter")
+	Input.action_press(&"pitch_up")
+	for k in hz * 2:
+		await world.get_tree().physics_frame
+		if tk.speed < 0.5:
+			break
+	Input.action_release(&"pitch_up")
+	# the far end of it lit
+	(TankerLoad.Spill.all[0] as TankerLoad.Spill).light(null, false)
+	var t_lit := -1.0
+	var t_up := -1.0
+	var big := 0.0
+	for k in hz * 45:
+		await world.get_tree().physics_frame
+		if t_lit < 0.0 and tl.burning:
+			t_lit = float(k) / hz
+			await _tanker_shot("4_alight", tk.global_position + Vector3(0, 1.5, 0), Vector3(16.0, 6.0, 14.0), cam)
+		if not tk.alive:
+			t_up = float(k) / hz
+			big = Sim.last_burst_r
+			break
+	for k in int(hz * 0.35):
+		await world.get_tree().physics_frame
+	await _tanker_shot("5_up", tk.global_position + Vector3(0, 3.0, 0), Vector3(45.0, 14.0, 40.0), cam)
+	for k in hz * 2:
+		await world.get_tree().physics_frame
+	var burning := 0
+	for s in TankerLoad.Spill.all:
+		if (s as TankerLoad.Spill).lit:
+			burning += 1
+	await _tanker_shot("6_after", tk.global_position + Vector3(0, 2.0, 0), Vector3(26.0, 9.0, 24.0), cam)
+	print("[tanker] lit at the far end: fire at the tanker after %.1f s, up after %.1f s, fireball %.0f m, %d pools burning" % [
+		t_lit, t_up, big, burning])
+	if t_lit < 2.0 or t_up < t_lit + 3.0:
+		bad.append("the fire did not run back to it and cook it")
+	# and one with a fiftieth of a load
+	var t2 := Tank.new()
+	t2.setup(0, "car_tanker")
+	world.add_child(t2)
+	t2.global_transform = Tank.ground_pose(tk.global_position + Vector3(0, 0, 90.0), 0.0, t2.rest_height())
+	await world.get_tree().physics_frame
+	(t2.cargo as TankerLoad).litres = full * 0.02
+	t2.apply_damage(1.0e6)
+	await world.get_tree().physics_frame
+	print("[tanker] nearly empty: fireball %.0f m" % Sim.last_burst_r)
+	if Sim.last_burst_r > big * 0.6:
+		bad.append("empty is as bad as full")
+	print("[tanker] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+
+## Tanker `tl`, on its wheels: rounds along its side leak where they went in, a
+## grenade thrown at it comes back off it and hurts it, and a round into the
+## pool, then one through the stream, lights it.
+func _tanker_rounds(tl: TankerLoad, bad: Array) -> void:
+	var t: Tank = tl.tank
+	var side: Vector3 = t.global_transform.basis.x.normalized()
+	for z in [-2.4, 0.5, 4.2]:
+		var n0: int = tl.holes.size()
+		var aim: Vector3 = t.to_global(Vector3(0.0, 1.8, z))
+		var from: Vector3 = aim + side * 4.0
+		var hc: Array = t.hull_cross(from, aim)
+		Effects.bullet(world, from, -side * 700.0, world.walker, 40.0, int(world.walker.side))
+		for k in 12:
+			await world.get_tree().physics_frame
+		if tl.holes.size() <= n0 or hc.is_empty():
+			bad.append("no hole at z %.1f" % z)
+			continue
+		var off: float = t.to_global(tl.holes[-1][0]).distance_to(from.lerp(aim, hc[0]))
+		print("[tanker] round at z %.1f: leak %.2f m from where it hit, alight %s" % [z, off, tl.burning])
+		if off > 0.15:
+			bad.append("leak %.2f m off" % off)
+	# a grenade
+	var hp0: float = t.health
+	var g := Firearm.Frag.new()
+	g.thrower = world.walker
+	g.team = int(world.walker.side)
+	g.fuse = 0.8
+	world.add_child(g)
+	g.global_position = t.to_global(Vector3(3.5, 2.2, 0.5))
+	g.vel = -side * 10.0
+	var through := false
+	for k in 150:
+		await world.get_tree().physics_frame
+		if is_instance_valid(g):
+			through = through or t.to_local(g.global_position).x < 0.6
+	print("[tanker] grenade: went through it %s, hull %.0f -> %.0f, alight %s" % [through, hp0, t.health, tl.burning])
+	if through or t.health >= hp0:
+		bad.append("grenade went through or did nothing")
+	# the pool, then the stream, each on a tanker that is not alight
+	for what in ["pool", "stream"]:
+		for s in TankerLoad.Spill.all.duplicate():
+			if is_instance_valid(s):
+				s.queue_free()
+		var c := Tank.new()
+		c.setup(0, "car_tanker")
+		world.add_child(c)
+		c.global_position = Vector3(t.global_position.x + (400.0 if what == "pool" else 460.0), 0.0, t.global_position.z)
+		c.global_position.y = Sim.height_at(c.global_position.x, c.global_position.z) + 0.4
+		for k in 60:
+			await world.get_tree().physics_frame
+		var l: TankerLoad = TankerLoad.of(c)
+		if l == null:
+			bad.append("no load on a new tanker")
+			return
+		c.round_at(c.to_global(Vector3(1.2, 1.8, 0.5)), 5.0, null)
+		for k in 180:
+			await world.get_tree().physics_frame
+		if l.burning or l.holes.is_empty():
+			bad.append("could not set up the %s" % what)
+			continue
+		var at: Vector3 = c.to_global(l.holes[0][0]) + c.global_transform.basis.x * 0.3 + Vector3(0, -0.12, 0)
+		var a: Vector3 = at + c.global_transform.basis.z * 5.0
+		if what == "pool":
+			at = (TankerLoad.Spill.all[-1] as Node3D).global_position
+			a = at + c.global_transform.basis.x * 5.0 + Vector3(0, 1.5, 0)
+		Effects.bullet(world, a, (at - a).normalized() * 700.0, world.walker, 40.0, int(world.walker.side))
+		for k in 30:
+			await world.get_tree().physics_frame
+		var lit: bool = l.burning
+		for s in TankerLoad.Spill.all:
+			lit = lit or (is_instance_valid(s) and s.lit)
+		print("[tanker] shot the %s: lit %s" % [what, lit])
+		if not lit:
+			bad.append("shooting the %s did not light it" % what)
+
+## The same flag in a town (--preset=cqb:foot --cqbtown=N): a parked tanker
+## shot with a real round comes off the street leaking, and one with a grenade
+## beside it is lit.
+func _run_tanker_parked() -> void:
+	var bad: Array = []
+	for k in 240:
+		await world.get_tree().physics_frame
+	var mis: Array = []
+	for id in TankerLoad.parked:
+		var m: Variant = TankerLoad.parked[id]
+		if is_instance_valid(m) and TownSet._drivable(m) and not mis.has(m):
+			mis.append(m)
+	print("[tanker] %d parked in town" % mis.size())
+	for i in mini(mis.size(), 2):
+		var mi: MeshInstance3D = mis[i]
+		var at: Vector3 = mi.global_transform * Vector3(0.0, 1.9, 1.0)
+		var before: Array = world.get_tree().get_nodes_in_group("vehicles")
+		if i == 0:
+			var from: Vector3 = at + mi.global_transform.basis.x.normalized() * 4.0
+			Effects.bullet(world, from, (at - from).normalized() * 700.0, world.walker, 40.0, 0)
+		else:
+			Effects.explosion(world, at + mi.global_transform.basis.x.normalized() * 2.5, 6.0, true, false)
+		for k in 90:
+			await world.get_tree().physics_frame
+		var got: TankerLoad = null
+		for v in world.get_tree().get_nodes_in_group("vehicles"):
+			if not before.has(v) and TankerLoad.of(v) != null:
+				got = TankerLoad.of(v)
+		if got == null:
+			bad.append("%s one stayed scenery" % ("the shot" if i == 0 else "the blown"))
+			continue
+		print("[tanker] %s: %d holes, %.0f litres gone, alight %s" % ["shot" if i == 0 else "blown", got.holes.size(),
+			got.full - got.litres, got.burning])
+		if got.holes.is_empty() or got.litres >= got.full or (i == 1 and not got.burning):
+			bad.append("no leak or no fire from %s one" % ("the shot" if i == 0 else "the blown"))
+		if i == 0 and not got.holes.is_empty():
+			await _tanker_rounds(got, bad)
+	if mis.is_empty():
+		bad.append("none parked")
+	print("[tanker] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+
+## --slidetest: on the apron with the player's own keys -- which way it leans
+## in a corner, the foot brake straight and in a corner, and a handbrake turn:
+## the back has to come round, and the car be caught again when it is let go.
+var _slide_test := false
+
+func _slide_from(tk: Tank, v: float) -> void:
+	for a in [&"pitch_down", &"pitch_up", &"roll_left", &"roll_right", &"brakes"]:
+		Input.action_release(a)
+	var spot := Vector3(30.0, 0.0, -700.0)
+	spot.y = Sim.height_at(spot.x, spot.z)
+	tk.global_transform = Tank.ground_pose(spot, 0.0, tk.rest_height())
+	tk.linear_velocity = Vector3.ZERO
+	tk.angular_velocity = Vector3.ZERO
+	tk.reset_physics_interpolation()
+	for k in 60:
+		await world.get_tree().physics_frame
+	tk.linear_velocity = -tk.global_transform.basis.z * v
+	for k in 10:
+		await world.get_tree().physics_frame
+
+func _run_slide(tk: Tank) -> void:
+	var bad: Array = []
+	var hz: int = Engine.physics_ticks_per_second
+	for k in 60:
+		await world.get_tree().physics_frame
+	await _slide_from(tk, 18.0)
+	Input.action_press(&"roll_right")
+	for k in hz:
+		await world.get_tree().physics_frame
+	# + is the right side down: into a right-hander
+	var lean: float = -rad_to_deg(asin(clampf(tk.global_transform.basis.x.y, -1.0, 1.0)))
+	print("[slide] right-hand corner at 65 km/h: leans %.1f deg %s" % [absf(lean), "in" if lean > 0.0 else "out"])
+	if lean > 0.0:
+		bad.append("leans into its corners")
+	for turning in [false, true]:
+		await _slide_from(tk, 28.0)
+		var p0: Vector3 = tk.global_position
+		var slip := 0.0
+		Input.action_press(&"pitch_up")
+		if turning:
+			Input.action_press(&"roll_right")
+		for k in hz * 8:
+			await world.get_tree().physics_frame
+			if tk.speed < 1.5:
+				break
+			if tk.speed > 5.0:
+				slip = maxf(slip, _slip_deg(tk))
+		var d: float = tk.global_position.distance_to(p0)
+		print("[slide] foot brake from 100 km/h%s: %.0f m, most slip %.1f deg" % [
+			" in a corner" if turning else "", d, slip])
+		if d > 60.0 or slip > 15.0:
+			bad.append("brakes badly: %.0f m, %.0f deg" % [d, slip])
+	for v in [12.0, 20.0]:
+		await _slide_from(tk, v)
+		var y0: float = tk.global_rotation.y
+		Input.action_press(&"roll_right")
+		for k in int(hz * 0.2):
+			await world.get_tree().physics_frame
+		Input.action_press(&"brakes")
+		var slip := 0.0
+		for k in int(hz * 0.8):
+			await world.get_tree().physics_frame
+			slip = maxf(slip, _slip_deg(tk))
+		var turned: float = absf(rad_to_deg(wrapf(tk.global_rotation.y - y0, -PI, PI)))
+		Input.action_release(&"brakes")
+		Input.action_release(&"roll_right")
+		Input.action_press(&"pitch_down")
+		var caught := -1.0
+		for k in hz * 3:
+			await world.get_tree().physics_frame
+			slip = maxf(slip, _slip_deg(tk))
+			if caught < 0.0 and _slip_deg(tk) < 4.0:
+				caught = float(k) / hz
+		print("[slide] handbrake turn at %.0f km/h: round %.0f deg in a second, most slip %.0f deg, caught after %.2f s, up %.2f" % [
+			v * 3.6, turned, slip, caught, tk.global_transform.basis.y.y])
+		if slip < 12.0:
+			bad.append("the handbrake does not let the back go")
+		if slip > 100.0 or caught < 0.0 or tk.global_transform.basis.y.y < 0.9:
+			bad.append("it could not be caught from %.0f km/h" % (v * 3.6))
+	print("[slide] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
 
 ## --runovertest: a man standing on the apron, a car at 20 m/s into him. He
 ## is killed, falls as a whole body (not in pieces), and is thrown the way
@@ -7742,7 +8711,7 @@ func _fl_walk(pts: PackedVector3Array, limit: float) -> bool:
 		var q: Vector3 = pts[i]
 		var d := Vector2(q.x - w.global_position.x, q.z - w.global_position.z)
 		var dy_ok: bool = q.y < -1e8 or absf(q.y - w.global_position.y) < 1.4
-		if d.length() < (0.5 if i == pts.size() - 1 else 0.6) and dy_ok:
+		if d.length() < (0.5 if i == pts.size() - 1 else 0.35) and dy_ok:
 			i += 1
 			continue
 		w.yaw = atan2(-d.x, -d.y)

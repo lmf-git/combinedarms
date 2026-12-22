@@ -950,7 +950,7 @@ func _select(id: String) -> void:
 		var top: float = float(kd["top"]) * 3.6
 		if bool(kd.get("civil", false)):
 			# a car: nothing to lay and nothing to fire
-			_blurb.text = "%s\n\nSomebody's car. No gun and no armour: it is quick, it is quiet, and a rifle round goes through it.\n\nW/S drive, A/D steer, %s brake, U to get out. Any car parked in a street can be got into the same way: walk up to it and press U." % [
+			_blurb.text = "%s\n\nSomebody's car. No gun and no armour: it is quick, it is quiet, and a rifle round goes through it.\n\nW/S drive and brake, A/D steer, %s handbrake, U to get out. Any car parked in a street can be got into the same way: walk up to it and press U." % [
 				str(kd["name"]), Sim.keys.label(&"brakes")]
 			for r in [["ROLE", 1.0, "civilian car"],
 					["TOP SPEED", clampf(top / 200.0, 0.05, 1.0), "%d km/h" % int(top)],

@@ -140,6 +140,19 @@ static func _bake(id: String) -> AudioStreamWAV:
 				ph += TAU * f / float(RATE)
 				b[i] = sin(ph) * 0.6 + sin(ph * 2.0) * 0.22 + sin(ph * 3.0) * 0.1
 			return _wav(_norm(b, 0.7), true)
+		"tyre_squeal":
+			# Rubber dragged over a road: a few notes close together, none of
+			# them steady, and the scrub under them. A second, looped, with
+			# every wobble a whole number of turns so there is no seam.
+			var tn := RATE
+			var tb := _noise(tn, 0.30, 223, 0.05)
+			for i in tn:
+				var tt: float = float(i) / float(RATE)
+				var wob: float = sin(TAU * 7.0 * tt) * 1.6 + sin(TAU * 13.0 * tt) * 0.9
+				var tone: float = sin(TAU * 870.0 * tt + wob) + 0.7 * sin(TAU * 1130.0 * tt - wob * 1.3) \
+					+ 0.3 * sin(TAU * 1745.0 * tt + wob * 2.0)
+				tb[i] = tb[i] * 0.45 + tone * 0.22 * (0.8 + 0.2 * sin(TAU * 5.0 * tt))
+			return _wav(_norm(_seamless(tb, 900), 0.6), true)
 		"motor_petrol", "motor_diesel":
 			# A piston engine at a steady speed, a second of it, looped: a
 			# train of firing pulses, each a short burst of exhaust noise and

@@ -47,6 +47,8 @@ pictures and need a window; `DIR` is where the pictures go.
 | Starship on the pad (gear, ramp, walk-about) | `godot --path . -- --preset=starship:f22` |
 | A street fight (CQB) in a given town | `godot --path . -- --preset=cqb:foot --cqbtown=1` |
 | Armour in the streets | `godot --path . -- --preset=ground:veh:m1a2` |
+| Wrecks and their smoke on the other machine; the parked cars burnt and dented, whose `[cars]` lists are to be the same on both | `--headless ... --preset=conquest:f16 --smokenet=host` | `--headless ... --preset=conquest:f16 --smokenet=join` |
+| The street's cars on both machines: tankers holed, lit and gone up, cars run over, shot, driven off and left, before and after the join (`[cars]` lists the same on both, but for a wall crushed before the join); then each leaves and plays alone | `--headless ... --preset=free:f16 --carnet=host` | `--headless ... --preset=free:f16 --carnet=join` |
 | Zombie survival | `godot --path . -- --preset=zombies:foot` |
 | Firing range | `godot --path . -- --preset=range:f16` |
 | Night in town, a lamp shot out | `godot --path . -- --preset=cqb:foot --cqbtown=1 --hour=22.5` |
@@ -71,6 +73,8 @@ Useful with any of them:
 | Check | Command |
 |---|---|
 | Tower: built up as climbed, blown out, falls, slabs, doors gone, nothing left floating or unowned | `--preset=cqb:foot --cqbtown=1 --towertest` |
+| Who a falling tower kills (the player too); a tanker's blast against the player; nothing left drawn of a building that is down, however it came down | `--preset=cqb:foot --cqbtown=1 --crushtest` · `--fuelkill` · `--cqbtown=2 --floortest[=DIR]` (windowed for pictures) |
+| A fallen tower stays down (every slab that moves after it lands is listed); the same building drawn far off and built up close, a picture of each | `--preset=cqb:foot --cqbtown=1 --refall` · `--cqbtown=2 --loadshots=DIR` (windowed; `--office` with it: glass office blocks only) |
 | Parked car and grenades: dented, crippled, burnt out | `--preset=cqb:foot --cqbtown=1 --carstagetest` |
 | Rocks standing on any airfield, in any town or on a road (with `=DIR`, windowed, the home field and nearest town from above) | `--preset=free:f16 --rockclear[=DIR]` |
 | The aircraft blown up where it is, for what the engine says about it (windowed) | `--preset=free:ANY --wrecktest` |
@@ -97,6 +101,8 @@ Useful with any of them:
 | Craters under buildings | `--preset=cqb:foot --cqbtown=1 --cratertest` (`--cratershot=DIR`) |
 | Towns mended between matches | `--preset=cqb:foot --cqbtown=1 --mendtest` |
 | Furniture, photographed | `--preset=cqb:foot --cqbtown=1 --furnishshot=DIR` (windowed) |
+| Windows shot out (cars, lorries, upstairs), and none upstairs with a wall or furniture across it | `--preset=cqb:foot --cqbtown=1 --glasstest` |
+| What opening a building up costs as someone walks to it, step by step; `=whole`: built in one go instead -- each building's `[openb]` line must be the same | `--preset=cqb:foot --cqbtown=1 --openbench[=whole]` |
 | Doors in the town's buildings | `--preset=cqb --doortest` |
 | Ladders left against nothing | `--preset=cqb:foot --ladderfall` |
 | Ruins: rounds through what is left | `--preset=ground:foot --ruintest` |
@@ -151,6 +157,11 @@ Useful with any of them:
 | Race course | `--preset=race --racetest` |
 | Bridge rails | `--preset=race --railtest` |
 | Car into a house front | `--preset=race --crashtest` |
+| Handling: turning circle by speed; lean, brakes and handbrake turns | `--headless ... --jet=veh:car_saloon --preset=free --drivetest --turntest` · `--slidetest` |
+| Smoke columns off wrecks (`=DIR` saves pictures, windowed) | `--jet=veh:car_saloon --preset=free --smoketest` |
+| Aircraft in pieces: wings and all lie on the ground; smoke off wings, ground targets, a rocket | `--jet=veh:car_saloon --preset=free --piecetest` (`=DIR` for pictures, windowed) |
+| Fuel tanker: leaks, trail, fire, going up (`=DIR` saves pictures, windowed) | `--jet=veh:car_tanker --preset=free --tankertest` |
+| Fuel tanker parked in a town: rounds, a grenade, lighting the pool and the stream | `--headless ... --preset=cqb:foot --cqbtown=2 --drivetest --tankertest` |
 | Shooting from a car | `--preset=race --cargunstest` |
 | Police chase / stop | `--preset=police --policetest` · `--busttest` |
 | Tank vs aircraft | `--preset=ground:veh:m1a2 --tankair[=kind]` |

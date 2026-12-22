@@ -337,6 +337,7 @@ func _pick(kind: String) -> String:
 func room_spot(room: Array) -> Vector3:
 	var sh: BuildingShell = room[3] if room.size() > 3 and room[3] != null and is_instance_valid(room[3]) else null
 	if sh != null:
+		sh.finish_opening()
 		var top: int = mini(sh.storeys.size() - 1, sh._inside_n) if sh.interior else 0
 		var k: int = _rng.randi_range(0, top)
 		var p: Vector3 = _furniture_top(sh, k) if _rng.randf() < 0.45 else Vector3.INF

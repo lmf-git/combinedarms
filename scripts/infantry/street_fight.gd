@@ -766,6 +766,9 @@ func tick_town_sets(delta: float) -> void:
 
 
 var _open_tick := 0.0
+## Between one step of a building being opened and the next, a floor built or
+## a floor furnished: small ones, so close together.
+const OPEN_STEP := 0.1
 
 ## The buildings of the town about the man on foot (or the eye) opened up as
 ## he comes near them, one a tick (`TownSet.open_near`).
@@ -780,6 +783,7 @@ func _open_near() -> void:
 			for i in _town_sets:
 				var ts0: Variant = _town_sets[i]
 				if is_instance_valid(ts0) and (ts0 as TownSet).furnish_next():
+					_open_tick = OPEN_STEP
 					return
 			_open_near_others()
 			return
@@ -797,6 +801,7 @@ func _open_near() -> void:
 	for i in _town_sets:
 		var ts: Variant = _town_sets[i]
 		if is_instance_valid(ts) and (ts as TownSet).furnish_next():
+			_open_tick = OPEN_STEP
 			return
 	for i in _town_sets:
 		var ts: Variant = _town_sets[i]

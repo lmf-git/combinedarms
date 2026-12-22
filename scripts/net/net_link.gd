@@ -426,6 +426,9 @@ func leave() -> void:
 		_free_all(d)
 	survival.clear_client()
 	units.clear(not is_host)
+	CarWreck.forget()
+	CarSync.forget()
+	DamageSync.out.clear()
 	sentries.clear()
 	starship.reset()
 	_gen_loaded = -1
@@ -482,6 +485,7 @@ func _on_peer_left(id: int) -> void:
 		if is_instance_valid(g):
 			(g as Node).queue_free()
 		d.erase(id)
+	CarSync.LOOSE.peer_left(id)
 	roster.erase(id)
 	starship.left(id)
 	roster_changed.emit()
@@ -948,6 +952,7 @@ var _car_look_of := 0
 
 func _tick_cars(delta: float) -> void:
 	_car_t += delta
+	CarSync.LOOSE.tick(delta)
 	if _car_t >= 0.1 and not CarSync.out.is_empty():
 		_car_t = 0.0
 		var ev: Array = CarSync.take()
@@ -1053,9 +1058,7 @@ func net_ai_state(idx: PackedInt32Array, pos: PackedVector3Array,
 		if alive[i] == 0:
 			g.remote_firing = false
 			if g.alive:
-				g.alive = false
-				g.visible = false
-				Effects.explosion(world, g.global_position, 12.0)
+				g.fall_dead()
 			continue
 		if not g.has_meta("t_rx"):
 			g.global_position = pos[i]     # first fix: snap, do not fly in from the spawn
@@ -1071,19 +1074,23 @@ func net_ai_state(idx: PackedInt32Array, pos: PackedVector3Array,
 		g.remote_firing = (alive[i] & 2) != 0
 
 @rpc("authority", "call_remote", "reliable")
-func net_ai_gone(idx: PackedInt32Array) -> void:
+func net_ai_gone(idx: PackedInt32Array, shot := PackedByteArray()) -> void:
 	if is_host or world == null:
 		return
-	for key in idx:
+	for i in idx.size():
+		var key: int = idx[i]
 		var g: Aircraft = live(ai_ghosts, key) as Aircraft
 		ai_ghosts.erase(key)
 		ai_kinds.erase(key)
 		if g != null and is_instance_valid(g):
 			if verbose:
 				print("[net] ai %d removed by the host" % key)
-			if g.visible:
-				Effects.explosion(world, g.global_position, 12.0)
-			g.queue_free()
+			if g.visible and i < shot.size() and shot[i] == 1:
+				# it falls, in pieces, and burns where it lands, as it does there
+				g.fall_dead()
+				continue
+			if g.alive:
+				g.queue_free()
 
 # --------------------------------------------------------------- weather
 ## The sky is host-authoritative, like everything else that everyone has to
@@ -1639,14 +1646,20 @@ func _publish_ai() -> void:
 	# anything that has left the live set is dead or despawned; say so once,
 	# reliably, or the clients keep a frozen ghost of it for ever
 	var gone := PackedInt32Array()
+	var shot := PackedByteArray()       # 1: shot down, and falling; 0: taken away
+	var falling := {}
+	for n in world.get_tree().get_nodes_in_group("bandits"):
+		if is_instance_valid(n) and not n.is_in_group("remote") and not n.is_alive():
+			falling[ai_key(n)] = true
 	for key in _ai_seen.keys():
 		if not now.has(key):
 			gone.append(key)
+			shot.append(1 if falling.has(key) else 0)
 			_ai_seen.erase(key)
 	if gone.size() > 0:
 		if verbose:
 			print("[net] ai gone: %s" % str(gone))
-		rpc("net_ai_gone", gone)
+		rpc("net_ai_gone", gone, shot)
 	var new_idx := PackedInt32Array()
 	var new_kinds := PackedStringArray()
 	var new_teams := PackedInt32Array()
@@ -1908,6 +1921,9 @@ func match_reset() -> void:
 	for d in [ai_ghosts, veh_ghosts, foot_ghosts]:
 		_free_all(d)
 	units.clear(true)
+	CarWreck.forget()
+	CarSync.forget()
+	DamageSync.out.clear()
 	sentries.clear()
 	starship.reset()
 	ai_kinds.clear()
@@ -1923,6 +1939,12 @@ func net_resync() -> void:
 	if is_host:
 		units.resend()
 		_ai_seen.clear()
+		var ev: Array = CarWreck.events()
+		if not ev.is_empty():
+			rpc_id(multiplayer.get_remote_sender_id(), "net_damage", my_id, ev)
+		var cv: Array = CarSync.LOOSE.events()
+		if not cv.is_empty():
+			rpc_id(multiplayer.get_remote_sender_id(), "net_cars", my_id, cv)
 
 ## Host: the match's result, so it ends on every screen at once and for the
 ## same reason rather than whenever each copy of the count got there.

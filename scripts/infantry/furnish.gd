@@ -260,7 +260,9 @@ static func fill(sh: BuildingShell, k: int) -> int:
 	var hx: float = sh.half.x - wt
 	var hz: float = sh.half.y - wt
 	var area: float = hx * hz * 4.0
-	var tries: int = clampi(roundi(area * TRIES_PER_M2), 6, 60)
+	# (a third as many again as there were: what is turned away from in
+	# front of a window is put somewhere else, not left out)
+	var tries: int = clampi(roundi(area * TRIES_PER_M2 * 1.35), 8, 80)
 	var want: int = clampi(roundi(area * PIECES_PER_M2), 2, 24)
 	var plan := Plan.new(hx, hz)
 	plan.draw(sh, parts, fy)
@@ -309,6 +311,8 @@ class Plan:
 	## What stands at knee height, as rects, for finding the wall a piece
 	## goes against exactly.
 	var walls: Array = []
+	## The outside walls, which stand past the plan's edge: [rect, bits] each.
+	var outer: Array = []
 
 	func _init(half_x: float, half_z: float) -> void:
 		hx = half_x
@@ -344,7 +348,15 @@ class Plan:
 
 	func at(x: float, z: float) -> int:
 		if absf(x) >= hx or absf(z) >= hz:
-			return 31
+			# in the outside wall: what of it stands there. It was all of it
+			# taken for solid, and wardrobes stood across the windows.
+			if absf(x) > hx + TownSet.WALL_T or absf(z) > hz + TownSet.WALL_T:
+				return 31
+			var b := 0
+			for w in outer:
+				if (w[0] as Rect2).has_point(Vector2(x, z)):
+					b |= int(w[1])
+			return b
 		return bits[int(floor((z + hz) / CELL)) * nx + int(floor((x + hx) / CELL))]
 
 	## The storey's walls, stairs and what is already in it, at `fy`.
@@ -369,6 +381,8 @@ class Plan:
 				continue
 			var r := Rect2(mid.x - size.x * 0.5, mid.z - size.z * 0.5, size.x, size.z)
 			mark(r, b)
+			if r.position.x < -hx or r.position.y < -hz or r.end.x > hx or r.end.y > hz:
+				outer.append([r, b])
 			if b & KNEE:
 				walls.append(r)
 		for r in sh.keep_out_rects():
@@ -561,18 +575,31 @@ static func _put(sh: BuildingShell, parts: Array, pc: Dictionary, c: Vector3, ba
 	sh.own_furniture(id)
 	parts.append([size, mid, id, true, "furn", {"look": look, "top": bool(pc["top"])}])
 
-## Draw the furniture of a storey's parts into `st`, in its colours.
-static func draw(st: SurfaceTool, parts: Array) -> bool:
-	var any := false
+## Draw the furniture of a storey's parts as a surface of `am`, in its colours.
+static func draw(am: ArrayMesh, parts: Array) -> bool:
+	var vv := PackedVector3Array()
+	var nn := PackedVector3Array()
+	var cc := PackedColorArray()
 	for p in parts:
 		if not bool(p[3]) or String(p[4]) != "furn":
 			continue
 		var mid: Vector3 = p[1]
 		for bx in (p[5] as Dictionary)["look"]:
-			st.set_color(bx[2])
-			MeshKit.box(st, bx[0], mid + (bx[1] as Vector3))
-		any = true
-	return any
+			var from: int = vv.size()
+			BuildingShell._stamp(vv, nn, bx[0], mid + (bx[1] as Vector3))
+			var c := PackedColorArray()
+			c.resize(vv.size() - from)
+			c.fill(bx[2])
+			cc.append_array(c)
+	if vv.is_empty():
+		return false
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vv
+	arrays[Mesh.ARRAY_NORMAL] = nn
+	arrays[Mesh.ARRAY_COLOR] = cc
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return true
 
 ## Lights in floor `k`'s ceiling, `ceil_y` in the building's frame, hung on
 ## `mi` (the storey's own drawing, so they come down with it): a fitting

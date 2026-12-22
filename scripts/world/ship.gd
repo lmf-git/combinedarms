@@ -128,7 +128,7 @@ var _fore: Node3D
 var _aft: Node3D
 var _broken := false
 var _wreck_fire: GPUParticles3D
-var _wreck_smoke: GPUParticles3D
+var _wreck_smoke: Node3D
 var _vls_deck: Node3D
 var _vls_muzzle := Vector3(0, 6, -20)
 var team := 1
@@ -1460,7 +1460,7 @@ func _sink(delta: float) -> void:
 	if is_instance_valid(_wreck_fire) and _sinking > 22.0:
 		_wreck_fire.emitting = false
 	if is_instance_valid(_wreck_smoke) and _sinking > 40.0:
-		_wreck_smoke.emitting = false
+		_wreck_smoke.stop()
 	if _sinking > 58.0:
 		queue_free()
 
@@ -1624,11 +1624,8 @@ func _break_up() -> void:
 	fire.position = Vector3(0, fb + 2.0, -l * 0.12)
 	add_child(fire)
 	_wreck_fire = fire
-	var smoke := Effects.trail_particles(Color(0.16, 0.16, 0.17), 16.0, 52)
-	smoke.emitting = true
-	smoke.position = Vector3(0, fb + 5.0, -l * 0.10)
-	add_child(smoke)
-	_wreck_smoke = smoke
+	_wreck_smoke = Effects.SMOKE.rise(get_tree().current_scene, Vector3(0, fb + 3.0, -l * 0.10),
+		clampf(l / 25.0, 1.0, 6.0), 240.0, self)
 	if is_instance_valid(_wake):
 		_wake.emitting = false
 	# and wreckage on the water, which is what is left once she has gone
@@ -1698,8 +1695,8 @@ func net_apply(pos: Vector3, yaw: float, hp: float, fl: float, fi: float,
 			_pose_sections(frac, down)
 		if is_instance_valid(_wreck_fire):
 			_wreck_fire.emitting = frac < 0.48
-		if is_instance_valid(_wreck_smoke):
-			_wreck_smoke.emitting = frac < 0.87
+		if is_instance_valid(_wreck_smoke) and frac >= 0.87:
+			_wreck_smoke.stop()
 	rotation = Vector3(0.0, heading, list_ang * list_side)
 
 ## Orders from whoever holds the conn, applied on the host.

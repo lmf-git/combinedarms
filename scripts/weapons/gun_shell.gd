@@ -206,6 +206,9 @@ func _burst(at: Vector3) -> void:
 		Effects.mute_blast = was_m
 		queue_free()
 		return
+	# (the player is in the list below)
+	var was_sp: bool = Effects.spare_player
+	Effects.spare_player = true
 	Effects.explosion(get_tree().current_scene, at, blast, true, true, _breach())
 	# The fireball is not what a shell kills men with. A soldier is not in
 	# the list below -- he is not a radar contact -- so all he ever took was
@@ -215,6 +218,7 @@ func _burst(at: Vector3) -> void:
 	# walked out of it.
 	if frag > 0.0:
 		Effects._blast_infantry(get_tree().current_scene, at, frag)
+	Effects.spare_player = was_sp
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or n == shooter:
 			continue

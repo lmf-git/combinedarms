@@ -19,7 +19,13 @@ extends RefCounted
 ## Events: ["k", car, uid, at, dir, speed] a knock, `at` and `dir` in the
 ## car's frame; ["h", car, uid, part, hold] a part hanging off end `hold`;
 ## ["o", car, uid, part] a part off; ["d", car, uid, door] a door off its
-## hinges; ["l", car, uid, lamp] a lamp put out.
+## hinges; ["l", car, uid, lamp] a lamp put out;
+## ["f", car, uid, at, rate] a tanker holed; ["i", car, uid] a tanker alight;
+## ["q", car, uid, litres] what is left in it. A car off the street that nobody
+## is driving goes by a name of its own in place of the peer (`LOOSE`), and has
+## a few events of its own.
+
+const LOOSE := preload("res://scripts/net/loose_cars.gd")
 
 static var out: Array = []
 ## Set while a remote event is being played: what it does is not sent back.
@@ -38,8 +44,9 @@ static func _net() -> Node:
 		return stand_in
 	return Sim.net if Sim.net != null and bool(Sim.net.get("active")) else null
 
-## The peer whose car `t` is, or -1: one nobody in the match is driving.
-static func owner_of(t: Node) -> int:
+## The peer whose car `t` is; the name of one off the street that nobody is
+## driving; or -1.
+static func owner_of(t: Node) -> Variant:
 	var net: Node = _net()
 	if net == null or t == null or not is_instance_valid(t):
 		return -1
@@ -47,6 +54,9 @@ static func owner_of(t: Node) -> int:
 		return int(t.get_meta("net_id"))
 	if net.get("world") != null and (net.get("world") as Node).get("tank") == t:
 		return int(net.get("my_id"))
+	var key: String = LOOSE.key_of(t)
+	if key != "":
+		return key
 	return -1
 
 ## A copy of a car somebody else is driving.
@@ -56,19 +66,43 @@ static func ghost(t: Node) -> bool:
 static func _push(t: Node, ev: Array) -> void:
 	if applying:
 		return
-	var id: int = owner_of(t)
-	if id < 0:
+	var id: Variant = owner_of(t)
+	if id is int and id < 0:
 		return
 	var net: Node = _net()
-	_n += 1
 	ev.insert(1, id)
-	ev.insert(2, int(net.get("my_id")) * 1000000 + _n)
+	ev.insert(2, uid())
 	out.append(ev)
 	var seen: Dictionary = t.get_meta("car_seen", {})
 	seen[ev[2]] = true
 	t.set_meta("car_seen", seen)
-	if id == int(net.get("my_id")):
+	if id is String:
+		LOOSE.note(id, ev)
+	elif id == int(net.get("my_id")):
 		_remember(t, ev)
+
+static func uid() -> int:
+	_n += 1
+	return int(_net().get("my_id")) * 1000000 + _n
+
+## Something about a car off the street (`LOOSE`), by its name.
+static func tell(key: String, ev: Array) -> void:
+	if applying or _net() == null:
+		return
+	ev.insert(1, key)
+	ev.insert(2, uid())
+	out.append(ev)
+
+## This machine's player is in `t`, and `l` is what had happened to it.
+static func adopt(t: Node, l: Array) -> void:
+	_log_car = t.get_instance_id()
+	history = l
+
+static func forget() -> void:
+	out.clear()
+	history = []
+	_log_car = 0
+	LOOSE.forget()
 
 ## `at` and `dir` in the car's own frame.
 static func knocked(t: Tank, at: Vector3, dir: Vector3, speed: float) -> void:
@@ -85,6 +119,13 @@ static func door_off(t: Tank, door: int) -> void:
 
 static func lamp_out(t: Tank, lamp: int) -> void:
 	_push(t, ["l", lamp])
+
+## A fuel tanker holed at `lp` (its own frame), and alight (`TankerLoad`).
+static func tank_holed(t: Tank, lp: Vector3, rate: float) -> void:
+	_push(t, ["f", lp, rate])
+
+static func tank_lit(t: Tank) -> void:
+	_push(t, ["i"])
 
 static func take() -> Array:
 	var e: Array = out
@@ -114,6 +155,9 @@ static func apply(ev: Array) -> void:
 	for e in ev:
 		var a: Array = e
 		if a.size() < 3:
+			continue
+		if a[1] is String:
+			LOOSE.play(a)
 			continue
 		var t := _car(net, int(a[1]))
 		if t == null:
@@ -153,6 +197,18 @@ static func _play(t: Tank, a: Array) -> void:
 			var pn := CarPanels.of(t)
 			if pn != null and int(a[3]) < pn.doors.size():
 				pn._door_off(int(a[3]), Vector3.UP)
+		"f":
+			if t.cargo != null:
+				t.cargo.hole(a[3], float(a[4]))
+		"i":
+			if t.cargo != null:
+				if not t.cargo.burning:
+					t.cargo.hurts = false
+					t.cargo.copy = true
+				t.cargo.light()
+		"q":
+			if t.cargo != null:
+				t.cargo.litres = minf(t.cargo.litres, float(a[3]))
 		"l":
 			var pn := CarPanels.of(t)
 			if pn != null and int(a[3]) < pn.lamps.size() and not bool(pn.lamps[int(a[3])]["broken"]):

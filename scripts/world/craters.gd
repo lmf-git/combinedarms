@@ -113,6 +113,20 @@ static func in_any(x: float, z: float, pad := 0.0) -> bool:
 			return true
 	return false
 
+## How far from the middle of a bowl `r` across the clutter in it goes with it:
+## the same for what stood there (`TownSet.undermine`) and for what a town put
+## up afterwards would have had there.
+static func takes(r: float) -> float:
+	return r * 1.1 + 0.5
+
+## Did what stood at (x, z) go when one of these was dug?
+static func took(x: float, z: float) -> bool:
+	for c in _near(x, z, 1.0):
+		var at: Vector3 = c[AT]
+		if Vector2(x - at.x, z - at.z).length() <= takes(float(c[R])):
+			return true
+	return false
+
 static func _near(x: float, z: float, pad: float) -> Array:
 	var out: Array = []
 	var seen := {}
