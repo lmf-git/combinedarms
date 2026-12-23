@@ -60,8 +60,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	live.erase(self)
 	for p in pieces:
-		Obstacles.remove(int(p[3]))
-		_all_ids.erase(int(p[3]))
+		_forget(p)
 	pieces.clear()
 
 ## A slab `size` (across, up, along) turned to `yaw`, its middle over `at`:
@@ -75,7 +74,106 @@ func add_piece(at: Vector3, size: Vector3, yaw: float, sty: Color) -> void:
 	if is_instance_valid(_owner_town) and "_boxes" in _owner_town:
 		_owner_town._boxes.append(id)
 	pieces.append([foot, size, yaw, id, sty])
+	_solid(pieces[-1])
 	_dirty = true
+
+# ----------------------------------------------------- solid as it is drawn
+## A slab is drawn torn: lower towards its edges, and those bitten into. Solid
+## as one whole box it was a wall of air metres high all round, so it is solid
+## in blocks, each as high as what is drawn there: its own box (piece[3]) is
+## the first of them, and the rest are here, piece[3] -> [ids].
+var _more := {}
+## About how big a block of it is, and the most of them along a side.
+const FIT := 3.0
+const FIT_MOST := 5
+
+## Which of the shapes a piece is drawn in: from its size and how it lies, so
+## it is the same one -- and as solid -- on every machine.
+func _shape_of(p: Array) -> int:
+	if p.size() > 5:
+		return int(p[5][2])
+	var sz: Vector3 = p[1]
+	return absi(hash(Vector3i(roundi(sz.x * 10.0), roundi(sz.z * 10.0), roundi(float(p[2]) * 200.0)))) % SHAPES
+
+## The blocks shape `v` is solid in, `nx` by `nz`, of a slab a metre each way:
+## [middle x, middle z, half x, half z, height] each.
+static var _fits := {}
+static func fit(v: int, nx: int, nz: int) -> Array:
+	var key := Vector3i(v, nx, nz)
+	if _fits.has(key):
+		return _fits[key]
+	slab_mesh(v)
+	var tops: PackedFloat32Array = _tops[v]
+	var bites: Array = _bites[v]
+	var out: Array = []
+	for i in nx:
+		for j in nz:
+			var a := Vector2(float(i) / nx, float(j) / nz)
+			var b := Vector2(float(i + 1) / nx, float(j + 1) / nz)
+			var sum := 0.0
+			var n := 0
+			for x in range(floori(a.x * DRAWN), ceili(b.x * DRAWN) + 1):
+				for z in range(floori(a.y * DRAWN), ceili(b.y * DRAWN) + 1):
+					sum += tops[x * (DRAWN + 1) + z]
+					n += 1
+			# in from whichever edges it is at, by what is bitten out of them there
+			var lo: Vector2 = a - Vector2(0.5, 0.5)
+			var hi: Vector2 = b - Vector2(0.5, 0.5)
+			var mean := func(side: int, from: float, to: float) -> float:
+				var s := 0.0
+				var m := 0
+				for k in range(floori(from * DRAWN), ceili(to * DRAWN) + 1):
+					# (two of the sides are drawn the other way along)
+					s += (bites[side] as PackedFloat32Array)[k if side < 2 else DRAWN - k]
+					m += 1
+				return s / maxi(m, 1)
+			if j == 0:
+				lo.y += mean.call(0, a.x, b.x)
+			if i == nx - 1:
+				hi.x -= mean.call(1, a.y, b.y)
+			if j == nz - 1:
+				hi.y -= mean.call(2, a.x, b.x)
+			if i == 0:
+				lo.x += mean.call(3, a.y, b.y)
+			out.append([(lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, maxf(hi.x - lo.x, 0.02) * 0.5,
+				maxf(hi.y - lo.y, 0.02) * 0.5, sum / maxi(n, 1)])
+	_fits[key] = out
+	return out
+
+## Piece `p` put in the field where it lies, as it is drawn.
+func _solid(p: Array) -> void:
+	var id: int = p[3]
+	var foot: Vector3 = p[0]
+	var sz: Vector3 = p[1]
+	var yaw: float = p[2]
+	if rock:
+		Obstacles.move_box(id, foot, sz.x * 0.5, sz.y, sz.z * 0.5, yaw)
+		return
+	var blocks: Array = fit(_shape_of(p), clampi(roundi(sz.x / FIT), 1, FIT_MOST), clampi(roundi(sz.z / FIT), 1, FIT_MOST))
+	var ids: Array = _more.get(id, [])
+	while ids.size() > blocks.size() - 1:
+		var spare: int = ids.pop_back()
+		Obstacles.remove(spare)
+		_all_ids.erase(spare)
+	var b := Basis(Vector3.UP, yaw)
+	for k in blocks.size():
+		var f: Array = blocks[k]
+		var at: Vector3 = foot + b * Vector3(float(f[0]) * sz.x, 0.0, float(f[1]) * sz.z)
+		if k > 0 and ids.size() < k:
+			var nid: int = Obstacles.add_box(at, float(f[2]) * sz.x, float(f[4]) * sz.y, float(f[3]) * sz.z, yaw)
+			ids.append(nid)
+			_all_ids[nid] = true
+			if is_instance_valid(_owner_town) and "_boxes" in _owner_town:
+				_owner_town._boxes.append(nid)
+			continue
+		Obstacles.move_box(id if k == 0 else int(ids[k - 1]), at, float(f[2]) * sz.x, float(f[4]) * sz.y, float(f[3]) * sz.z, yaw)
+	_more[id] = ids
+
+## All of a piece's blocks out of the field.
+func _unsolid(id: int) -> void:
+	Obstacles.remove(id)
+	for k in _more.get(id, []):
+		Obstacles.remove(int(k))
 
 ## The highest thing under a piece's footprint, it not counted.
 ## `low`: a slab of a tower being laid. What it came down on is still on its
@@ -85,7 +183,7 @@ const LIE_LOW := 6.0
 
 func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int, low := false) -> float:
 	if own >= 0:
-		Obstacles.remove(own)
+		_unsolid(own)
 	var b := Basis(Vector3.UP, yaw)
 	var top := -INF
 	for u in [-0.4, 0.0, 0.4]:
@@ -97,9 +195,9 @@ func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int, low := false) -> 
 
 ## A blast of reach `r` at `pos`: every fall's pieces it reaches cut up and the
 ## ones it is on taken away. On every machine, as every machine replays it.
-static func blast_all(pos: Vector3, r: float) -> void:
+static func blast_all(pos: Vector3, r: float, concrete_only := false) -> void:
 	for f in live:
-		if is_instance_valid(f):
+		if is_instance_valid(f) and not (concrete_only and (f as FallenRubble).rock):
 			(f as FallenRubble).blast(pos, r)
 
 func blast(pos: Vector3, r: float) -> void:
@@ -127,7 +225,7 @@ func blast(pos: Vector3, r: float) -> void:
 		var longest: float = maxf(sz.x, sz.z)
 		if longest > cut and keep.size() + queue.size() < CAP:
 			# split across its longest side, and see to each half
-			Obstacles.remove(int(p[3]))
+			_forget(p)
 			var b := Basis(Vector3.UP, float(p[2]))
 			var ax: Vector3 = Vector3(1, 0, 0) if sz.x >= sz.z else Vector3(0, 0, 1)
 			var hs: Vector3 = sz - ax * (sz.dot(ax) * 0.5)
@@ -142,18 +240,17 @@ func blast(pos: Vector3, r: float) -> void:
 		var mid: Vector3 = (p[0] as Vector3) + Vector3(0, sz.y * 0.5, 0)
 		if mid.distance_to(pos) < r * 0.8 or sz.y < 1.2:
 			# blown away: lumps and dust where it was
-			Obstacles.remove(int(p[3]))
+			_forget(p)
 			_crumble_fx(mid, sz, p[4], pos)
 		else:
 			# knocked lower
 			var low: Vector3 = Vector3(sz.x, sz.y * 0.6, sz.z)
-			Obstacles.move_box(int(p[3]), p[0], low.x * 0.5, low.y, low.z * 0.5, float(p[2]))
 			p[1] = low
 			keep.append(p)
 	pieces = keep
 	if hit:
 		_dirty = true
-		_resettle()
+		_resettle(pos, r + 20.0)
 		Effects.wake_near(pos, r + 20.0)
 
 ## How far `pos` is from the nearest point of a piece.
@@ -166,13 +263,15 @@ func _dist(p: Array, pos: Vector3) -> float:
 	return lp.distance_to(q)
 
 ## Each piece down onto whatever is under it now, lowest first, so a pile
-## comes down in order.
-func _resettle() -> void:
+## comes down in order. Only those within `reach` of `about`.
+func _resettle(about := Vector3.ZERO, reach := INF) -> void:
 	var loose: Array = []
 	pieces.sort_custom(func(a: Array, b: Array) -> bool: return (a[0] as Vector3).y < (b[0] as Vector3).y)
 	for p in pieces:
 		var foot: Vector3 = p[0]
 		var sz: Vector3 = p[1]
+		if Vector2(foot.x - about.x, foot.z - about.z).length() > reach + maxf(sz.x, sz.z) * 0.5:
+			continue
 		var y: float = _rest_y(foot, sz, float(p[2]), int(p[3]))
 		if rock and y < foot.y - 0.3:
 			# nothing under it: it falls, and rolls where it will
@@ -185,7 +284,7 @@ func _resettle() -> void:
 			foot = Vector3(foot.x, y, foot.z)
 			p[0] = foot
 			_dirty = true
-		Obstacles.move_box(int(p[3]), foot, sz.x * 0.5, sz.y, sz.z * 0.5, float(p[2]))
+		_solid(p)
 	for p in loose:
 		_let_go(p, Vector3.ZERO, Vector3.ZERO)
 
@@ -232,8 +331,11 @@ func throw_lump(at: Vector3, size: Vector3, q: Quaternion, vel: Vector3, spin: V
 	flying.append(l)
 
 func _forget(p: Array) -> void:
-	Obstacles.remove(int(p[3]))
+	_unsolid(int(p[3]))
 	_all_ids.erase(int(p[3]))
+	for k in _more.get(int(p[3]), []):
+		_all_ids.erase(int(k))
+	_more.erase(int(p[3]))
 
 ## A piece lying still is on the move again.
 func _let_go(p: Array, vel: Vector3, spin: Vector3) -> void:
@@ -520,7 +622,7 @@ func _slump() -> void:
 		return
 	var p: Array = pieces[worst]
 	pieces.remove_at(worst)
-	Obstacles.remove(int(p[3]))
+	_forget(p)
 	var sz: Vector3 = p[1]
 	var b := Basis(Vector3.UP, float(p[2]))
 	var ax: Vector3 = Vector3(1, 0, 0) if sz.x >= sz.z else Vector3(0, 0, 1)
@@ -534,7 +636,7 @@ func _slump() -> void:
 		if is_instance_valid(_owner_town) and "_boxes" in _owner_town:
 			_owner_town._boxes.append(id)
 		pieces.append([c, hs, p[2], id, p[4]])
-	_resettle()
+	_resettle(foot, maxf(sz.x, sz.z) + 20.0)
 	Effects.wake_near(foot, maxf(sz.x, sz.z) + 4.0)
 	var world: Node = get_tree().current_scene
 	CollapseDust.burst(world, Transform3D(b, Vector3(foot.x, Sim.height_at(foot.x, foot.z), foot.z)),
@@ -578,7 +680,7 @@ func _draw() -> void:
 			_mms.append(_new_mm(v))
 	var lists: Array = [[], [], []]
 	for p in pieces:
-		lists[int(p[5][2]) if p.size() > 5 else int(p[3]) % SHAPES].append(p)
+		lists[_shape_of(p)].append(p)
 	var lo := Vector3(INF, INF, INF)
 	var hi := -lo
 	for p in pieces:
@@ -605,6 +707,11 @@ func _draw() -> void:
 			mmi.custom_aabb = AABB(lo - Vector3(40, 5, 40), hi - lo + Vector3(80, 50, 80))
 
 static var _slabs: Array = []
+## What is drawn of each shape: how high its top is at every corner of the
+## `DRAWN` squares a side it is made of, and how far each edge is bitten in.
+const DRAWN := 9
+static var _tops := {}
+static var _bites := {}
 static var _slab_mat: StandardMaterial3D = null
 
 ## A slab of broken concrete a metre each way, standing on its foot at the
@@ -627,7 +734,7 @@ static func slab_mesh(v: int) -> ArrayMesh:
 	rng.seed = 5501 + v * 31
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var n := 9
+	var n := DRAWN
 	# the height of the top at a point of the unit square, and how far in the
 	# edge is bitten there
 	var top := func(x: float, z: float) -> float:
@@ -640,6 +747,18 @@ static func slab_mesh(v: int) -> ArrayMesh:
 	var shade := func(y: float, k: float) -> Color:
 		var g: float = clampf(0.72 + k * 0.4 + (y - 0.6) * 0.25, 0.35, 1.0)
 		return Color(g, g, g)
+	var hs := PackedFloat32Array()
+	for i in n + 1:
+		for j in n + 1:
+			hs.append(top.call(float(i) / n - 0.5, float(j) / n - 0.5))
+	_tops[v] = hs
+	var bs: Array = []
+	for side in 4:
+		var row := PackedFloat32Array()
+		for i in n + 1:
+			row.append(bite.call(float(i) / n - 0.5, side))
+		bs.append(row)
+	_bites[v] = bs
 	# the top
 	for i in n:
 		for j in n:

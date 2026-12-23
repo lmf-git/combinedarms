@@ -160,7 +160,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		if struck >= 0:
 			var sc := Scenery.current
 			if is_instance_valid(sc):
-				sc.damage_area(Obstacles.centre_of(struck), maxf(reach, 8.0))
+				TownSet.fell_towers(Obstacles.centre_of(struck), maxf(reach, 8.0), false)
+				sc.damage_area(Obstacles.centre_of(struck), maxf(reach, 8.0), false, true)
 			_impact(maxf(vel.length(), 30.0))
 	if agl < -2.0:
 		_impact(200.0)

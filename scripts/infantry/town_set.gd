@@ -1206,6 +1206,8 @@ func furnish_next() -> bool:
 
 ## Opening a building of the outskirts, not of the arena (`open_near`).
 var _opening_out := false
+## ...and for what has just hit it (`_open_for_blast`).
+var _for_blast := false
 ## Its floors one at a time (`BuildingShell.build_interior`); off for a check
 ## that it comes out the same either way.
 static var staged := true
@@ -1252,6 +1254,10 @@ func _hollow(id: int) -> void:
 		for sz in [-1.0, 0.0, 1.0]:
 			var q: Vector3 = c + bs * Vector3(sx * half.x, 0, sz * half.y)
 			var g: float = _ground(q.x, q.z)
+			if _for_blast:
+				# the ground it was built on, not the crater the bomb it is
+				# being opened for has just dug at its foot
+				g -= Craters.dip(q.x, q.z)
 			g_lo = minf(g_lo, g)
 			g_hi = maxf(g_hi, g)
 	if g_hi - g_lo > 1.2 or Obstacles.top_of(id) - g_hi < STOREY + 2.5:
@@ -1734,6 +1740,15 @@ func _process(delta: float) -> void:
 		_hollowed.remove_at(i)
 	Sim.prof_end(&"town.tick", _pt)
 
+## Whether block `id` is down, or on its way.
+func _coming_down(id: int) -> bool:
+	if Obstacles.gone(id):
+		return true
+	for h in _hollowed:
+		if int(h[0]) == id:
+			return (h as Array).size() > 6 and is_instance_valid(h[6]) and (h[6] as BuildingShell).came_down()
+	return false
+
 ## What is bolted to a building comes down with it. The scaffolding up a
 ## front and the ladders up a back wall were dressing laid against a building
 ## and nothing more, so a building shelled flat left them standing in the air
@@ -1747,7 +1762,9 @@ func _fall_with_buildings() -> void:
 		var sc: Array = scaffolds[i]
 		if sc.size() < 11:
 			continue
-		var down: bool = Obstacles.gone(int(sc[5]))
+		# as it starts to come down, not when the last of it is down: a tower
+		# turned over and left its scaffolding standing up on its own
+		var down: bool = _coming_down(int(sc[5]))
 		for k in range(int(sc[8]), int(sc[9])):
 			down = down or Obstacles.gone(_boxes[k])
 		if not down:
@@ -1783,7 +1800,7 @@ func _fall_with_buildings() -> void:
 		scaffolds.remove_at(i)
 	for j in range(ladders.size() - 1, -1, -1):
 		var l: Array = ladders[j]
-		if not Obstacles.gone(int(l[2])):
+		if not _coming_down(int(l[2])):
 			continue
 		if l.size() > 4 and is_instance_valid(l[4]) and not (l[4] as Node).has_meta("flat"):
 			# its two rails in lengths and a few of its rungs, off the wall
@@ -1920,8 +1937,9 @@ static func rig_blast(at: Vector3, r: float) -> void:
 
 ## A blast against the town's buildings: every bay of wall it reaches goes
 ## (`BuildingShell.blast`). For rockets, grenades and shells as much as bombs.
-static func facade_blast(at: Vector3, r: float) -> int:
+static func facade_blast(at: Vector3, r: float, power := -1.0) -> int:
 	var _pf := Sim.prof_at()
+	_blast_unopened(at, r, power)
 	var n := 0
 	for t in live:
 		if not is_instance_valid(t) \
@@ -1932,13 +1950,176 @@ static func facade_blast(at: Vector3, r: float) -> int:
 				var c: Vector3 = h[3]
 				if Vector2(at.x - c.x, at.z - c.z).length() > 30.0 + r:
 					continue
-				n += (h[6] as BuildingShell).blast(at, r)
+				n += (h[6] as BuildingShell).blast(at, r, power)
 		for rs in t.ruin_shells:
 			if is_instance_valid(rs) and Vector2(at.x - (rs as BuildingShell).block_at.x,
 					at.z - (rs as BuildingShell).block_at.z).length() <= 12.0 + r:
 				n += (rs as BuildingShell).blast(at, r)
 	Sim.prof_end(&"town.facade", _pf)
 	return n
+
+# ------------------------------------------------- blasts nobody is near
+## Blasts against blocks that are still one box, because nobody has been near
+## enough for them to be opened: block id -> [[where (boot chart), how far it
+## reaches, whose, whether it brings the whole of it down], ...]. The walls are
+## built for them, a block a tick (`serve_blasts`), and take what hit them.
+## Without it a shell or a cannon did nothing to a building unless a man on
+## foot had walked up to it first.
+static var _due := {}
+## The blocks that cannot be opened (`_hollow` turned them down): worn down
+## as the boxes they are (`Scenery.batter`).
+static var _shut := {}
+static var _due_gen := -1
+## The most hits kept for one block, and the most blocks waiting at once.
+const DUE_HITS := 24
+const DUE_BLOCKS := 40
+## Shorter than this, a block a bomb levels goes to its heap at a stroke;
+## taller, it is a tower, and falls as one (`BuildingShell.fell`) -- to a bomb.
+const FELL_H := 25.0
+## The height a building stands on columns from, and is not brought down at a
+## stroke by anything less than a bomb: a rocket, an aeroplane into it, take
+## what they hit of its walls and its columns.
+const STURDY_H := 16.0
+## How big a burst is a bomb's.
+const BOMB_R := 28.0
+
+static func _due_fresh() -> void:
+	if _due_gen != Obstacles.generation:
+		_due_gen = Obstacles.generation
+		_due.clear()
+		_shut.clear()
+
+## Is `id` a town block standing as one box, not yet taken apart.
+static func _unopened(id: int) -> bool:
+	if not Obstacles._squash.has(id) or Obstacles._shelled.has(id) or Obstacles.gone(id) \
+			or Obstacles.is_rubble(id):
+		return false
+	var hv: Vector2 = Obstacles.half_of(id)
+	return minf(hv.x, hv.y) >= 6.0
+
+static func _put_due(id: int, at: Vector3, r: float, whole: bool, power := -1.0) -> void:
+	if not _due.has(id):
+		if _due.size() >= DUE_BLOCKS and not whole:
+			return
+		_due[id] = []
+	var hits: Array = _due[id]
+	if hits.size() < DUE_HITS or whole:
+		hits.append([Sim.world_to_boot(at), r,
+			Effects.credit if is_instance_valid(Effects.credit) else null, whole, power])
+
+static func _blast_unopened(at: Vector3, r: float, power := -1.0) -> void:
+	if r < 1.0 or Scenery.current == null or not is_instance_valid(Scenery.current):
+		return
+	_due_fresh()
+	# (a block is filed by every cell it stands in, so its edge is enough)
+	for id in Obstacles.ids_in(Vector2(at.x - r, at.z - r), Vector2(at.x + r, at.z + r)):
+		if _unopened(id) and _box_near(id, at, r):
+			_put_due(id, at, r, false, power)
+
+## Something has gone off that levels whatever has its middle within `r`: the
+## big buildings among it are left out of what is levelled at a stroke
+## (`Obstacles.kill_near`, `_falling`), and a `bomb` fells the towers.
+static func fell_towers(at: Vector3, r: float, bomb: bool) -> void:
+	var from_h: float = FELL_H if bomb else STURDY_H
+	if Scenery.current == null or not is_instance_valid(Scenery.current):
+		return
+	_due_fresh()
+	for t in live:
+		if not is_instance_valid(t):
+			continue
+		for h in t._hollowed:
+			if (h as Array).size() <= 6 or not is_instance_valid(h[6]) or Obstacles.gone(int(h[0])):
+				continue
+			var c: Vector3 = h[3]
+			var sh: BuildingShell = h[6]
+			if Vector2(c.x - at.x, c.z - at.z).length() <= r and (sh._toppling \
+					or (sh.tall() and sh._block_h >= from_h - STOREY)):
+				Obstacles.set_falling(int(h[0]))
+				if bomb:
+					sh.fell(at)
+	for id in Obstacles.ids_in(Vector2(at.x - r, at.z - r), Vector2(at.x + r, at.z + r)):
+		if not _unopened(id) or Obstacles.height_of(id) < from_h or _shut.has(id):
+			continue
+		var c2: Vector3 = Obstacles.centre_of(id)
+		if Vector2(c2.x - at.x, c2.z - at.z).length() <= r:
+			Obstacles.set_falling(id)
+			if bomb:
+				_put_due(id, at, r, true)
+
+## One of the blocks waiting taken apart and given what hit it: a tick's worth.
+## Its town's set is stood up first if there is none, however far off it is
+## (`fight.town_set`), a few frames of work at a time.
+static func serve_blasts(fight: StreetFight) -> void:
+	_due_fresh()
+	if _due.is_empty():
+		return
+	var sc: Scenery = Scenery.current
+	if sc == null or not is_instance_valid(sc):
+		return
+	var asked := false
+	for id in _due.keys():
+		if Obstacles.gone(id):
+			_due.erase(id)
+			continue
+		var c: Vector3 = Obstacles.centre_of(id)
+		var ts: TownSet = null
+		if not _shut.has(id):
+			var site_i := -1
+			var bd := INF
+			for i in sc.sites.size():
+				var d: float = (sc.sites[i]["c"] as Vector2).distance_to(Vector2(c.x, c.z))
+				if d < bd and d < float(sc.sites[i].get("r", HALF)) + OPEN_R:
+					bd = d
+					site_i = i
+			if site_i >= 0:
+				var had: bool = fight._town_sets.has(site_i) and is_instance_valid(fight._town_sets[site_i])
+				if not had and asked:
+					continue
+				ts = fight.town_set(site_i, true)
+				asked = asked or not had
+			if ts != null:
+				# kept, however far off it is: it is not as it was built
+				ts.scarred = true
+				if ts.building:
+					continue
+		var hits: Array = _due[id]
+		_due.erase(id)
+		var sh: BuildingShell = ts._open_for_blast(id) if ts != null else null
+		var was: Variant = Effects.credit
+		for h in hits:
+			if Obstacles.gone(id):
+				break
+			Effects.credit = h[2] if is_instance_valid(h[2]) else null
+			var at: Vector3 = Sim.boot_to_world(h[0])
+			if sh != null:
+				if bool(h[3]):
+					sh.fell(at)
+				else:
+					sh.blast(at, float(h[1]), float(h[4]))
+				continue
+			_shut[id] = true
+			if bool(h[3]):
+				Obstacles.clear_falling(id)
+				sc.damage_area(c, 0.5)
+			else:
+				sc.batter(at, maxf(float(h[1]), 2.0), clampf(float(h[1]) / 3.0, 0.15, 2.0))
+		Effects.credit = was if is_instance_valid(was) else null
+		return
+
+## Block `id` of this town opened, whoever is or is not near it: its walls, or
+## null if it cannot be.
+func _open_for_blast(id: int) -> BuildingShell:
+	if not _opened.has(id):
+		_looked[id] = true
+		_opening_out = true
+		_for_blast = true
+		_hollow(id)
+		_for_blast = false
+		_opening_out = false
+	for h in _hollowed:
+		if int(h[0]) == id and (h as Array).size() > 6 and is_instance_valid(h[6]):
+			return h[6]
+	return null
 
 ## Is any part of structure `id` within `r` of `p`.
 static func _box_near(id: int, p: Vector3, r: float) -> bool:

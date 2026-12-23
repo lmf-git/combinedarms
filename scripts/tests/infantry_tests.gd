@@ -269,8 +269,9 @@ func parse_arg(a: String) -> bool:
 	elif a == "--towertest":
 		_tw_test = true
 		world.street_fight.skip_deploy = true
-	elif a == "--towershow":
+	elif a == "--towershow" or a.begins_with("--towershow="):
 		_tw_show = true
+		_tw_shots = a.get_slice("=", 1) if a.contains("=") else ""
 		world.street_fight.skip_deploy = true
 	elif a == "--collapseprof":
 		_cp_test = true
@@ -3095,6 +3096,8 @@ func _collapse_leftovers(o: Vector3) -> void:
 	for fr in FallenRubble.live:
 		for pc in (fr as FallenRubble).pieces:
 			owned[int(pc[3])] = "slab"
+			for more in fr._more.get(int(pc[3]), []):
+				owned[int(more)] = "slab"
 	for b in Door.by_box:
 		owned[int(b)] = "door"
 	for l in Lift.all:
@@ -3178,7 +3181,10 @@ func _run_car_stage_test() -> void:
 ## its side, and after a few seconds its ground floor blown out along the far
 ## side -- it leans away to the right, falls across the street and onto what
 ## is there. Runs on until closed. --preset=cqb:foot --cqbtown=1 --towershow
+## With =DIR (windowed), pictures of it going over, from behind and low down,
+## where the underside of it shows; then it quits.
 var _tw_show := false
+var _tw_shots := ""
 
 func _run_tower_show() -> void:
 	var ts: TownSet = world.cqb.dressing
@@ -3232,8 +3238,42 @@ func _run_tower_show() -> void:
 			sh.blast(at, 2.6)
 		z += 3.0
 		await world.get_tree().create_timer(0.08).timeout
+	if _tw_shots != "":
+		# what it is standing on, with that side of it open
+		cam.look_at_from_position(sh.frame * Vector3(sh.half.x + 14.0, gy + 4.0, 5.0), sh.frame * Vector3(0.0, gy + 1.5, 0.0), Vector3.UP)
+		await world.get_tree().create_timer(2.5).timeout
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/columns.png" % _tw_shots)
+	cut_columns(sh)
 	print("[towershow] the charges are off; it is coming down")
+	if _tw_shots == "":
+		return
+	# held up from going down into itself, as one with a whole side out is:
+	# the underside swings up into sight
+	if is_instance_valid(sh) and not sh._f.is_empty():
+		sh._f["sink_max"] = 0.0
+	cam.look_at_from_position(c + Vector3(-62.0, 9.0, -14.0), c + Vector3(5.0, 14.0, 0.0), Vector3.UP)
+	for i in 8:
+		await world.get_tree().create_timer(1.0).timeout
+		# every other one without the dust, which is thickest just there
+		for d in world.get_children():
+			if d is CollapseDust:
+				(d as Node3D).visible = i % 2 == 0
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/fall_%d.png" % [_tw_shots, i])
+	print("[towershow] RESULT: PASS -- pictures in %s" % _tw_shots)
+	world.get_tree().quit()
 
+
+## Charges on the ground floor's columns, one after another till it goes.
+## Returns how many columns it took.
+static func cut_columns(sh: BuildingShell) -> int:
+	var n := 0
+	for p in ((sh.storeys[0] as Dictionary)["parts"] as Array).duplicate():
+		if String(p[4]) == "column" and bool(p[3]) and not sh._toppling:
+			n += 1
+			sh.blast(sh.frame * ((p[1] as Vector3) + Vector3(0.6, 0.0, 0.0)), 1.0, 9.0)
+	return n
 
 func _run_tower_test() -> void:
 	var ts: TownSet = world.cqb.dressing
@@ -3293,6 +3333,7 @@ func _run_tower_test() -> void:
 	while z < sh.half.y and not sh._toppling:
 		sh.blast(sh.frame * Vector3(sh.half.x, gy + 1.6, z), 2.6)
 		z += 3.0
+	cut_columns(sh)
 	print("[tower] blown out in %d us: toppling %s" % [Time.get_ticks_usec() - b0, str(sh._toppling)])
 	var standing_near := 0
 	for id in Obstacles.ids_in(Vector2(o.x - 200, o.z - 200), Vector2(o.x + 200, o.z + 200)):
@@ -3442,9 +3483,12 @@ func _run_crush_test() -> void:
 		await world.get_tree().physics_frame
 	var gy: float = sh._gfy
 	var z := -sh.half.y + 1.5
-	while z < sh.half.y and not sh._toppling:
+	# part of that side only: with all of it gone it goes over further out, and
+	# is turned off the line they are stood on by what it meets there
+	while z < sh.half.y and not sh._toppling and sh._walls_left(0) >= 0.85:
 		sh.blast(sh.frame * Vector3(sh.half.x, gy + 1.6, z), 2.6)
 		z += 3.0
+	cut_columns(sh)
 	var piece: Node = sh._f.get("piece")
 	var f: Dictionary = sh._f
 	var hp: Vector3 = f["hp"]
@@ -3610,7 +3654,7 @@ func _run_refall() -> void:
 	for j in shells:
 		var sh: BuildingShell = j[0]
 		for p in (sh.storeys[0] as Dictionary)["parts"]:
-			if String(p[4]) == "wall" and (p[1] as Vector3).x > -sh.half.x * 0.5:
+			if String(p[4]) == "column" or String(p[4]) == "wall" and (p[1] as Vector3).x > -sh.half.x * 0.5:
 				sh._kill_part(p)
 		sh._draw(0)
 		sh._settle()

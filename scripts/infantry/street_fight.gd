@@ -730,6 +730,15 @@ func drop_town_sets() -> void:
 			(ts as Node).get_parent().remove_child(ts)
 		(ts as TownSet).free()
 
+## How near a town has to look for its set to be stood up: where a parked car
+## is about a pixel on an ordinary screen. Through a sensor or a scope that is
+## however far off the picture is of, up to `SET_ZOOM_MAX`.
+const SET_SEEN := 3000.0
+const SET_ZOOM_MAX := 30000.0
+## Sets hurt in this match and left behind, kept as they are: taken down, they
+## would be built again whole.
+const SCARRED_KEPT := 5
+
 ## Stand a town's set up as you come to it and take it down once it is well
 ## behind you. Never more than one in a tick: it is a couple of hundred meshes.
 func tick_town_sets(delta: float) -> void:
@@ -737,6 +746,8 @@ func tick_town_sets(delta: float) -> void:
 	if _open_tick <= 0.0 and world.running:
 		_open_tick = 0.25
 		_open_near()
+	if world.running:
+		TownSet.serve_blasts(self)
 	_town_tick -= delta
 	if _town_tick > 0.0 or not is_instance_valid(world.scenery):
 		return
@@ -748,21 +759,39 @@ func tick_town_sets(delta: float) -> void:
 	if focus.is_empty():
 		return
 	var built := false
+	var left: Array = []
 	for i in world.scenery.sites.size():
 		var c: Vector2 = world.scenery.sites[i]["c"]
 		var d := INF
 		for f in focus:
 			d = minf(d, Vector2((f as Vector3).x - c.x, (f as Vector3).z - c.y).length())
 		var have: bool = _town_sets.has(i) and is_instance_valid(_town_sets[i])
-		if not have and d < 1300.0 and not built and world.running:
+		# how near it looks, from the eye and in any zoomed view
+		var looks := INF
+		if d < SET_ZOOM_MAX:
+			var c3 := Vector3(c.x, Sim.height_at(c.x, c.y), c.y)
+			for f in focus:
+				looks = minf(looks, (f as Vector3).distance_to(c3))
+			var zoom: float = Effects.zoomed_off(c3)
+			world.scenery.show_props_to(i, zoom < SET_SEEN)
+			looks = minf(looks, zoom)
+		if not have and (d < 1300.0 or looks < SET_SEEN) and not built and world.running:
 			town_set(i, true)
 			built = true
-		elif have and d > 3600.0:
+		elif have and d > 3600.0 and looks > SET_SEEN * 1.3:
 			var ts: TownSet = _town_sets[i]
 			if is_instance_valid(world.cqb) and world.cqb.dressing == ts:
 				continue
+			if ts.scarred:
+				left.append([d, i])
+				continue
 			ts.queue_free()
 			_town_sets.erase(i)
+	left.sort()
+	while left.size() > SCARRED_KEPT:
+		var gone: int = int(left.pop_back()[1])
+		(_town_sets[gone] as Node).queue_free()
+		_town_sets.erase(gone)
 
 
 var _open_tick := 0.0

@@ -1553,7 +1553,8 @@ func _ground_burst(at: Vector3) -> void:
 	Effects.credit = was_credit
 	var scn = get_tree().current_scene.get("scenery")
 	if scn != null and is_instance_valid(scn) and scn.has_method("damage_area"):
-		var flat: int = scn.damage_area(at, r * 0.8)
+		TownSet.fell_towers(at, r * 0.8, false)
+		var flat: int = scn.damage_area(at, r * 0.8, false, true)
 		if Sim.debug_weapons:
 			var near := 0
 			if scn.has_method("count_standing"):

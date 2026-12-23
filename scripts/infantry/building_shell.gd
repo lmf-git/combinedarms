@@ -88,6 +88,10 @@ func setup(t: TownSet, id: int, at: Vector3, xf: Transform3D, h2: Vector2, m: Ma
 	for p in parts:
 		if String(p[4]) in ["wall", "inner"]:
 			_own(int(p[2]))
+	if tall():
+		_columns(parts, 0, _gfy, _plan_base - frame.origin.y)
+		if core.is_empty():
+			_draw(0)
 
 ## A ruin's walls as a building's (`TownSet._ruin`): one storey of walls,
 ## standing on the ground at `o`, with no block over them -- a round chips
@@ -236,6 +240,8 @@ func _build_storey(j: int, inside: bool, yaw: float, block: bool) -> void:
 		_rooms(parts, plan, fy, wall_top, yaw)
 		if j < _inside_n:
 			_flight(parts, j, fy, fy + sh)
+	if tall():
+		_columns(parts, j, fy, wall_top, plan)
 	if j == n:
 		# in tiles, as the walls are in bays: a shell through the roof is a
 		# hole in it, not the roof gone or the roof untouched
@@ -362,7 +368,10 @@ func _draw_now(k: int) -> void:
 
 ## A blast at `at`, `r` across: every bay of wall it reaches goes, and any
 ## storey left with too little wall comes down. Returns how many bays went.
-func blast(at: Vector3, r: float) -> int:
+##
+## `power`: how hard it goes off, where that is more than the hole it makes in
+## a wall -- a shell bursts through a small one -- for the columns.
+func blast(at: Vector3, r: float, power := -1.0) -> int:
 	if not is_ruin and Obstacles.gone(block_id):
 		return 0
 	# the doors near it off their hinges, whatever the walls do
@@ -371,7 +380,7 @@ func blast(at: Vector3, r: float) -> int:
 	# not near it at all
 	if absf(lp.x) > half.x + r or absf(lp.z) > half.y + r:
 		return 0
-	if _toppling or _wait_for_it(blast.bind(at, r)):
+	if _toppling or _wait_for_it(blast.bind(at, r, power)):
 		return 0
 	# reaching above the ground floor: the storeys over it are built now --
 	# in a tower, only as far up as the blast reaches (`extend_to`), and not
@@ -403,6 +412,13 @@ func blast(at: Vector3, r: float) -> int:
 		for p in s["parts"]:
 			if bool(p[3]) and String(p[4]) == "stair" and _dist(lp, p[0], p[1]) < r * 0.7:
 				stairs_hit = true
+			if bool(p[3]) and String(p[4]) == "column":
+				var took: int = _hit_column(p, lp, maxf(power, r))
+				changed = changed or took > 0
+				if took == 2:
+					gone += 1
+					_rubble(world, p[0], p[1], lp)
+				continue
 			# (a ruin has no block: its id is -1, which is also the id of
 			# every wall of it once broken up, and those were passed over)
 			if not bool(p[3]) or not (String(p[4]) in ["wall", "inner", "roof", "slab", "furn"]) \
@@ -484,7 +500,8 @@ func undermine(at: Vector3, r: float) -> int:
 			ensure_upper()
 		# A face that has lost most of its footing cannot stand on the rest:
 		# that side goes, and the building with it.
-		if _worst_face() >= FACE_GIVE:
+		# (Not one on columns: their footings go down past any crater.)
+		if not tall() and _worst_face() >= FACE_GIVE:
 			for p in s["parts"]:
 				if bool(p[3]) and String(p[4]) in ["wall", "inner"]:
 					_kill_part(p)
@@ -556,6 +573,8 @@ var _settling := false
 
 ## What storey `k` needs left of its walls to hold up what is over it.
 func _need(k: int) -> float:
+	if _column_up(k) >= 0.0:
+		return COLUMN_NEED
 	return minf(1.0 - GIVE + LOAD * float(_over(k)), NEED_MAX)
 
 ## How many storeys stand on storey `k`: in a tower not yet built up, the
@@ -593,6 +612,12 @@ func _settle() -> void:
 
 ## How much of a storey's outside wall is still there, 0 to 1.
 func _left(k: int) -> float:
+	var cols: float = _column_up(k)
+	if cols < 0.0:
+		return _walls_left(k)
+	return COLUMN_SHARE * cols + (1.0 - COLUMN_SHARE) * _walls_left(k)
+
+func _walls_left(k: int) -> float:
 	var all := 0.0
 	var up := 0.0
 	for p in (storeys[k] as Dictionary)["parts"]:
@@ -607,6 +632,103 @@ func _left(k: int) -> float:
 	# nothing to hold it up. It was taken for whole, and lay there as a floor.
 	return 0.0 if bool((storeys[k] as Dictionary).get("fell", false)) else 1.0
 
+# ------------------------------------------------------------ the columns
+## A building of more than a few storeys stands on concrete columns up through
+## the middle of it, not on its outside walls: they carry most of it, and what
+## opens a wall up -- a grenade, a light rocket -- does not touch them. On its
+## walls alone a skyscraper came down to a man with a grenade launcher walking
+## round it.
+const COLUMN := 1.0             # how thick
+## What one takes, in the units of `_hit_column`: two charges of C4 against
+## it, two or three tank shells, one heavy missile close by.
+const COLUMN_HP := 300.0
+## A blast that comes to less than this at the column only scorches it.
+const COLUMN_SCORCH := 60.0
+## The share of a storey the columns hold up, the walls the rest, and what it
+## needs of the two together: the columns hold it with every wall gone, the
+## walls do not without a good few of the columns.
+const COLUMN_SHARE := 0.7
+const COLUMN_NEED := 0.5
+
+## The columns on floor `j`, from `lo` to `hi`: two rows down the middle, one
+## over the other all the way up, each moved along its row on a floor where a
+## doorway is in its place.
+func _columns(parts: Array, _j: int, lo: float, hi: float, plan: Array = []) -> void:
+	var yaw: float = frame.basis.get_euler().y
+	var h := COLUMN * 0.5
+	if core.is_empty():
+		for sx in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				var size0 := Vector3(COLUMN, hi - lo, COLUMN)
+				var mid0 := Vector3(sx * half.x * 0.35, (lo + hi) * 0.5, sz * half.y * 0.35)
+				parts.append([size0, mid0, _box(size0, mid0, yaw), true, "column", {}, COLUMN_HP])
+		return
+	var run: float = core["run"]
+	var dc: float = (2.0 * LANE + CORE_T + float(core["depth"])) * 0.5
+	var n: int = clampi(roundi(run * 2.0 / 7.5), 3, 6)
+	var keep: Array = _core_rects()
+	for row in [dc - 1.55, dc + 1.55]:
+		for i in n:
+			var s0: float = lerpf(-run * 0.74, run * 0.74, float(i) / float(n - 1))
+			for off in [0.0, 1.7, -1.7, 2.8, -2.8]:
+				var sv: float = s0 + float(off)
+				if absf(sv) > run - TownSet.WALL_T - 1.6 or _in_doorway(plan, sv, float(row)):
+					continue
+				var b: Array = _core_box(sv - h, sv + h, float(row) - h, float(row) + h, lo, hi)
+				var rc: Rect2 = _rect_of(b)
+				var free := true
+				for q in keep:
+					free = free and not (q as Rect2).intersects(rc)
+				for q in parts:
+					if String(q[4]) == "column" and _rect_of(q).grow(0.9).intersects(rc):
+						free = false
+				if not free:
+					continue
+				parts.append([b[0], b[1], _box(b[0], b[1], yaw), true, "column", {}, COLUMN_HP])
+				break
+
+## Whether a column at (s, d) would stand in the way of a door in the walls of
+## a floor laid out as `plan` (`_room_plan`).
+static func _in_doorway(plan: Array, s: float, d: float) -> bool:
+	for w in plan:
+		for g in w[4]:
+			if String(w[0]) == "cross":
+				if absf(s - float(w[1])) < 1.6 and absf(d - float(g)) < DOOR_GAP * 0.5 + COLUMN * 0.5 + 0.2:
+					return true
+			elif absf(d - float(w[1])) < 1.6 \
+					and absf(s - float(g[0])) < float(g[1]) + COLUMN * 0.5 + 0.2:
+				return true
+	return false
+
+## How much of storey `k`'s columns are standing, 0 to 1; -1 where it has none.
+func _column_up(k: int) -> float:
+	var n := 0
+	var up := 0
+	for p in (storeys[k] as Dictionary)["parts"]:
+		if String(p[4]) == "column":
+			n += 1
+			up += 1 if bool(p[3]) else 0
+	return float(up) / float(n) if n > 0 else -1.0
+
+## A blast of `power` metres at `lp` against a column: by the cube of its size,
+## falling away with distance. 0 nothing to it, 1 bitten into, 2 gone.
+func _hit_column(p: Array, lp: Vector3, power: float) -> int:
+	var d: float = _dist(lp, p[0], p[1]) / (power * 1.15)
+	if d >= 1.0:
+		return 0
+	var hurt: float = pow(power, 3.0) * (1.0 - d) * (1.0 - d)
+	if hurt < COLUMN_SCORCH:
+		return 0
+	var was: float = float(p[6])
+	p[6] = was - hurt
+	if float(p[6]) <= 0.0:
+		_kill_part(p)
+		return 2
+	if was > COLUMN_HP * 0.6 and float(p[6]) <= COLUMN_HP * 0.6:
+		# its cover blown off, down to the core of it
+		p[0] = (p[0] as Vector3) * Vector3(0.74, 1.0, 0.74)
+	return 1
+
 ## The most bays of a storey that come down that throw lumps.
 const FALL_LUMPS := 12
 
@@ -620,6 +742,7 @@ func _fall(k: int) -> float:
 	return t
 
 func _fall_now(k: int) -> float:
+	_dropped = true
 	# what is over it has to be there to come down
 	ensure_upper()
 	# and nothing goes up or down inside it any more
@@ -636,7 +759,7 @@ func _fall_now(k: int) -> float:
 	for p in s["parts"]:
 		if not bool(p[3]):
 			continue
-		if String(p[4]) in ["wall", "inner"]:
+		if String(p[4]) in ["wall", "inner", "column"]:
 			_kill_part(p)
 			if lumps < FALL_LUMPS and randf() < 0.5:
 				lumps += 1
@@ -742,6 +865,21 @@ func _crush(lo: float, hi: float) -> void:
 		n.take_hit(1000.0, _crusher if is_instance_valid(_crusher) else null)
 	KillFeed.cause = was_cause
 
+## The glass and the lamps of storey `k` gone with what they were fixed to:
+## its walls and ceiling came down and left them hanging there in the air.
+func _strip(k: int) -> void:
+	var mv: Variant = (storeys[k] as Dictionary)["mesh"]
+	if not is_instance_valid(mv):
+		return
+	var mi: Node = mv
+	for i in range(TownSet.panes.size() - 1, -1, -1):
+		var g: Variant = TownSet.panes[i][0]
+		if is_instance_valid(g) and mi.is_ancestor_of(g):
+			TownSet._shatter(i, false)
+	for f in lamps:
+		if is_instance_valid(f) and mi.is_ancestor_of(f):
+			(f as Node).queue_free()
+
 ## `n` storeys have come down onto storey `k`: the more that fell, the more of
 ## its walls the landing knocks out. The same bays on every machine in a
 ## match: chosen by where they are in the list, not at random.
@@ -827,6 +965,7 @@ func _floor_y(k: int) -> float:
 func _down() -> void:
 	if Obstacles.gone(block_id):
 		return
+	Obstacles.clear_falling(block_id)
 	_break_core()
 	_smash_doors(-INF, INF)
 	# a tower that fell over is lying in the street, not standing in its dust
@@ -1533,6 +1672,15 @@ func furnish_step() -> int:
 ## Where on its floors nothing is to be put down, in the building's frame:
 ## the stairwell and the lift, and the way into each.
 func keep_out_rects() -> Array:
+	var out: Array = _core_rects()
+	# and the columns, wherever they stand on any floor
+	for s in storeys:
+		for p in (s as Dictionary)["parts"]:
+			if String(p[4]) == "column":
+				out.append(_rect_of(p).grow(0.35))
+	return out
+
+func _core_rects() -> Array:
 	var out: Array = []
 	if core.is_empty():
 		return out
@@ -2565,7 +2713,7 @@ func _grid(k: int) -> AStarGrid2D:
 		solid.append(_rect_of(_core_box(float(core["shaft"]["s0"]), float(core["shaft"]["s1"]),
 			0.0, SHAFT, 0.0, 1.0, true)).grow(0.1))
 	for p in (storeys[k] as Dictionary)["parts"]:
-		if not bool(p[3]) or not (String(p[4]) in ["wall", "inner", "furn"]):
+		if not bool(p[3]) or not (String(p[4]) in ["wall", "inner", "column", "furn"]):
 			continue
 		var size: Vector3 = p[0]
 		var mid: Vector3 = p[1]
@@ -2897,6 +3045,13 @@ func climb_near(p: Vector3) -> int:
 		return _inside_n
 	return 0
 
+## Whether any of it has come down, or is: what is bolted to its face -- a
+## scaffold, a ladder -- comes off it then (`TownSet._fall_with_buildings`).
+var _dropped := false
+
+func came_down() -> bool:
+	return _dropped or _toppling or _fell_over
+
 ## The tower is coming down (`_topple`), and has come down over.
 var _toppling := false
 var _fell_over := false
@@ -2945,6 +3100,8 @@ const _OPPOSITE := {"x+": "x-", "x-": "x+", "z+": "z-", "z-": "z+"}
 func _topple(k: int) -> void:
 	_toppling = true
 	_settling = true
+	if is_instance_valid(town):
+		town._gone_t = 0.0      # what is bolted to it goes now, not when next looked at
 	_break_core()
 	var world: Node = get_tree().current_scene
 	# which way, and how far over
@@ -2971,7 +3128,7 @@ func _topple(k: int) -> void:
 		for p in sj["parts"]:
 			if not bool(p[3]) or int(p[2]) == block_id:
 				continue
-			if j > k or String(p[4]) in ["wall", "inner", "roof", "furn"]:
+			if j > k or String(p[4]) in ["wall", "inner", "column", "roof", "furn"]:
 				_kill_part(p)
 		if j > k:
 			var mv: Variant = sj["mesh"]
@@ -2979,7 +3136,10 @@ func _topple(k: int) -> void:
 				(mv as Node).queue_free()
 			sj["mesh"] = null
 		else:
+			_strip(j)
 			_draw(j)
+			if j == 0:
+				_wreck_floor()
 	if is_instance_valid(town.scenery) and town.scenery.has_method("hide_block"):
 		town.scenery.hide_block(block_at)
 	# the block's box out of the air while it falls, and still standing in
@@ -3014,7 +3174,10 @@ func _topple(k: int) -> void:
 		_after(at_t, func() -> void:
 			if j < storeys.size():
 				_land(j, 8)
+				_strip(j)
 				_draw(j)
+				if j == 0:
+					_wreck_floor()
 				_smash_doors(_floor_y(j) - 0.5, _floor_y(j) + _plan_sh - 0.5)
 				_dust(world, j, _plan_sh, 0.8))
 	# anyone in it
@@ -3134,7 +3297,7 @@ func crushed_under(under: Callable, pad := 0.0, above := -INF) -> float:
 		for p in (storeys[k] as Dictionary)["parts"]:
 			if not bool(p[3]) or (block_id >= 0 and int(p[2]) == block_id):
 				continue
-			if not (String(p[4]) in ["wall", "inner", "roof", "slab", "furn"]):
+			if not (String(p[4]) in ["wall", "inner", "column", "roof", "slab", "furn"]):
 				continue
 			var mid: Vector3 = p[1]
 			var wm: Vector3 = frame * mid
@@ -3204,8 +3367,7 @@ func _tower_piece(hp: Vector3, _y_fail: float, h_up: float) -> TowerFall:
 	var root := TowerFall.new()
 	root.name = "FallingTower"
 	if _piece_mesh == null:
-		_piece_mesh = SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.22, 0.23, 0.25), Color(0.58, 0.59, 0.60))
-		_piece_mesh.surface_set_material(0, Facade.block_material())
+		_piece_mesh = _make_piece_mesh()
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_custom_data = true
@@ -3217,16 +3379,150 @@ func _tower_piece(hp: Vector3, _y_fail: float, h_up: float) -> TowerFall:
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	root.add_child(mmi)
+	var torn := _torn_base()
+	torn.position = Vector3(-hp.x, 0.0, -hp.z)
+	root.add_child(torn)
 	return root
 
+## What a tower that has gone over leaves where it stood, until its heap is
+## laid (`_down`): the ground floor broken up under the weight that came down
+## on it. The floor it had -- its tiles or its boards, not a scratch on them --
+## was left lying there as the tower turned off it.
+func _wreck_floor() -> void:
+	if get_node_or_null("Wreck") != null:
+		return
+	var gm: Variant = (storeys[0] as Dictionary)["mesh"]
+	if is_instance_valid(gm):
+		for nd in (gm as Node).find_children("Floor*", "MeshInstance3D", true, false):
+			(nd as Node).queue_free()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = block_id * 6151 + 29
+	var st := MeshKit.begin()
+	var lay := func(x: float, z: float, size: Vector3, tilt: float, up: float) -> void:
+		var w: Vector3 = frame * Vector3(x, 0.0, z)
+		var y: float = Sim.height_at(w.x, w.z) - frame.origin.y
+		var axis := Vector3(rng.randf_range(-1, 1), 0.0, rng.randf_range(-1, 1))
+		axis = axis.normalized() if axis.length() > 0.01 else Vector3.RIGHT
+		Scenery.Rubble._box_at(st, Basis(axis, tilt) * Basis(Vector3.UP, rng.randf_range(-0.25, 0.25)),
+			size, Vector3(x, y + up, z))
+	# the slab, broken into plates heaved up and driven down out of level
+	var nx: int = maxi(3, roundi(half.x * 2.0 / 3.6))
+	var nz: int = maxi(3, roundi(half.y * 2.0 / 3.6))
+	var tx: float = half.x * 2.0 / nx
+	var tz: float = half.y * 2.0 / nz
+	for i in nx:
+		for j in nz:
+			lay.call(-half.x + tx * (i + 0.5), -half.y + tz * (j + 0.5),
+				Vector3(tx * rng.randf_range(0.86, 1.08), 0.5, tz * rng.randf_range(0.86, 1.08)),
+				rng.randf_range(0.02, 0.17), rng.randf_range(-0.12, 0.12))
+	# the foot of its outside walls, snapped off
+	for side in 4:
+		var on_x: bool = side < 2
+		var sg: float = 1.0 if side % 2 == 0 else -1.0
+		var run: float = half.x if on_x else half.y
+		var s: float = -run
+		while s < run - 0.3:
+			var w2: float = minf(rng.randf_range(0.8, 2.6), run - s)
+			var h: float = rng.randf_range(0.3, 1.9)
+			var o: float = sg * ((half.y if on_x else half.x) - TownSet.WALL_T * 0.5)
+			var u: float = s + w2 * 0.5
+			if rng.randf() < 0.75:
+				lay.call(u if on_x else o, o if on_x else u,
+					Vector3(w2, h, TownSet.WALL_T) if on_x else Vector3(TownSet.WALL_T, h, w2),
+					rng.randf_range(0.0, 0.14), h * 0.4)
+			s += w2
+	# and what came down inside it, the most of it towards the middle
+	for k in clampi(int(half.x * half.y / 3.0), 40, 130):
+		var q := Vector2(rng.randf_range(-0.95, 0.95), rng.randf_range(-0.95, 0.95))
+		var big: float = lerpf(2.6, 0.7, clampf(q.length(), 0.0, 1.0)) * rng.randf_range(0.5, 1.2)
+		lay.call(q.x * half.x, q.y * half.y, Vector3(big * rng.randf_range(0.8, 1.7),
+			big * rng.randf_range(0.3, 0.7), big * rng.randf_range(0.8, 1.5)),
+			rng.randf_range(0.1, 0.7), big * 0.25)
+	var mi := MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.47, 0.45, 0.42), 0.95, 0.0)), "Wreck")
+	add_child(mi)
+	mi.global_transform = frame
+
+static var _torn_mat: Material = null
+
+## The underside of the piece that falls, where it broke off the floors under
+## it: the slab it stood on, and hanging from that what is left of the storey
+## that gave way -- lengths of its outside wall snapped off short, columns,
+## stubs of partition, and the bars out of the ends of them. A block has four
+## sides and a roof, and as it went over there was nothing across the bottom:
+## an empty box, seen into.
+func _torn_base() -> MeshInstance3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = block_id * 7919 + 13
+	var vv := PackedVector3Array()
+	var nn := PackedVector3Array()
+	var hx: float = half.x
+	var hz: float = half.y
+	var bar := func(x: float, z: float, y: float) -> void:
+		var l: float = rng.randf_range(0.4, 1.3)
+		_stamp(vv, nn, Vector3(0.07, l, 0.07), Vector3(x, y - l * 0.5, z))
+	# the slab, its underside a hand below the foot of the walls
+	_stamp(vv, nn, Vector3(hx * 2.0 - 0.04, SLAB, hz * 2.0 - 0.04), Vector3(0.0, SLAB * 0.5 - 0.12, 0.0))
+	# round the edge, the wall broken off at whatever height
+	var t := TownSet.WALL_T
+	for side in 4:
+		var on_x: bool = side < 2
+		var sg: float = 1.0 if side % 2 == 0 else -1.0
+		var run: float = hx if on_x else hz
+		var s: float = -run
+		while s < run - 0.2:
+			var w: float = minf(rng.randf_range(0.7, 2.2), run - s)
+			var h: float = rng.randf_range(0.3, 1.6) if rng.randf() < 0.6 else rng.randf_range(1.6, 3.6)
+			var u: float = s + w * 0.5
+			var o: float = sg * ((hz if on_x else hx) - t * 0.5 - 0.03)
+			_stamp(vv, nn, Vector3(w, h, t) if on_x else Vector3(t, h, w),
+				Vector3(u, -h * 0.5, o) if on_x else Vector3(o, -h * 0.5, u))
+			if rng.randf() < 0.5:
+				bar.call(u if on_x else o, o if on_x else u, -h)
+			s += w
+	# under the floor: beams both ways, and columns where they cross
+	var nx: int = maxi(2, roundi(hx * 2.0 / 6.0))
+	var nz: int = maxi(2, roundi(hz * 2.0 / 6.0))
+	for i in range(1, nx):
+		_stamp(vv, nn, Vector3(0.4, 0.8, hz * 2.0 - t * 2.0), Vector3(-hx + 2.0 * hx * i / nx, -0.45, 0.0))
+	for j in range(1, nz):
+		_stamp(vv, nn, Vector3(hx * 2.0 - t * 2.0, 0.7, 0.4), Vector3(0.0, -0.45, -hz + 2.0 * hz * j / nz))
+	for i in range(1, nx):
+		for j in range(1, nz):
+			var x: float = -hx + 2.0 * hx * i / nx
+			var z: float = -hz + 2.0 * hz * j / nz
+			var h: float = rng.randf_range(1.2, 4.2)
+			_stamp(vv, nn, Vector3(0.6, h, 0.6), Vector3(x, -h * 0.5, z))
+			for q in [Vector2(-0.2, -0.2), Vector2(0.2, 0.2), Vector2(0.2, -0.2)]:
+				bar.call(x + q.x, z + q.y, -h)
+			# and a stub of partition off it
+			if rng.randf() < 0.6:
+				var l2: float = rng.randf_range(1.5, 4.0)
+				var h2: float = rng.randf_range(0.8, 3.0)
+				_stamp(vv, nn, Vector3(l2, h2, TownSet.PARTITION_T), Vector3(x + l2 * 0.5 + 0.3, -h2 * 0.5, z))
+	if _torn_mat == null:
+		_torn_mat = MeshKit.mat(Color(0.60, 0.575, 0.54), 0.96, 0.0)
+	return MeshKit.mi(_array_mesh(vv, nn, _torn_mat), "TornBase")
+
 static var _piece_mesh: ArrayMesh = null
+
+## A town block's mesh, closed underneath as well: what stands on the ground
+## has no need of it, and what is in the air does.
+static func _make_piece_mesh() -> ArrayMesh:
+	var m: ArrayMesh = SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.22, 0.23, 0.25), Color(0.58, 0.59, 0.60))
+	m.surface_set_material(0, Facade.block_material())
+	var st := MeshKit.begin()
+	MeshKit.quad_n(st, Vector3(-0.5, 0, 0.5), Vector3(0.5, 0, 0.5), Vector3(0.5, 0, -0.5),
+		Vector3(-0.5, 0, -0.5), Vector3.DOWN)
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,
+		MeshKit.finish(st).surface_get_arrays(0))
+	m.surface_set_material(m.get_surface_count() - 1, MeshKit.mat(Color(0.36, 0.345, 0.325), 0.96, 0.0))
+	return m
 
 ## A block drawn as the town's are, `size` across, standing on its foot at the
 ## origin, in style `sty`.
 static func block_drawn(size: Vector3, sty: Color) -> MultiMeshInstance3D:
 	if _piece_mesh == null:
-		_piece_mesh = SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.22, 0.23, 0.25), Color(0.58, 0.59, 0.60))
-		_piece_mesh.surface_set_material(0, Facade.block_material())
+		_piece_mesh = _make_piece_mesh()
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_custom_data = true
@@ -3252,6 +3548,30 @@ class TowerFall extends Node3D:
 ## The fall under way (`_topple`, `_fall_tick`), and what it leaves lying.
 var _f: Dictionary = {}
 var _fallen: FallenRubble = null
+
+## How far from its walls a heavy bomb still cuts a tower's legs from under it,
+## and how many it takes up where its floors are not built out: a skyscraper
+## hit once on the roof stands.
+const FELL_NEAR := 8.0
+const FELL_HIGH := 3
+var _high_hits := 0
+
+## A heavy bomb against it: near its foot, or in it low down, it comes down as
+## a tower does, from the floor the bomb went off at.
+func fell(at: Vector3) -> void:
+	if is_ruin or _toppling or _settling or Obstacles.gone(block_id):
+		return
+	if _wait_for_it(fell.bind(at)):
+		return
+	var lp: Vector3 = frame.affine_inverse() * at
+	var y: float = lp.y
+	if Vector2(maxf(absf(lp.x) - half.x, 0.0), maxf(absf(lp.z) - half.y, 0.0)).length() > FELL_NEAR:
+		return
+	if y > _built_top + 12.0:
+		_high_hits += 1
+		if _high_hits < FELL_HIGH:
+			return
+	_topple(0 if y < _plan_base - frame.origin.y else clampi(_storey_at(y), 0, storeys.size() - 1))
 
 ## One tick of the tower going over: as a rod pivoting on its foot, pulled
 ## over by its own weight, its foot crumbling under it. Each length of it,

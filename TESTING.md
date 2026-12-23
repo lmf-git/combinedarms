@@ -75,6 +75,11 @@ Useful with any of them:
 | Tower: built up as climbed, blown out, falls, slabs, doors gone, nothing left floating or unowned | `--preset=cqb:foot --cqbtown=1 --towertest` |
 | Who a falling tower kills (the player too); a tanker's blast against the player; nothing left drawn of a building that is down, however it came down | `--preset=cqb:foot --cqbtown=1 --crushtest` · `--fuelkill` · `--cqbtown=2 --floortest[=DIR]` (windowed for pictures) |
 | A fallen tower stays down (every slab that moves after it lands is listed); the same building drawn far off and built up close, a picture of each | `--preset=cqb:foot --cqbtown=1 --refall` · `--cqbtown=2 --loadshots=DIR` (windowed; `--office` with it: glass office blocks only) |
+| What a bomb, a rocket, a tank shell and a cannon burst do to buildings nobody is near, and a bombed tower falling (`=5000`: a town at least that many metres off) | `--preset=free:f16 --farblast[=METRES]` |
+| The heap and the slabs a skyscraper leaves, blown away by grenades and missiles (with `=DIR`, windowed, pictures) | `--preset=cqb:foot --cqbtown=1 --rubbletest[=DIR]` |
+| A skyscraper against 140 grenades and a missile (stands), then C4 on its columns (falls); a scaffold coming down with its building | `--preset=cqb:foot --cqbtown=1 --supporttest` |
+| What stands in a city's streets seen from 2000 and 700 m, photographed, with what a frame costs (windowed) | `--preset=free:f16 --farprops=DIR` |
+| The underside of a falling tower, photographed as it goes over (windowed) | `--preset=cqb:foot --cqbtown=1 --towershow=DIR` |
 | Parked car and grenades: dented, crippled, burnt out | `--preset=cqb:foot --cqbtown=1 --carstagetest` |
 | Rocks standing on any airfield, in any town or on a road (with `=DIR`, windowed, the home field and nearest town from above) | `--preset=free:f16 --rockclear[=DIR]` |
 | The aircraft blown up where it is, for what the engine says about it (windowed) | `--preset=free:ANY --wrecktest` |

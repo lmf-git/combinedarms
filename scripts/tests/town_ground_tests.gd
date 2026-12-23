@@ -30,6 +30,18 @@ func parse_arg(a: String) -> bool:
 		_span_bodies = true
 	elif a == "--mendtest":
 		_mend_test = true
+	elif a == "--farblast" or a.begins_with("--farblast="):
+		_far_blast = true
+		if a.contains("="):
+			_far_from = a.get_slice("=", 1).to_float()
+	elif a.begins_with("--rubbletest"):
+		_rubble = a.get_slice("=", 1) if a.contains("=") else "-"
+		world.street_fight.skip_deploy = true
+	elif a == "--supporttest":
+		_support = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--farprops="):
+		_far_props = a.get_slice("=", 1)
 	elif a == "--navtest":
 		_nav_test = true
 	elif a.begins_with("--navdrive"):
@@ -2095,4 +2107,387 @@ func _run_road_clear() -> void:
 	print("[roadclear] solid boxes out of town: %d of %d on a road %s" % [nb, boxes, str(box_bad)])
 	var ok: bool = by_kind.is_empty() and ug_bad == 0 and nb == 0
 	print("[roadclear] RESULT: %s" % ("ok" if ok else "FAILED"))
+#endregion
+
+
+#region --farblast
+## What a burst does to a building nobody is near: a town kilometres from the
+## eye, a different block of it for each of a bomb, a rocket, a tank shell and
+## a cannon burst, and a tower with a bomb at its foot. The town is the one with
+## the tallest block at least 1400 m off, or as many metres as it is given
+## (=5000: past where any town's set is standing).
+## --preset=free:f16 --farblast[=METRES]
+var _far_blast := false
+var _far_from := 1400.0
+
+## The nearest city's streets from 700 and 2000 m, through a long lens, a
+## picture of each (windowed): what stands in them has to be there. Counts the
+## props too, and what a frame costs. --preset=free:f16 --farprops=DIR
+var _far_props := ""
+
+func _run_far_props(dir: String) -> void:
+	await world.get_tree().create_timer(2.0).timeout
+	var eye: Vector3 = world.get_viewport().get_camera_3d().global_position
+	var at := Vector2.ZERO
+	var bd := INF
+	for st in world.scenery.sites:
+		var d: float = (st["c"] as Vector2).distance_to(Vector2(eye.x, eye.z))
+		if d < bd:
+			bd = d
+			at = st["c"]
+	var c := Vector3(at.x, Sim.height_at(at.x, at.y), at.y)
+	var cam := Camera3D.new()
+	cam.far = 40000.0
+	world.add_child(cam)
+	if is_instance_valid(world.hud):
+		world.hud.visible = false
+	world.get_tree().process_frame.connect(func() -> void:
+		if is_instance_valid(cam) and not cam.current:
+			cam.current = true)
+	for off in [2000.0, 700.0]:
+		cam.fov = rad_to_deg(2.0 * atan(110.0 / off))
+		cam.look_at_from_position(c + Vector3(off * 0.35, off * 0.8, off * 0.48), c, Vector3.UP)
+		cam.current = true
+		await world.get_tree().create_timer(9.0).timeout
+		var n := 0
+		for t in TownSet.live:
+			if is_instance_valid(t) and (t as TownSet).centre.distance_to(at) < 10.0:
+				n = (t as TownSet)._box_mesh.size()
+		var f0: int = Time.get_ticks_usec()
+		for k in 60:
+			await world.get_tree().process_frame
+		var ms: float = float(Time.get_ticks_usec() - f0) / 60000.0
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/props_%d.png" % [dir, int(off)])
+		print("[farprops] from %d m: %d props standing, %.1f ms a frame, %d sets" % [int(off), n, ms, TownSet.live.size()])
+	print("[farprops] RESULT: PASS -- pictures in %s" % dir)
+	world.get_tree().quit()
+
+## What a skyscraper stands up to: a hundred grenades round its foot and
+## another forty among its columns, a guided missile, then charges until it
+## goes; and the scaffold up a tall building when that comes down.
+## --preset=cqb:foot --cqbtown=1 --supporttest
+var _support := false
+
+func _grenade(at: Vector3) -> void:
+	Effects.explosion(world, at, 4.6, false)
+	Effects.he_impact(world, at, 4.6 * 0.56)
+
+func _run_support() -> void:
+	var ts: TownSet = world.cqb.dressing
+	var ok := true
+	var best := -1
+	for id in Obstacles.ids_in(ts.centre - Vector2(450, 450), ts.centre + Vector2(450, 450)):
+		if Obstacles._squash.has(id) and Obstacles.height_of(id) > 100.0 \
+				and (best < 0 or Obstacles.height_of(id) < Obstacles.height_of(best)):
+			best = id
+	var sh: BuildingShell = ts._open_for_blast(best) if best >= 0 else null
+	if sh == null:
+		print("[support] RESULT: FAIL -- no tower opened")
+		world.get_tree().quit()
+		return
+	sh.finish_opening()
+	var least := 99
+	for s in sh.storeys:
+		var n := 0
+		for p in (s as Dictionary)["parts"]:
+			n += 1 if String(p[4]) == "column" else 0
+		least = mini(least, n)
+	print("[support] %d storeys, %d built, at least %d columns on each" % [sh._plan_n, sh.storeys.size(), least])
+	ok = ok and least >= 4
+	var gy: float = sh._gfy + 1.5
+	for i in 100:
+		var a: float = TAU * float(i) / 50.0
+		var e := Vector2(cos(a), sin(a))
+		var k: float = minf(sh.half.x / maxf(absf(e.x), 0.01), sh.half.y / maxf(absf(e.y), 0.01))
+		_grenade(sh.frame * Vector3(e.x * k, gy, e.y * k))
+		if i % 10 == 0:
+			await world.get_tree().physics_frame
+	print("[support] 100 grenades round it: walls %.2f, columns %.2f, toppling %s" % [sh._walls_left(0), sh._column_up(0), sh._toppling])
+	var cols: Array = []
+	for p in (sh.storeys[0] as Dictionary)["parts"]:
+		if String(p[4]) == "column":
+			cols.append(p)
+	for i in 40:
+		_grenade(sh.frame * ((cols[i % cols.size()][1] as Vector3) + Vector3(0.7, 0.0, 0.0)))
+	print("[support] 40 more against its columns: columns %.2f, toppling %s" % [sh._column_up(0), sh._toppling])
+	Effects.explosion(world, sh.frame * Vector3(sh.half.x, gy, 0.0), 9.0)
+	await world.get_tree().create_timer(1.0).timeout
+	print("[support] and a missile: columns %.2f, toppling %s" % [sh._column_up(0), sh._toppling])
+	ok = ok and not sh._toppling and not Obstacles.gone(best)
+	var c4 := 0
+	for p in cols:
+		while bool(p[3]) and not sh._toppling and c4 < 60:
+			Effects.explosion(world, sh.frame * ((p[1] as Vector3) + Vector3(0.6, -0.8, 0.0)), 6.5, true, false, 3.2)
+			c4 += 1
+	print("[support] down to %d charges of C4: columns %.2f, toppling %s" % [c4, sh._column_up(0), sh._toppling])
+	ok = ok and sh._toppling
+	# the scaffolding
+	var seen := false
+	for sc in ts.scaffolds.duplicate():
+		var s2: BuildingShell = ts._open_for_blast(int(sc[5]))
+		if s2 == null or s2 == sh or s2.came_down() or not s2.tall():
+			continue
+		s2.finish_opening()
+		seen = true
+		s2._topple(0)
+		for i in 6:
+			await world.get_tree().physics_frame
+			await world.get_tree().process_frame
+		var up: bool = ts.scaffolds.has(sc)
+		print("[support] a scaffolded building of %.0f m going over: its scaffold %s" % [s2._block_h, "STILL UP" if up else "coming down with it"])
+		ok = ok and not up and s2._toppling
+		break
+	if not seen:
+		print("[support] no tall building with a scaffold to try")
+		ok = false
+	print("[support] RESULT: %s" % ("PASS" if ok else "FAIL"))
+	world.get_tree().quit()
+
+## What is left of a skyscraper, shot at: grenades and then missiles on its
+## heap until that is gone, and grenades on a slab of it. What is drawn, what
+## is solid and what is left are to go down together.
+## --preset=cqb:foot --cqbtown=1 --rubbletest[=DIR] (windowed for pictures)
+var _rubble := ""
+
+func _run_rubble(dir: String) -> void:
+	var ts: TownSet = world.cqb.dressing
+	var best := -1
+	for id in Obstacles.ids_in(ts.centre - Vector2(450, 450), ts.centre + Vector2(450, 450)):
+		if Obstacles._squash.has(id) and Obstacles.height_of(id) > 100.0 \
+				and (best < 0 or Obstacles.height_of(id) < Obstacles.height_of(best)):
+			best = id
+	var sh: BuildingShell = ts._open_for_blast(best) if best >= 0 else null
+	if sh == null:
+		print("[rubble] RESULT: FAIL -- no tower opened")
+		world.get_tree().quit()
+		return
+	sh.finish_opening()
+	var o: Vector3 = sh.frame.origin
+	var fr: FallenRubble = null
+	sh._topple(0)
+	fr = sh._fallen
+	var heap: Scenery.Rubble = null
+	for i in 60:
+		await world.get_tree().create_timer(0.5).timeout
+		for h in Scenery.Rubble.live:
+			if Vector2(h.global_position.x - o.x, h.global_position.z - o.z).length() < 3.0:
+				heap = h
+		if heap != null:
+			break
+	if heap == null:
+		print("[rubble] RESULT: FAIL -- it left no heap")
+		world.get_tree().quit()
+		return
+	await world.get_tree().create_timer(2.0).timeout
+	var cam := Camera3D.new()
+	cam.far = 8000.0
+	world.add_child(cam)
+	cam.look_at_from_position(o + Vector3(-50.0, 34.0, -44.0), o + Vector3(0, 4.0, 0), Vector3.UP)
+	var shot := func(nm: String) -> void:
+		if dir == "-":
+			return
+		for i in 20:
+			cam.current = true
+			await world.get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
+	await shot.call("heap_0")
+	var ok := true
+	var spot: Vector3 = o + Vector3(-7.0, 0.0, -7.0)
+	var tops: Array = [Obstacles.top_at(spot.x, spot.z)]
+	var worst := 0
+	for i in 12:
+		var t0: int = Time.get_ticks_usec()
+		_grenade(Vector3(spot.x, Obstacles.top_at(spot.x, spot.z) + 0.1, spot.z))
+		worst = maxi(worst, Time.get_ticks_usec() - t0)
+		await world.get_tree().physics_frame
+		tops.append(Obstacles.top_at(spot.x, spot.z))
+	print("[rubble] a heap %.0f m high over %.0f x %.0f; 12 grenades in one place took it from %.1f to %.1f m there, worst %.1f ms" % [
+		heap._peak, heap._half.x * 2.0, heap._half.y * 2.0, float(tops[0]) - o.y, float(tops[-1]) - o.y, worst / 1000.0])
+	ok = ok and float(tops[-1]) < float(tops[0]) - 3.0
+	await world.get_tree().create_timer(1.5).timeout
+	await shot.call("heap_1")
+	# how far what is solid of the slabs stands clear of what is drawn of them
+	if is_instance_valid(fr):
+		var over := 0.0
+		var was := 0.0
+		var most := 0.0
+		var count := 0
+		for q in fr.pieces:
+			var sz: Vector3 = q[1]
+			var ids: Array = [int(q[3])] + fr._more.get(int(q[3]), [])
+			var tops2: PackedFloat32Array = FallenRubble._tops[fr._shape_of(q)]
+			var bq := Basis(Vector3.UP, float(q[2]))
+			for i in 10:
+				for j in 10:
+					var w: Vector3 = (q[0] as Vector3) + bq * Vector3((i / 9.0 - 0.5) * sz.x * 0.999, 0.0, (j / 9.0 - 0.5) * sz.z * 0.999)
+					var drawn: float = tops2[i * 10 + j] * sz.y
+					var solid := 0.0
+					for bid in ids:
+						var l: Vector3 = Basis(Vector3.UP, Obstacles.yaw_of(bid)).inverse() * (w - Obstacles.centre_of(bid))
+						var hv: Vector2 = Obstacles.half_of(bid)
+						if absf(l.x) <= hv.x and absf(l.z) <= hv.y:
+							solid = maxf(solid, Obstacles.height_of(bid))
+					over += maxf(solid - drawn, 0.0)
+					was += sz.y - drawn
+					most = maxf(most, solid - drawn)
+					count += 1
+		print("[rubble] %d slabs: solid over what is drawn %.2f m on average, %.1f at most (as one box each %.2f m)" % [
+			fr.pieces.size(), over / maxi(count, 1), most, was / maxi(count, 1)])
+		ok = ok and count > 0 and over < was * 0.2
+	# a slab in the street
+	if is_instance_valid(fr) and not fr.pieces.is_empty():
+		var p: Array = fr.pieces[0]
+		var vol := func() -> float:
+			var v := 0.0
+			for q in fr.pieces:
+				v += (q[1] as Vector3).x * (q[1] as Vector3).y * (q[1] as Vector3).z
+			return v
+		var v0: float = vol.call()
+		var at: Vector3 = p[0]
+		for i in 10:
+			_grenade(at + Vector3(0, 1.0, 0))
+			await world.get_tree().physics_frame
+		print("[rubble] 10 grenades on the slabs: %.0f m3 of them down to %.0f" % [v0, vol.call()])
+		ok = ok and float(vol.call()) < v0 - 1.0
+	var n := 0
+	while is_instance_valid(heap) and not heap.is_queued_for_deletion() and n < 80:
+		var high := o
+		var hh := -1.0
+		for c in heap._cells:
+			if float(c[2]) > hh:
+				hh = c[2]
+				high = heap.global_transform * Vector3(c[0], c[2], c[1])
+		Effects.explosion(world, high, 9.0, true, true, -1.0, false)
+		n += 1
+		await world.get_tree().physics_frame
+	await world.get_tree().process_frame
+	await world.get_tree().process_frame
+	var left := 0
+	for id in Obstacles.ids_in(Vector2(o.x - 14, o.z - 14), Vector2(o.x + 14, o.z + 14)):
+		if Obstacles.is_rubble(id) and not Obstacles.gone(id) and Obstacles.rubble_of(best) >= 0:
+			left += 1
+	var gone: bool = not is_instance_valid(heap)
+	print("[rubble] %d missiles more: heap gone %s, solid boxes of it left %d" % [n, gone, left])
+	await world.get_tree().create_timer(2.5).timeout
+	await shot.call("heap_2")
+	print("[rubble] RESULT: %s" % ("PASS" if ok and gone and left == 0 else "FAIL"))
+	world.get_tree().quit()
+
+func tick_far_blast() -> void:
+	if _rubble != "" and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_run_rubble(_rubble)
+		_rubble = ""
+	if _support and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_support = false
+		_run_support()
+	if _far_props != "" and world.running:
+		_run_far_props(_far_props)
+		_far_props = ""
+	if _far_blast and world.running:
+		_far_blast = false
+		_run_far_blast()
+
+func _run_far_blast() -> void:
+	await world.get_tree().create_timer(3.0).timeout
+	var eye: Vector3 = world.get_viewport().get_camera_3d().global_position
+	# the city with the tallest block in it, past where a set is stood up
+	var site := -1
+	var bd := 0.0
+	var best_h := 0.0
+	for i in world.scenery.sites.size():
+		var c: Vector2 = world.scenery.sites[i]["c"]
+		var d: float = c.distance_to(Vector2(eye.x, eye.z))
+		if d < _far_from:
+			continue
+		var h := 0.0
+		for id in Obstacles.ids_in(c - Vector2(500, 500), c + Vector2(500, 500)):
+			if Obstacles._squash.has(id):
+				h = maxf(h, Obstacles.height_of(id))
+		if h > best_h:
+			best_h = h
+			bd = d
+			site = i
+	print("[farblast] tallest block %.0f m" % best_h)
+	if site < 0:
+		print("[farblast] RESULT: FAIL -- no city far enough off")
+		world.get_tree().quit()
+		return
+	var cc: Vector2 = world.scenery.sites[site]["c"]
+	print("[farblast] %s, %.0f m from the eye" % [world.scenery.sites[site].get("name", "?"), bd])
+	var low: Array = []
+	var high: Array = []
+	for id in Obstacles.ids_in(cc - Vector2(500, 500), cc + Vector2(500, 500)):
+		var hv: Vector2 = Obstacles.half_of(id)
+		if not Obstacles._squash.has(id) or Obstacles.gone(id) or minf(hv.x, hv.y) < 7.0:
+			continue
+		(high if Obstacles.height_of(id) > maxf(best_h * 0.6, 40.0) else low).append(id)
+	var used: Array = []
+	var watch: Array = []
+	var ok := true
+	for kind in ["bomb", "rocket", "shell", "cannon", "tower"]:
+		var id := -1
+		for cand in (high if kind == "tower" else low):
+			var clear := true
+			for u in used:
+				clear = clear and Obstacles.centre_of(cand).distance_to(Obstacles.centre_of(u)) > 120.0
+			if clear:
+				id = cand
+				break
+		if id < 0:
+			print("[farblast] %s: no block for it" % kind)
+			continue
+		used.append(id)
+		var c: Vector3 = Obstacles.centre_of(id)
+		var hv2: Vector2 = Obstacles.half_of(id)
+		var face: Vector3 = c + Basis(Vector3.UP, Obstacles.yaw_of(id)) * Vector3(hv2.x + 0.3, 5.0, 0.0)
+		var h0: float = Obstacles.height_of(id)
+		match kind:
+			"bomb":
+				Effects.explosion(world, c + Vector3(0, h0 + 0.5, 0), 30.0)
+			"rocket":
+				Effects.explosion(world, face, 9.0)
+			"shell":
+				Effects.explosion(world, face, 10.0, true, true, 2.5)
+			"cannon":
+				for k in 6:
+					Effects.he_impact(world, face + Vector3(0, float(k) - 2.0, 0), 1.6)
+			"tower":
+				Effects.explosion(world, face, 30.0)
+		watch.append([id, "%s on a %.0f m block (half %.0f x %.0f)" % [kind, h0, hv2.x, hv2.y]])
+	# all of them watched together
+	for k in 40:
+		await world.get_tree().create_timer(0.5).timeout
+		for w in watch.duplicate():
+			var line: String = _far_state(int(w[0]))
+			if line != "untouched":
+				print("[farblast] %s: %s after %.1f s" % [w[1], line, (k + 1) * 0.5])
+				watch.erase(w)
+				if String(w[1]).begins_with("tower") and not line.begins_with("toppling"):
+					ok = false
+		if watch.is_empty():
+			break
+	for w in watch:
+		ok = false
+		print("[farblast] %s: untouched" % w[1])
+	print("[farblast] RESULT: %s" % ("PASS" if ok else "FAIL"))
+	world.get_tree().quit()
+
+func _far_state(id: int) -> String:
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if int(h[0]) != id or not is_instance_valid(h[6]):
+				continue
+			var sh: BuildingShell = h[6]
+			if sh._toppling:
+				return "toppling"
+			var lost := 0
+			for s in sh.storeys:
+				for p in (s as Dictionary)["parts"]:
+					if not bool(p[3]) or (String(p[4]) == "wall" and BuildingShell._frac_up(p) < 0.99):
+						lost += 1
+			if lost > 0:
+				return "%d pieces of it holed or gone" % lost
+	return "down to its heap" if Obstacles.gone(id) else "untouched"
 #endregion

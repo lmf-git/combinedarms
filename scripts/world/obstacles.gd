@@ -106,6 +106,7 @@ static func clear() -> void:
 	_rubble_more.clear()
 	_heap_ids.clear()
 	_shelled.clear()
+	_falling.clear()
 	_broken.clear()
 	_sunk.clear()
 	_ent = PackedFloat32Array()
@@ -1248,6 +1249,20 @@ static func _leave_rubble(id: int, squash: float) -> void:
 static func rubble_of(id: int) -> int:
 	return int(_rubble_of.get(id, -1))
 
+## A structure's heap taken out of the field and `boxes` put in its place, each
+## [foot, half across, height, half along, yaw]: the same heap in pieces.
+static func split_rubble(id: int, boxes: Array) -> PackedInt32Array:
+	clear_rubble(id)
+	var ids := PackedInt32Array()
+	for b in boxes:
+		var bid: int = add_box(b[0], b[1], b[2], b[3], b[4])
+		_heap_ids[bid] = true
+		ids.append(bid)
+	if not ids.is_empty():
+		_rubble_of[id] = ids[0]
+		_rubble_more[id] = Array(ids.slice(1))
+	return ids
+
 ## Every box that is part of some heap.
 static var _heap_ids := {}
 static var _rubble_more := {}
@@ -1272,7 +1287,9 @@ static var _wear := {}
 ## mortar: a kiosk one, a house two or three, a city block six.
 static func toughness(id: int) -> float:
 	var b: int = id * STRIDE
-	return clampf(_ent[b + 3] * _ent[b + 5] / 40.0, 1.0, 6.0)
+	# and more for every storey over five or so: those stand on columns
+	return clampf(_ent[b + 3] * _ent[b + 5] / 40.0, 1.0, 6.0) \
+		* (1.0 + maxf(_ent[b + 4] - 16.0, 0.0) / 12.0)
 
 ## A blast too small to flatten anything at a stroke: each structure it is
 ## within `radius` of -- measured to the nearest part of the box, roof and
@@ -1363,10 +1380,20 @@ static func set_tough(id: int) -> void:
 static func untough(id: int) -> void:
 	_tough.erase(id)
 
+## Towers a bomb has brought down, that are coming down as towers: the same
+## bomb does not turn them to a heap on the spot as well (`kill_near`).
+static var _falling := {}
+
+static func set_falling(id: int) -> void:
+	_falling[id] = true
+
+static func clear_falling(id: int) -> void:
+	_falling.erase(id)
+
 static func set_shelled(id: int) -> void:
 	_shelled[id] = true
 
-static func kill_near(pos: Vector3, radius: float, spare_shelled := false) -> void:
+static func kill_near(pos: Vector3, radius: float, spare_shelled := false, spare_falling := false) -> void:
 	if _dead.is_empty():
 		return
 	var r2 := radius * radius
@@ -1376,7 +1403,7 @@ static func kill_near(pos: Vector3, radius: float, spare_shelled := false) -> vo
 			continue
 		if spare_shelled and _shelled.has(id):
 			continue
-		if _tough.has(id):
+		if _tough.has(id) or (spare_falling and _falling.has(id)):
 			continue
 		var b: int = id * STRIDE
 		var dx: float = _ent[b] - pos.x
@@ -1398,7 +1425,7 @@ static func undermine(pos: Vector3, r: float) -> PackedInt32Array:
 	var reach: float = r + 40.0
 	for id in _ids_in(Vector2(pos.x - reach, pos.z - reach), Vector2(pos.x + reach, pos.z + reach)):
 		if not _squash.has(id) or _dead[id] == GONE or _shelled.has(id) or _heap_ids.has(id) \
-				or _tough.has(id):
+				or _tough.has(id) or _falling.has(id):
 			continue
 		var b: int = id * STRIDE
 		var hx: float = _ent[b + 3]

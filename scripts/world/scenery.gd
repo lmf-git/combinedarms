@@ -432,18 +432,23 @@ func _redraw(mmi: MultiMeshInstance3D, i: int, t: Transform3D) -> void:
 
 # -------------------------------------------------------------- town detail
 ## Street furniture: the things you only see when you are down among them.
-## Drawn with a visibility range so they cost nothing from the air — a town is
-## a grey smudge from twenty thousand feet and a place with lamp posts and
-## planters in it when you are taxiing through, which is the whole point.
+## Drawn with a visibility range so they cost nothing from high up — a town is
+## a grey smudge from twenty thousand feet. Each kind is one batch a town, a few
+## boxes to a piece, so they are drawn for as long as they are a pixel or so
+## across; and for as long as a sensor or a scope is looking closer than that
+## (`show_props_to`).
 ##
 ## What gets built is chosen by the country the town stands in and the biome
 ## around it, so a town in the desert does not get the same street trees as one
 ## in the pine forest, and the paint changes with the border.
-const PROP_FADE := 520.0
+const PROP_FADE := 3200.0
 ## Room a piece of street furniture needs around and over it: a lamp post is the
 ## tallest of them, at five and a half metres, and a kiosk the widest.
 const PROP_REACH := 1.5
 const PROP_HEADROOM := 6.5
+
+## The site `_town_detail` is on.
+var _detail_site := -1
 
 func _town_detail() -> void:
 	var made := 0
@@ -463,7 +468,9 @@ func _town_detail() -> void:
 						trunk_grid[key] = []
 					(trunk_grid[key] as Array).append(rd)
 	var dropped := 0
+	_detail_site = -1
 	for t in sites:
+		_detail_site += 1
 		var c: Vector2 = t["c"]
 		var r: float = float(t["r"])
 		# An independent town carries its own allegiance -- which is none. The
@@ -877,6 +884,16 @@ func _nature_near(at: Vector3, reach: float) -> Array:
 				out.append(mmi)
 	return out
 
+## Each batch of street furniture and the town it is in: site -> [batches].
+var _site_props: Dictionary = {}
+
+## The street furniture of town `i` drawn however far off it is, while
+## something is looking at it close (`StreetFight.tick_town_sets`), or not.
+func show_props_to(i: int, far: bool) -> void:
+	for m in _site_props.get(i, []):
+		if is_instance_valid(m):
+			(m as GeometryInstance3D).visibility_range_end = 0.0 if far else PROP_FADE
+
 func _detail_batch(mesh: Mesh, xforms: Array, nm: String, stops_rounds := false) -> int:
 	if xforms.is_empty() or mesh == null:
 		return 0
@@ -891,11 +908,14 @@ func _detail_batch(mesh: Mesh, xforms: Array, nm: String, stops_rounds := false)
 	var mmi := MeshKit.multimesh(mesh, xforms, nm)
 	_furniture.append([mmi.multimesh, xforms, nm])
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# the LOD itself: nothing at all beyond half a kilometre
+	# the LOD itself: nothing at all once it is too small to see
 	mmi.visibility_range_end = PROP_FADE
 	mmi.visibility_range_end_margin = 90.0
 	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(mmi)
+	if not _site_props.has(_detail_site):
+		_site_props[_detail_site] = []
+	(_site_props[_detail_site] as Array).append(mmi)
 	if nm.begins_with("Lamps"):
 		# lit after dark, and shot out
 		var sl := StreetLamps.new()
@@ -1004,6 +1024,12 @@ func _scatter(mesh: Mesh, xforms: Array, nm: String, breakable := false,
 		d.resize(xforms.size())
 		_breakable[_breakable.size() - 1]["dead"] = d
 
+## A blast of reach `r` against the heaps of what has already come down.
+static func heaps_blast(pos: Vector3, r: float) -> void:
+	for h in Rubble.live.duplicate():
+		if is_instance_valid(h):
+			(h as Rubble).blast(pos, r)
+
 ## Flatten anything inside the blast. Returns how many structures came down.
 ## How many breakable structures are still standing inside a radius.
 func count_standing(pos_in: Vector3, radius: float) -> int:
@@ -1027,14 +1053,16 @@ const BLOCK_HEAP := 0.14
 
 ## `spare_shelled`: leave the blocks that are built wall by wall
 ## (`BuildingShell`) to what their walls take.
-func damage_area(pos_in: Vector3, radius: float, spare_shelled := false) -> int:
+## `spare_falling`: and the towers already coming down their own way
+## (`TownSet.fell_towers`).
+func damage_area(pos_in: Vector3, radius: float, spare_shelled := false, spare_falling := false) -> int:
 	# the benches, kiosks and planters in it go over as well, rather than
 	# standing whole with nothing left in them to stop a round
 	knock(pos_in, radius, Vector3.ZERO)
 	# A building you can no longer see is a building you can no longer hit.
 	# The field is in the chart there is now; what was built is recorded where
 	# it was built.
-	Obstacles.kill_near(pos_in, radius, spare_shelled)
+	Obstacles.kill_near(pos_in, radius, spare_shelled, spare_falling)
 	FallenRubble.blast_all(pos_in, radius)
 	return _fell(pos_in, radius, false)
 
@@ -1124,7 +1152,9 @@ func _fell(pos_in: Vector3, radius: float, boxed_only: bool) -> int:
 			var drawn: Transform3D = mmi.global_transform * mmi.multimesh.get_instance_transform(i)
 			# put away and drawn storey by storey instead (`hide_block`): the
 			# heap is the size of the block as it was built
-			if drawn.basis.get_scale().y < 0.01:
+			# (against its own height: a thousandth of a skyscraper is not under
+			# a centimetre, and its heap was drawn the size of a brick)
+			if drawn.basis.get_scale().y < 0.01 * t.basis.get_scale().y:
 				var entry: Variant = _each.get(mmi)
 				drawn = mmi.global_transform * (_carried(entry[1], t) if entry != null else t)
 			var size: Vector3 = mmi.multimesh.mesh.get_aabb().size * drawn.basis.get_scale()
@@ -2870,8 +2900,168 @@ class Turbine extends Node3D:
 ## so the heap hung in the air; its lumps spilled out past the solid footprint
 ## onto ground that stopped nothing; and after two and a half minutes the box
 ## was taken out of the field and the heap sank away. It stays now.
+##
+## A blast breaks it up. Whole, it is one mesh over three stepped boxes; the
+## first thing to hit it turns it into columns of rubble a couple of metres
+## across, each solid to its own height, and from then on every blast bites
+## what it reaches of them down, until there is nothing left of it.
 class Rubble extends Node3D:
+	static var live: Array = []
 	var _oid := -1
+	var _half := Vector2.ONE
+	var _peak := 1.0
+	## [x, z, height, obstacle id] each, in the heap's frame, `_nx` to a row.
+	var _cells: Array = []
+	var _nx := 0
+	var _cw := Vector2.ONE
+	var _whole := 0.0
+	var _stale := false
+	var _wait := 0.0
+	## A column lower than this is swept away with the rest.
+	const LOW := 0.45
+
+	func _enter_tree() -> void:
+		live.append(self)
+
+	func _exit_tree() -> void:
+		live.erase(self)
+
+	## A blast of reach `r` at `pos` (world). The same on every machine.
+	func blast(pos: Vector3, r: float) -> void:
+		if is_queued_for_deletion():
+			return
+		var lp: Vector3 = global_transform.affine_inverse() * pos
+		if absf(lp.x) > _half.x + r or absf(lp.z) > _half.y + r or lp.y > _peak + r or lp.y < -r - 4.0:
+			return
+		if _cells.is_empty():
+			_break_up()
+		var hit := false
+		var left := 0.0
+		for c in _cells:
+			var h: float = c[2]
+			if h <= 0.0:
+				continue
+			if int(c[3]) >= 0 and Obstacles.gone(int(c[3])):
+				c[2] = 0.0          # gone into a crater
+				hit = true
+				continue
+			var d := Vector3(maxf(absf(lp.x - float(c[0])) - _cw.x * 0.5, 0.0), maxf(lp.y - h, 0.0),
+				maxf(absf(lp.z - float(c[1])) - _cw.y * 0.5, 0.0)).length() / r
+			if d < 1.0:
+				hit = true
+				h -= r * 0.8 * (1.0 - d * d)
+				if h < LOW:
+					h = 0.0
+				c[2] = h
+				if int(c[3]) >= 0:
+					if h <= 0.0:
+						Obstacles.remove(int(c[3]))
+					else:
+						# (from where its foot is now: a crater may have let it down)
+						Obstacles.move_box(int(c[3]), Obstacles.centre_of(int(c[3])), _cw.x * 0.5, h + 0.3,
+							_cw.y * 0.5, Obstacles.yaw_of(int(c[3])))
+			left += h
+		if not hit:
+			return
+		var world: Node = get_tree().current_scene
+		Effects.dust(world, pos, clampf(r * 0.7, 1.0, 6.0))
+		if r > 2.0:
+			TownSet.chips(world, pos, Vector3.UP, _mat(), 5, 0.15, 0.5)
+		Effects.wake_near(pos, r + 4.0)
+		if left < _whole * 0.04:
+			clear_now()
+			return
+		_stale = true
+		set_process(true)
+
+	## Higher than this, a heap is in pieces from the start: solid in its three
+	## steps it had a cliff of air round it.
+	const TALL := 3.0
+
+	func _ready() -> void:
+		set_process(false)
+		if _peak > TALL:
+			_break_up()
+			_draw_cells()
+
+	## Drawn again at most every so often, however many rounds are going in.
+	func _process(delta: float) -> void:
+		_wait -= delta
+		if _stale and _wait <= 0.0:
+			_stale = false
+			_wait = 0.08
+			_draw_cells()
+		elif not _stale and _wait <= 0.0:
+			set_process(false)
+
+	func _break_up() -> void:
+		var cell: float = clampf(maxf(_half.x, _half.y) / 7.0, 2.0, 3.2)
+		_nx = maxi(2, roundi(_half.x * 2.0 / cell))
+		var nz: int = maxi(2, roundi(_half.y * 2.0 / cell))
+		_cw = Vector2(_half.x * 2.0 / _nx, _half.y * 2.0 / nz)
+		var yaw: float = global_transform.basis.get_euler().y
+		var boxes: Array = []
+		for j in nz:
+			for i in _nx:
+				var x: float = -_half.x + _cw.x * (i + 0.5)
+				var z: float = -_half.y + _cw.y * (j + 0.5)
+				var u := Vector2(x / _half.x, z / _half.y)
+				# down to the ground at its corners, and low along its sides
+				var h: float = maxf(_peak * (1.0 - u.length_squared() * 0.83), 0.6)
+				var w: Vector3 = global_transform * Vector3(x, 0.0, z)
+				_cells.append([x, z, h, -1])
+				_whole += h
+				boxes.append([Vector3(w.x, Sim.height_at(w.x, w.z) - 0.3, w.z), _cw.x * 0.5, h + 0.3, _cw.y * 0.5, yaw])
+		if _oid >= 0:
+			var ids: PackedInt32Array = Obstacles.split_rubble(_oid, boxes)
+			for k in ids.size():
+				_cells[k][3] = ids[k]
+
+	static var _paint: Material = null
+	static func _mat() -> Material:
+		if _paint == null:
+			_paint = MeshKit.mat(Color(0.47, 0.45, 0.42), 0.95, 0.0)
+		return _paint
+
+	func _draw_cells() -> void:
+		var vv := PackedVector3Array()
+		var nn := PackedVector3Array()
+		var rng := RandomNumberGenerator.new()
+		for k in _cells.size():
+			var c: Array = _cells[k]
+			var h: float = c[2]
+			if h <= 0.0:
+				continue
+			# by the column, so what was not hit does not stir
+			rng.seed = k * 7919 + 17
+			var x: float = c[0]
+			var z: float = c[1]
+			var w: Vector3 = global_transform * Vector3(x, 0.0, z)
+			var g: float = Sim.height_at(w.x, w.z) - global_position.y
+			_put(vv, nn, Basis(Vector3.UP, rng.randf_range(-0.2, 0.2)),
+				Vector3(_cw.x * 1.02, h * 0.92 + 0.6, _cw.y * 1.02), Vector3(x, g + h * 0.46 - 0.3, z))
+			# broken slabs lying in it, as far down its side as shows
+			var low: float = h
+			for nb in [k - 1 if k % _nx > 0 else -1, k + 1 if k % _nx < _nx - 1 else -1, k - _nx, k + _nx]:
+				low = minf(low, float(_cells[nb][2]) if nb >= 0 and nb < _cells.size() else 0.0)
+			var y: float = h
+			while y > maxf(low - 0.5, 0.2):
+				var tilt := Basis(Vector3(rng.randf_range(-1, 1), 0.0, rng.randf_range(-1, 1) + 0.01).normalized(),
+					rng.randf_range(0.08, 0.5)) * Basis(Vector3.UP, rng.randf() * TAU)
+				_put(vv, nn, tilt, Vector3(_cw.x * rng.randf_range(0.7, 1.25), rng.randf_range(0.35, 0.9),
+					_cw.y * rng.randf_range(0.6, 1.1)), Vector3(x + rng.randf_range(-0.4, 0.4), g + y - 0.35,
+					z + rng.randf_range(-0.4, 0.4)))
+				y -= rng.randf_range(1.0, 1.9)
+		var mi: MeshInstance3D = get_node_or_null("Rubble")
+		if mi != null:
+			mi.mesh = BuildingShell._array_mesh(vv, nn, _mat()) if not vv.is_empty() else null
+
+	static func _put(vv: PackedVector3Array, nn: PackedVector3Array, b: Basis, size: Vector3, at: Vector3) -> void:
+		var v1 := PackedVector3Array()
+		var n1 := PackedVector3Array()
+		BuildingShell._stamp(v1, n1, size, Vector3.ZERO)
+		vv.append_array(Transform3D(b, at) * v1)
+		nn.append_array(Transform3D(b, Vector3.ZERO) * n1)
 
 	func setup(at: Transform3D, size: Vector3, oid: int) -> void:
 		_oid = oid
@@ -2896,6 +3086,11 @@ class Rubble extends Node3D:
 		var rid: int = Obstacles.rubble_of(oid) if oid >= 0 else -1
 		if rid >= 0:
 			peak = maxf(Obstacles.top_of(rid) - ground, 0.6)
+		_half = Vector2(hx, hz)
+		_peak = peak
+		if peak > TALL:
+			add_child(MeshKit.mi(null, "Rubble"))
+			return
 		var rng := RandomNumberGenerator.new()
 		rng.seed = hash(at.origin)
 		var st := MeshKit.begin()

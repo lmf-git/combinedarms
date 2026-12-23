@@ -3084,7 +3084,8 @@ func _structure_strike(xf: Transform3D, vel: Vector3) -> void:
 		var pv: Vector3 = vel + angular_velocity.cross(at - xf.origin)
 		var speed: float = pv.length()
 		if hit_id >= 0 and is_instance_valid(sc):
-			sc.damage_area(Obstacles.centre_of(hit_id), maxf(r * 4.0, 8.0))
+			TownSet.fell_towers(Obstacles.centre_of(hit_id), maxf(r * 4.0, 8.0), false)
+			sc.damage_area(Obstacles.centre_of(hit_id), maxf(r * 4.0, 8.0), false, true)
 		if part == "":
 			_impact(maxf(speed, 30.0))
 			return

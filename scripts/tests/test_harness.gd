@@ -451,6 +451,7 @@ func tick_after_street(delta: float) -> void:
 	town_ground_tests.tick_bridge_drive()
 	town_ground_tests.tick_bridge_fall()
 	town_ground_tests.tick_nav_test()
+	town_ground_tests.tick_far_blast()
 	town_ground_tests.tick_nav_drive()
 	town_ground_tests.tick_nav_fly()
 	town_ground_tests.tick_crane_probe()

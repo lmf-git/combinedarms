@@ -1100,21 +1100,30 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	TownSet.scar_at(pos)
 	TownSet.glass_blast(pos, radius * 3.0)
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
-	TownSet.facade_blast(pos, breach if shell else radius * 0.75)
+	TownSet.facade_blast(pos, breach if shell else radius * 0.75, radius * 0.9 if shell else -1.0)
+	# and what is already down: the heaps, and the slabs lying in the street
+	# (a burst that levels things sees to those itself, `Scenery.damage_area`)
+	Scenery.heaps_blast(pos, radius * (0.6 if shell else 0.75))
+	if not flatten or radius <= 5.0:
+		FallenRubble.blast_all(pos, radius * 0.75, true)
 	CarLids.blast(pos, radius)
 	CarWreck.blast(pos, radius * 1.6)
 	Crags.blast_all(pos, radius * 1.6)
 	CarPanels.blast(pos, radius)
 	CarParts.blast(pos, radius)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
+	# a tower a bomb levels falls as one; what is lower goes to its heap, below.
+	# Before the ground is dug: with its footing gone it was a heap already.
+	if flatten and not shell and radius > 5.0:
+		TownSet.fell_towers(pos, radius * 1.6, radius >= TownSet.BOMB_R)
 	# and the ground it went off on, and whatever stood on that
 	if dig:
 		Craters.blast(pos, radius)
 	wake_near(pos, radius * 2.0 + 2.0)
 	# anything standing inside the blast comes down
 	if flatten and Scenery.current != null and is_instance_valid(Scenery.current) and radius > 5.0:
-		var flattened := Scenery.current.damage_area(pos, breach * 2.0, true) if shell \
-			else Scenery.current.damage_area(pos, radius * 1.6)
+		var flattened := Scenery.current.damage_area(pos, breach * 2.0, true, true) if shell \
+			else Scenery.current.damage_area(pos, radius * 1.6, false, true)
 		if flattened > 0:
 			for i in mini(flattened, 3):
 				dust(world, pos + Vector3(randf_range(-radius, radius), 1.0,
@@ -1152,6 +1161,7 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	TownSet.glass_blast(pos, 6.0 * scale)
 	TownSet.rig_blast(pos, 1.2 * scale)
 	TownSet.facade_blast(pos, 1.1 * scale)
+	Scenery.heaps_blast(pos, 1.3 * scale)
 	CarLids.blast(pos, 1.5 * scale)
 	CarPanels.blast(pos, 1.0 * scale)
 	CarParts.blast(pos, 1.0 * scale)
