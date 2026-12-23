@@ -42,6 +42,11 @@ var _stirred := 0
 const STIR := 3
 ## The pieces still dropping to where they lie, as drawn: id -> [height, speed].
 var _air := {}
+## The pieces just laid, as drawn: id -> how long ago. Each comes up out of the
+## ground as what it was goes down into it (`BuildingShell.TowerFall`); solid
+## there from the first.
+var _rise := {}
+const RISE := 1.7
 var _ticks := 0
 var _check := 0
 var _owner_town: Node = null
@@ -75,6 +80,7 @@ func add_piece(at: Vector3, size: Vector3, yaw: float, sty: Color) -> void:
 		_owner_town._boxes.append(id)
 	pieces.append([foot, size, yaw, id, sty])
 	_solid(pieces[-1])
+	_rise[id] = 0.0
 	_dirty = true
 
 # ----------------------------------------------------- solid as it is drawn
@@ -584,6 +590,12 @@ func _physics_process(delta: float) -> void:
 			_slump()
 	if not _air.is_empty():
 		_drop_drawn(delta)
+	if not _rise.is_empty():
+		for id in _rise.keys():
+			_rise[id] = float(_rise[id]) + delta
+			if float(_rise[id]) >= RISE:
+				_rise.erase(id)
+		_dirty = true
 	if _dirty:
 		_dirty = false
 		_draw()
@@ -697,6 +709,8 @@ func _draw() -> void:
 			var ft: Vector3 = p[0]
 			if _air.has(int(p[3])):
 				ft.y = maxf(ft.y, float(_air[int(p[3])][0]))
+			if _rise.has(int(p[3])):
+				ft.y -= sz.y * 1.1 * (1.0 - smoothstep(0.0, 1.0, float(_rise[int(p[3])]) / RISE))
 			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(p[2])) * Basis.from_scale(sz), ft) if p.size() < 6 \
 				else _lump_xf((p[0] as Vector3) + Vector3(0, sz.y * 0.43, 0), p[5][0], p[5][1]))
 			# the concrete grey, a little of the paint it had on it

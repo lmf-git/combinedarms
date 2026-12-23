@@ -34,6 +34,9 @@ func parse_arg(a: String) -> bool:
 		_far_blast = true
 		if a.contains("="):
 			_far_from = a.get_slice("=", 1).to_float()
+	elif a.begins_with("--fallshow"):
+		_fallshow = a.get_slice("=", 1) if a.contains("=") else "-"
+		world.street_fight.skip_deploy = true
 	elif a.begins_with("--rubbletest"):
 		_rubble = a.get_slice("=", 1) if a.contains("=") else "-"
 		world.street_fight.skip_deploy = true
@@ -2244,6 +2247,119 @@ func _run_support() -> void:
 	print("[support] RESULT: %s" % ("PASS" if ok else "FAIL"))
 	world.get_tree().quit()
 
+## A holed tower brought down onto a building beside it: the holes go over with
+## it, it breaks across that building, and it goes into its debris rather than
+## being swapped for it.
+## --preset=cqb:foot --cqbtown=1 --fallshow[=DIR] (windowed for pictures)
+var _fallshow := ""
+
+func _run_fallshow(dir: String) -> void:
+	var ts: TownSet = world.cqb.dressing
+	var best: Array = []
+	for id in Obstacles.ids_in(ts.centre - Vector2(600, 600), ts.centre + Vector2(600, 600)):
+		var h: float = Obstacles.height_of(id)
+		if not Obstacles._squash.has(id) or h < 70.0 or minf(Obstacles.half_of(id).x, Obstacles.half_of(id).y) < 8.0:
+			continue
+		var b := Basis(Vector3.UP, Obstacles.yaw_of(id))
+		var c: Vector3 = Obstacles.centre_of(id)
+		var hv: Vector2 = Obstacles.half_of(id)
+		for face in ["x+", "x-", "z+", "z-"]:
+			var fd: Vector3 = BuildingShell._FACE_DIR[face]
+			var out: float = hv.x if absf(fd.x) > 0.5 else hv.y
+			var to_w: Vector3 = b * fd
+			for near_id in Obstacles.ids_in(Vector2(c.x - 110, c.z - 110), Vector2(c.x + 110, c.z + 110)):
+				if near_id == id or not Obstacles._squash.has(near_id) or Obstacles.height_of(near_id) < 12.0 or Obstacles.height_of(near_id) > h * 0.45:
+					continue
+				var q: Vector3 = Obstacles.centre_of(near_id) - c
+				var along: float = q.dot(to_w) - out
+				if along < 22.0 or along > h * 0.6 or absf(q.dot(Vector3(to_w.z, 0, -to_w.x))) > 8.0:
+					continue
+				var score: float = Obstacles.height_of(near_id) - absf(along - h * 0.35) * 0.3
+				if best.is_empty() or score > float(best[0]):
+					best = [score, id, face, to_w, along, Obstacles.height_of(near_id)]
+	var sh: BuildingShell = ts._open_for_blast(best[1]) if not best.is_empty() else null
+	if sh == null:
+		print("[fall] RESULT: FAIL -- no tower with a building beside it")
+		world.get_tree().quit()
+		return
+	sh.finish_opening()
+	var wd: Vector3 = best[3]
+	var sidew := Vector3(wd.z, 0.0, -wd.x)
+	var o: Vector3 = sh.frame.origin
+	print("[fall] a %.0f m tower onto a %.0f m building %.0f m off" % [Obstacles.height_of(best[1]), best[5], best[4]])
+	# holed on the side the camera is on
+	var side_out: float = sh.half.y if absf((BuildingShell._FACE_DIR[best[2]] as Vector3).x) > 0.5 else sh.half.x
+	for u in [-0.5, 0.0, 0.5]:
+		sh.blast(o + sidew * side_out + wd * side_out * float(u) + Vector3(0, 8.0 + 4.0 * float(u), 0), 3.0)
+	var cam := Camera3D.new()
+	cam.far = 8000.0
+	world.add_child(cam)
+	if is_instance_valid(world.hud):
+		world.hud.visible = false
+	var tall: float = Obstacles.height_of(best[1])
+	cam.look_at_from_position(o + sidew * tall * 1.15 + wd * tall * 0.3 + Vector3(0, tall * 0.5, 0),
+		o + wd * tall * 0.4 + Vector3(0, tall * 0.28, 0), Vector3.UP)
+	var shot := func(nm: String) -> void:
+		if dir == "-":
+			return
+		cam.current = true
+		for d in world.get_children():
+			if d is CollapseDust:
+				(d as Node3D).visible = false
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
+	for i in 40:
+		cam.current = true
+		await world.get_tree().process_frame
+	await shot.call("a_before")
+	var meshes: Array = []
+	for st in sh.storeys:
+		if is_instance_valid(st["mesh"]):
+			meshes.append((st["mesh"] as MeshInstance3D).mesh)
+	for p in (sh.storeys[0] as Dictionary)["parts"]:
+		var mid: Vector3 = p[1]
+		if String(p[4]) == "column" or String(p[4]) == "wall" and mid.dot(BuildingShell._FACE_DIR[best[2]]) > 1.0 and absf(mid.dot(sh.frame.basis.inverse() * sidew)) < side_out - 1.0:
+			sh._kill_part(p)
+	var worst := 0
+	var t0: int = Time.get_ticks_usec()
+	sh._settle()
+	worst = Time.get_ticks_usec() - t0
+	if not sh._toppling:
+		print("[fall] RESULT: FAIL -- it did not go over")
+		world.get_tree().quit()
+		return
+	var piece: BuildingShell.TowerFall = sh._f["piece"]
+	var carried := 0
+	for fl in sh._f["secs"][0]["floors"]:
+		carried += 1 if (fl[0] as MeshInstance3D).mesh != null else 0
+	var fallen: FallenRubble = sh._fallen
+	var most := 1
+	var tick := 0
+	var n := 0
+	var landed := -1
+	while tick < 120 * 34 and is_instance_valid(piece):
+		await world.get_tree().physics_frame
+		if not is_instance_valid(piece):
+			break
+		if is_instance_valid(sh) and not sh._f.is_empty():
+			most = maxi(most, (sh._f["secs"] as Array).size())
+		elif landed < 0:
+			landed = tick
+		if tick % 90 == 0 or (landed >= 0 and (tick - landed) % 60 == 0):
+			await shot.call("b_%02d%s" % [n, "_down" if landed >= 0 else ""])
+			n += 1
+		tick += 1
+	await world.get_tree().create_timer(0.5).timeout
+	await shot.call("c_after")
+	var heap := false
+	for h in Scenery.Rubble.live:
+		heap = heap or Vector2(h.global_position.x - o.x, h.global_position.z - o.z).length() < 3.0
+	print("[fall] %d floors of %d went over as they were; it broke into %d; down in %.1f s, gone into its debris %.1f s after; %d slabs, its heap there %s; %.0f ms to start" % [
+		carried, meshes.size(), most, landed / 120.0, (tick - landed) / 120.0, fallen.pieces.size(), heap, worst / 1000.0])
+	print("[fall] RESULT: %s" % ("PASS" if carried == meshes.size() and carried > 1 and most > 1 and landed > 0
+		and not is_instance_valid(piece) and heap and fallen.pieces.size() > 0 else "FAIL"))
+	world.get_tree().quit()
+
 ## What is left of a skyscraper, shot at: grenades and then missiles on its
 ## heap until that is gone, and grenades on a slab of it. What is drawn, what
 ## is solid and what is left are to go down together.
@@ -2376,6 +2492,9 @@ func _run_rubble(dir: String) -> void:
 	world.get_tree().quit()
 
 func tick_far_blast() -> void:
+	if _fallshow != "" and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_run_fallshow(_fallshow)
+		_fallshow = ""
 	if _rubble != "" and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
 		_run_rubble(_rubble)
 		_rubble = ""

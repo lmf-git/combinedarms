@@ -127,6 +127,13 @@ uniform bool curtain = false;
 uniform vec3 ext_u = vec3(1.0);
 uniform float base_u = 0.0;
 uniform float storey_u = 3.1;
+// a length of a block that is falling (`BuildingShell._block_length`): how far
+// up the whole of it this starts, how high the whole of it is, what of the
+// foot of it has gone, and how knocked about it is by now, 0 to 1
+uniform float foot_u = 0.0;
+uniform float tall_u = 0.0;
+uniform float cut_u = -1000.0;
+uniform float broken = 0.0;
 
 varying vec3 lpos;
 varying vec3 lnrm;
@@ -149,6 +156,10 @@ void vertex() {
 	lpos = VERTEX * sc;
 	lnrm = NORMAL;
 	half_ext = curtain ? ext_u : sc * 0.5;
+	if (tall_u > 0.0) {
+		lpos.y += foot_u;
+		half_ext.y = tall_u * 0.5;
+	}
 	sty = use_instance ? INSTANCE_CUSTOM : style_u;
 }
 
@@ -172,6 +183,9 @@ vec3 pick(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
 }
 
 void fragment() {
+	if (tall_u > 0.0 && lpos.y < cut_u) {
+		discard;
+	}
 	vec3 glow = vec3(0.0);
 	int style = clamp(int(sty.r * 8.0), 0, 5);
 	float seed = sty.g;
@@ -333,6 +347,14 @@ void fragment() {
 				rough = 0.08;
 				metal = 0.2;
 				spec = 0.8;
+				if (broken > 0.0 && h21(vec2(k * 1.7 + 3.0, fl * 2.3 + seed * 5.0)) < broken * 1.1) {
+					// blown out: the dark of the room behind it
+					col = vec3(0.02);
+					glow = vec3(0.0);
+					rough = 1.0;
+					metal = 0.0;
+					spec = 0.1;
+				}
 			}
 		} else if (in_bay && under_top && style != 3 && fy > wy0 - 0.04 && fy < wy0
 				&& fx > wx0 - 0.02 && fx < 1.0 - wx0 + 0.02) {
@@ -357,6 +379,38 @@ void fragment() {
 			rough = mix(rough, 0.5, far_w);
 			metal = mix(metal, 0.1, far_w);
 		}
+	}
+	if (broken > 0.0 && side) {
+		// cracked across, and its face off it in places down to the concrete
+		vec2 q = vec2(u, v) / 5.0 + vec2(seed * 9.0 + n.x * 3.0, n.z * 5.0);
+		vec2 qi = floor(q);
+		float f1 = 9.0;
+		float f2 = 9.0;
+		float own = 0.0;
+		for (int a = -1; a <= 1; a++) {
+			for (int b = -1; b <= 1; b++) {
+				vec2 c = qi + vec2(float(a), float(b));
+				vec2 o = c + vec2(h21(c), h21(c + 17.3)) - q;
+				float dd = length(o);
+				if (dd < f1) {
+					f2 = f1;
+					f1 = dd;
+					own = h21(c + 5.1);
+				} else if (dd < f2) {
+					f2 = dd;
+				}
+			}
+		}
+		if (own < broken * 0.3) {
+			col = vec3(0.40, 0.385, 0.36) * (0.75 + 0.4 * h21(floor(vec2(u, v) * 1.5)));
+			glow = vec3(0.0);
+			rough = 0.96;
+			metal = 0.0;
+			spec = 0.3;
+		}
+		float wide = 0.05 * smoothstep(own * 0.8, own * 0.8 + 0.2, broken);
+		float line = 1.0 - smoothstep(wide * 0.6, wide + dl * 0.12, f2 - f1);
+		col *= 1.0 - 0.85 * line * step(0.002, wide);
 	}
 	// the top of the box is its roof's: a parapet line round it
 	if (!side) {

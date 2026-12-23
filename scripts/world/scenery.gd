@@ -2920,8 +2920,27 @@ class Rubble extends Node3D:
 	## A column lower than this is swept away with the rest.
 	const LOW := 0.45
 
+	## Only to look at: the heap a building still coming down is going to leave
+	## (`ghost_of`). Not solid, and nothing breaks it.
+	var ghost := false
+
+	static func ghost_of(parent: Node, xf: Transform3D, h2: Vector2, peak: float) -> Rubble:
+		var g := Rubble.new()
+		g.ghost = true
+		g._half = h2
+		g._peak = peak
+		g.top_level = true
+		g.transform = xf
+		g.add_child(MeshKit.mi(null, "Rubble"))
+		parent.add_child(g)
+		if g._cells.is_empty():
+			g._break_up()
+			g._draw_cells()
+		return g
+
 	func _enter_tree() -> void:
-		live.append(self)
+		if not ghost:
+			live.append(self)
 
 	func _exit_tree() -> void:
 		live.erase(self)

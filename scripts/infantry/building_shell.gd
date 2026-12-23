@@ -3123,6 +3123,15 @@ func _topple(k: int) -> void:
 	# floor are broken up, and those under it as the floors they hang in are
 	_smash_doors(y_fail + _plan_sh, INF, true)
 	_smash_doors(y_fail - 0.5, y_fail + _plan_sh)
+	# what falls is what stood there, with every hole there is in it: the
+	# floors that were built go over with it as they are
+	var base := Transform3D(frame.basis, frame * hp)
+	var piece := TowerFall.new()
+	piece.name = "FallingTower"
+	piece.shell = self
+	world.add_child(piece)
+	piece.global_transform = base
+	var sec0: Dictionary = _tower_piece(piece, k, hp, y_fail, h_up)
 	for j in range(k, storeys.size()):
 		var sj: Dictionary = storeys[j]
 		for p in sj["parts"]:
@@ -3131,9 +3140,6 @@ func _topple(k: int) -> void:
 			if j > k or String(p[4]) in ["wall", "inner", "column", "roof", "furn"]:
 				_kill_part(p)
 		if j > k:
-			var mv: Variant = sj["mesh"]
-			if is_instance_valid(mv):
-				(mv as Node).queue_free()
 			sj["mesh"] = null
 		else:
 			_strip(j)
@@ -3145,12 +3151,10 @@ func _topple(k: int) -> void:
 	# the block's box out of the air while it falls, and still standing in
 	# the field, as the building's, until the heap (`_down`)
 	Obstacles.reshape(block_id, frame * Vector3(0, _gfy, 0), 0.5, 0.3, 0.5)
-	var piece: TowerFall = _tower_piece(hp, y_fail, h_up)
-	piece.shell = self
 	_fallen = FallenRubble.make(town if is_instance_valid(town) else world, town)
-	world.add_child(piece)
-	var base := Transform3D(frame.basis, frame * hp)
-	piece.global_transform = base
+	piece.grow_heap(Transform3D(Basis(Vector3.UP, frame.basis.get_euler().y),
+		Vector3(_block_c.x, Sim.height_at(_block_c.x, _block_c.z), _block_c.z)), _block_half,
+		(_plan_base + _block_h - Sim.height_at(_block_c.x, _block_c.z)) * Scenery.BLOCK_HEAP - 0.4)
 	CollapseDust.burst(world, frame, half, y_fail - 2.0, y_fail + _plan_sh * 2.0, 1.0,
 		(frame.basis * dir).normalized() * 6.0)
 	Sfx.play_at(world, "thump", frame * hp, 8.0, 0.4, 3000.0)
@@ -3165,7 +3169,12 @@ func _topple(k: int) -> void:
 		"sink": 0.0, "sink_v": 0.0, "hinge_h": y_fail - _gfy,
 		# square on, it mostly comes straight down into itself; lopsided, over
 		"sink_max": y_fail - _gfy + h_up * 0.7 * (1.0 - lop_c),
-		"struck": {}, "crush": [], "tops": {}, "held": [], "psi_v": 0.0, "t": 0.0}
+		"struck": {}, "crush": [], "tops": {}, "psi_v": 0.0, "t": 0.0,
+		"secs": [sec0], "y_fail": y_fail, "bur": 0.0, "hurt": 0.0, "puff": 0.0}
+	sec0["th"] = _f["th"]
+	sec0["w"] = _f["w"]
+	_place_secs()
+	piece.reset_physics_interpolation()
 	# the floors under it, smashed as it comes down through them, from the
 	# top of them down
 	var est: float = clampf(sqrt(2.0 * h_up / 9.81) * 1.5, 3.0, 9.0)
@@ -3258,10 +3267,9 @@ func _impact(at: Vector3, dir_w: Vector3, across: float, t: float, gradual := fa
 				return absf(q.x) < hv.x + 0.5 and absf(q.z) < hv.y + 0.5 and p.y < b_top)
 			Scenery.current.damage_area(Vector3(c.x, c.y, c.z), 0.5)
 	var g: float = Sim.height_at(at.x, at.z)
-	for s2 in [-0.7, 0.0, 0.7]:
-		var q2: Vector3 = at + side_w * across * float(s2)
-		TownSet.crush(Vector3(q2.x, g, q2.z), STRIP * 0.6, dir_w * 4.0)
-	_crush_at(Vector3(at.x, g, at.z), maxf(across, STRIP * 0.5) + 1.0)
+	# (on a roof, it is not in the street yet: `_length_down`, when it is)
+	if not gradual:
+		_street_under(at, dir_w, across)
 	# the dust where it comes down, as high as what it came down on
 	var yaw: float = atan2(dir_w.x, dir_w.z)
 	CollapseDust.burst(world, Transform3D(Basis(Vector3.UP, yaw), Vector3(at.x, g, at.z)),
@@ -3269,6 +3277,15 @@ func _impact(at: Vector3, dir_w: Vector3, across: float, t: float, gradual := fa
 		dir_w * 9.0)
 	if tallest > 0.0 or int(t * 10.0) % 3 == 0:
 		Sfx.play_at(world, "thump", Vector3(at.x, g + 2.0, at.z), 6.0, randf_range(0.45, 0.6), 1500.0)
+
+## The cars and whoever is in the street under a length of it that is down.
+func _street_under(at: Vector3, dir_w: Vector3, across: float) -> void:
+	var g: float = Sim.height_at(at.x, at.z)
+	var side_w := Vector3(dir_w.z, 0.0, -dir_w.x)
+	for s2 in [-0.7, 0.0, 0.7]:
+		var q2: Vector3 = at + side_w * across * float(s2)
+		TownSet.crush(Vector3(q2.x, g, q2.z), STRIP * 0.6, dir_w * 4.0)
+	_crush_at(Vector3(at.x, g, at.z), maxf(across, STRIP * 0.5) + 1.0)
 
 var _was_crushed := false
 
@@ -3361,28 +3378,196 @@ func _crush_at(at: Vector3, r: float) -> void:
 			n.take_hit(1000.0, _crusher if is_instance_valid(_crusher) else null)
 	KillFeed.cause = was_cause
 
-## The tower as it falls: one block, drawn as the town's blocks are, from the
-## failed floor to the roof; its foot at the hinge's side.
-func _tower_piece(hp: Vector3, _y_fail: float, h_up: float) -> TowerFall:
-	var root := TowerFall.new()
-	root.name = "FallingTower"
-	if _piece_mesh == null:
-		_piece_mesh = _make_piece_mesh()
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_custom_data = true
-	mm.mesh = _piece_mesh
-	mm.instance_count = 1
-	mm.set_instance_transform(0, Transform3D(Basis().scaled(Vector3(half.x * 2.0, h_up, half.y * 2.0)),
-		Vector3(-hp.x, 0.0, -hp.z)))
-	mm.set_instance_custom_data(0, style if style != Color() else Facade.style_of(block_at.x, block_at.z))
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	root.add_child(mmi)
+## The tower as it falls, in one length to begin with (`_break_at`): the floors
+## that were built, moved over to it as they stood, holes and cracks and all;
+## over them the block, drawn as it was; and across the foot of it what it
+## broke off at. Lengths are measured up it from the floor that failed.
+func _tower_piece(piece: TowerFall, k: int, hp: Vector3, y_fail: float, h_up: float) -> Dictionary:
+	var node := Node3D.new()
+	node.name = "Section"
+	piece.add_child(node)
+	var off := Vector3(-hp.x, -y_fail, -hp.z)
+	var floors: Array = []
+	for j in range(k, storeys.size()):
+		var mv: Variant = (storeys[j] as Dictionary)["mesh"]
+		if not is_instance_valid(mv):
+			continue
+		var mi: MeshInstance3D = mv
+		if j == k:
+			# what is left of the floor that failed stays where it was
+			var copy := MeshInstance3D.new()
+			copy.mesh = mi.mesh
+			for nm in ["Cracks", "Furniture"]:
+				var ch: MeshInstance3D = mi.get_node_or_null(nm) as MeshInstance3D
+				if ch != null:
+					var c2 := MeshInstance3D.new()
+					c2.mesh = ch.mesh
+					c2.transform = ch.transform
+					copy.add_child(c2)
+			mi = copy
+			node.add_child(mi)
+		else:
+			mi.reparent(node, false)
+		mi.transform = Transform3D(Basis(), off)
+		mi.reset_physics_interpolation()
+		var lo: float = 0.0 if j == k else _floor_y(j) - y_fail
+		if not floors.is_empty():
+			floors[-1][2] = lo
+		floors.append([mi, lo, h_up])
+	# the glass goes with it, but is nothing a round can find any more
+	for i in range(TownSet.panes.size() - 1, -1, -1):
+		var g: Variant = TownSet.panes[i][0]
+		if is_instance_valid(g) and node.is_ancestor_of(g):
+			TownSet.panes.remove_at(i)
+	var sec := {"node": node, "y0": 0.0, "y1": h_up, "th": 0.0, "w": 0.0, "held": [], "floors": floors,
+		"block": null, "born": 0.0}
+	if not upper:
+		var foot: float = clampf(_built_top - y_fail, 0.0, h_up - 1.0)
+		if not floors.is_empty():
+			floors[-1][2] = foot
+		piece.block_foot = foot
+		piece.block_tall = h_up - foot
+		sec["block"] = _block_length(piece, node, foot, h_up, 0.0, hp)
 	var torn := _torn_base()
+	piece.torn = torn.mesh
 	torn.position = Vector3(-hp.x, 0.0, -hp.z)
-	root.add_child(torn)
-	return root
+	node.add_child(torn)
+	sec["foot"] = torn
+	return sec
+
+## The block from `lo` to `hi` up the tower, on `node`, which starts at `y0`:
+## the same windows on it, wherever it is cut.
+func _block_length(piece: TowerFall, node: Node3D, lo: float, hi: float, y0: float, hp: Vector3) -> Array:
+	var mmi: MultiMeshInstance3D = block_drawn(Vector3(half.x * 2.0, hi - lo, half.y * 2.0),
+		style if style != Color() else Facade.style_of(block_at.x, block_at.z))
+	var m: ShaderMaterial = Facade.block_material().duplicate()
+	m.set_shader_parameter("foot_u", lo - piece.block_foot)
+	m.set_shader_parameter("tall_u", piece.block_tall)
+	mmi.material_override = m
+	mmi.position = Vector3(-hp.x, lo - y0, -hp.z)
+	node.add_child(mmi)
+	return [mmi, lo, hi, m]
+
+## How many lengths a tower breaks into at most, and the least of one.
+const LENGTHS := 5
+const LENGTH_MIN := 12.0
+
+## It breaks across at `y` up it, in its length `s`: what is over that goes on
+## falling by itself. Nothing here is chosen at random but what flies off.
+func _break_at(s: int, y: float, w: float) -> bool:
+	var secs: Array = _f["secs"]
+	var a: Dictionary = secs[s]
+	if a["block"] == null or y < float((a["block"] as Array)[1]):
+		# through built floors: between one and the next
+		var to := INF
+		for fl in a["floors"]:
+			if float(fl[1]) >= y:
+				to = minf(to, fl[1])
+		if a["block"] != null:
+			to = minf(to, (a["block"] as Array)[1])
+		y = to
+	if secs.size() >= LENGTHS or y > float(a["y1"]) - LENGTH_MIN \
+			or y < maxf(float(a["y0"]), float(_f["bur"])) + LENGTH_MIN * 0.6:
+		return false
+	var piece: TowerFall = _f["piece"]
+	var hp: Vector3 = _f["hp"]
+	var node := Node3D.new()
+	node.name = "Section"
+	piece.add_child(node)
+	var b := {"node": node, "y0": y, "y1": a["y1"], "th": a["th"], "w": w, "held": [], "floors": [],
+		"block": null, "born": _f["t"], "foot": null}
+	a["y1"] = y
+	var keep: Array = []
+	for fl in a["floors"]:
+		if float(fl[1]) < y - 0.1:
+			keep.append(fl)
+			continue
+		var mi: Node3D = fl[0]
+		mi.reparent(node, false)
+		mi.transform = Transform3D(Basis(), Vector3(-hp.x, -float(_f["y_fail"]) - y, -hp.z))
+		mi.reset_physics_interpolation()
+		(b["floors"] as Array).append(fl)
+	a["floors"] = keep
+	if a["block"] != null:
+		var bl: Array = a["block"]
+		(bl[0] as Node).queue_free()
+		a["block"] = null
+		if float(bl[1]) < y - 0.1:
+			a["block"] = _block_length(piece, a["node"], bl[1], y, a["y0"], hp)
+		b["block"] = _block_length(piece, node, maxf(y, bl[1]), bl[2], y, hp)
+	# the break, seen from either side as it opens
+	var under := MeshKit.mi(piece.torn, "Torn")
+	under.position = Vector3(-hp.x, 0.0, -hp.z)
+	node.add_child(under)
+	var over := MeshKit.mi(piece.torn, "Torn")
+	over.transform = Transform3D(Basis(Vector3.RIGHT, PI), Vector3(-hp.x, y - float(a["y0"]), -hp.z))
+	(a["node"] as Node3D).add_child(over)
+	secs.insert(s + 1, b)
+	_f["hurt"] = float(_f["hurt"]) + 0.3
+	_place_secs()
+	node.reset_physics_interpolation()
+	var world: Node = get_tree().current_scene
+	var at: Vector3 = node.global_transform * Vector3(-hp.x, 0.0, -hp.z)
+	CollapseDust.burst(world, Transform3D(Basis(Vector3.UP, float(_f["psi"])) * frame.basis, at), half, -5.0, 7.0, 0.7)
+	for i in 14:
+		var lp := Vector3(randf_range(-1, 1) * half.x, randf_range(-2.0, 2.0), randf_range(-1, 1) * half.y)
+		var out: Vector3 = node.global_transform.basis * Vector3(lp.x, 0.0, lp.z).normalized()
+		_shard(world, Vector3(randf_range(0.7, 2.2), randf_range(0.5, 1.3), randf_range(0.7, 2.0)),
+			node.global_transform * (lp - Vector3(hp.x, 0.0, hp.z)), out * randf_range(2.0, 7.0) + Vector3(0, randf_range(0.0, 4.0), 0))
+	Sfx.play_at(world, "thump", at, 8.0, 0.5, 2500.0)
+	return true
+
+## Every length of it put where it is: the first turned about its foot in the
+## street, as much of it as has gone down into its own heap (`bur`) cut off
+## there; each of the others about the end of the one before, on the side it is
+## falling to, so that the break opens along its back.
+func _place_secs() -> void:
+	var secs: Array = _f["secs"]
+	var base: Transform3D = _f["base"]
+	var axis: Vector3 = _f["axis"]
+	var sgn: float = _f["sgn"]
+	var bur: float = _f["bur"]
+	var hurt: float = clampf(float(_f["hurt"]) + float(_f["t"]) * 0.1 + float(_f["th"]) * 0.45, 0.0, 1.0)
+	var at := Transform3D(Basis(Vector3.UP, float(_f["psi"])) * base.basis,
+		base.origin - Vector3.UP * minf(float(_f["sink"]), float(_f["hinge_h"])))
+	var was := 0.0
+	for i in secs.size():
+		var s: Dictionary = secs[i]
+		at.basis = at.basis * Basis(axis, sgn * (float(s["th"]) - was))
+		was = s["th"]
+		var gt: Transform3D = at
+		if i == 0:
+			gt = at * Transform3D(Basis(), Vector3(0, -bur, 0))
+			if not s.has("gone"):
+				(s["foot"] as Node3D).position.y = bur
+				for fl in s["floors"]:
+					(fl[0] as Node3D).visible = float(fl[2]) > bur + 0.3
+		else:
+			# not quite in line, once it has come off
+			var tw: float = fmod(float(i * 7 + block_id) * 0.618034, 1.0) - 0.5
+			gt.basis = gt.basis * Basis(Vector3.UP, tw * 0.16 * clampf((float(_f["t"]) - float(s["born"])) / 1.5, 0.0, 1.0))
+		if not s.has("gone"):
+			(s["node"] as Node3D).global_transform = gt
+		if s["block"] != null:
+			var m: ShaderMaterial = (s["block"] as Array)[3]
+			m.set_shader_parameter("broken", hurt)
+			m.set_shader_parameter("cut_u", (bur if i == 0 else 0.0) - (_f["piece"] as TowerFall).block_foot)
+		at.origin = gt * Vector3(0, float(s["y1"]) - float(s["y0"]), 0)
+
+## Is `p` in what is falling?
+func in_fall(p: Vector3, pad := 0.0) -> bool:
+	if _f.is_empty():
+		return false
+	var hp: Vector3 = _f["hp"]
+	for i in (_f["secs"] as Array).size():
+		var s: Dictionary = _f["secs"][i]
+		if s.has("gone"):
+			continue
+		var q: Vector3 = (s["node"] as Node3D).global_transform.affine_inverse() * p
+		if absf(q.x + hp.x) < half.x + pad and absf(q.z + hp.z) < half.y + pad \
+				and q.y > (float(_f["bur"]) if i == 0 else 0.0) and q.y < float(s["y1"]) - float(s["y0"]) + pad:
+			return true
+	return false
 
 ## What a tower that has gone over leaves where it stood, until its heap is
 ## laid (`_down`): the ground floor broken up under the weight that came down
@@ -3537,13 +3722,100 @@ static func block_drawn(size: Vector3, sty: Color) -> MultiMeshInstance3D:
 ## The piece of a tower that is falling: driven a physics tick at a time by
 ## the building it came off (`_fall_tick`), so it falls the same way on every
 ## machine, tick for tick.
+##
+## Down, it is not swapped for its debris: over `FADE` it goes to pieces into
+## the ground while the slabs come up through it (`FallenRubble`). And all the
+## while it falls the heap grows round its foot, the one that will lie there
+## when it is down (`Scenery.Rubble`), with the spill of it out past the walls.
 class TowerFall extends Node3D:
+	const FADE := 2.4
 	var shell: BuildingShell = null
+	var block_foot := 0.0
+	var block_tall := 1.0
+	var torn: Mesh = null
+	var depth := 10.0
+	var _heap: Scenery.Rubble = null
+	var _spill: MeshInstance3D = null
+	var _grown := 0.0
+	var _going := -1.0
+	## The lengths of it lying down and going to pieces: [node, how long, what is drawn of it].
+	var _fades: Array = []
+
 	func _physics_process(delta: float) -> void:
+		_fade(delta)
+		if _going >= 0.0:
+			_go(delta)
+			return
 		if not is_instance_valid(shell):
 			queue_free()
 			return
 		shell._fall_tick(delta)
+
+	func grow_heap(xf: Transform3D, h2: Vector2, peak: float) -> void:
+		_heap = Scenery.Rubble.ghost_of(self, xf, h2, maxf(peak, 1.0))
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(xf.origin.round())
+		var st := MeshKit.begin()
+		var run: float = (h2.x + h2.y) * 4.0
+		for k in clampi(int(run * 1.6), 60, 220):
+			var side: int = k % 4
+			var u: float = rng.randf_range(-1.05, 1.05)
+			var far: float = pow(rng.randf(), 1.8) * 6.0
+			var p := Vector3(u * h2.x, 0.0, (h2.y + far) * (1.0 if side == 0 else -1.0)) if side < 2 \
+				else Vector3((h2.x + far) * (1.0 if side == 2 else -1.0), 0.0, u * h2.y)
+			var big: float = lerpf(2.6, 0.5, far / 6.0) * rng.randf_range(0.6, 1.2)
+			var w: Vector3 = xf * p
+			p.y = Sim.height_at(w.x, w.z) - xf.origin.y + big * 0.12
+			Scenery.Rubble._box_at(st, Basis(Vector3(rng.randf_range(-1, 1), 0.0, 1.0).normalized(), rng.randf_range(-0.5, 0.5))
+				* Basis(Vector3.UP, rng.randf() * TAU), Vector3(big * 1.3, big * 0.6, big), p)
+		_spill = MeshKit.mi(MeshKit.finish(st, Scenery.Rubble._mat()), "Spill")
+		_spill.top_level = true
+		_spill.transform = xf
+		add_child(_spill)
+		heap_up(0.0)
+
+	## How much of the heap has come down, 0 to 1. It never goes back.
+	func heap_up(e: float) -> void:
+		_grown = maxf(_grown, clampf(e, 0.03, 1.0))
+		for n in [_heap, _spill]:
+			if is_instance_valid(n):
+				var b: Basis = (n as Node3D).transform.basis.orthonormalized()
+				(n as Node3D).transform.basis = b * Basis.from_scale(Vector3(1.0, _grown, 1.0))
+
+	func go() -> void:
+		_going = 0.0
+
+	func fade(n: Node3D) -> void:
+		_fades.append([n, 0.0, n.find_children("*", "GeometryInstance3D", true, false)])
+
+	func _fade(delta: float) -> void:
+		for q in _fades.duplicate():
+			var was: float = smoothstep(0.0, 1.0, float(q[1]) / FADE)
+			q[1] = float(q[1]) + delta
+			(q[0] as Node3D).global_position.y -= depth * (smoothstep(0.0, 1.0, float(q[1]) / FADE) - was)
+			var thin: float = clampf((float(q[1]) / FADE - 0.35) / 0.65, 0.0, 1.0)
+			for n in q[2]:
+				if is_instance_valid(n):
+					(n as GeometryInstance3D).transparency = thin
+			if float(q[1]) >= FADE:
+				(q[0] as Node3D).visible = false
+				_fades.erase(q)
+
+	func _go(delta: float) -> void:
+		_going += delta
+		heap_up(1.0)
+		if is_instance_valid(_spill):
+			_spill.position.y -= delta * 0.9
+		# the real one is laid: the same heap, in the same place
+		if is_instance_valid(_heap):
+			for h in Scenery.Rubble.live:
+				if is_instance_valid(h) and Vector2(h.global_position.x - _heap.global_position.x,
+						h.global_position.z - _heap.global_position.z).length() < 2.0:
+					_heap.queue_free()
+					_heap = null
+					break
+		if _going > FADE and (not is_instance_valid(_heap) or _going > FADE + 1.0):
+			queue_free()
 
 ## The fall under way (`_topple`, `_fall_tick`), and what it leaves lying.
 var _f: Dictionary = {}
@@ -3583,120 +3855,199 @@ func _fall_tick(delta: float) -> void:
 	if _f.is_empty():
 		return
 	var f: Dictionary = _f
-	var piece: Node3D = f["piece"]
+	var piece: TowerFall = f["piece"]
 	var L: float = f["h_up"]
+	var secs: Array = f["secs"]
 	var now: float = float(f["t"]) + delta
 	f["t"] = now
-	var th: float = f["th"]
-	var w: float = float(f["w"]) + 1.5 * 9.81 / L * sin(th) * delta
 	var sink: float = f["sink"]
 	if sink < float(f["sink_max"]):
 		f["sink_v"] = float(f["sink_v"]) + 9.81 * 0.35 * delta
 		sink = minf(sink + float(f["sink_v"]) * delta, float(f["sink_max"]))
+	f["sink"] = sink
 	# where it turns, over the street: gone down into itself, it turns at
-	# the heap of its own floors, not under the street
+	# the heap of its own floors, not under the street, and what has gone
+	# down into that is gone from the foot of it
 	var hinge_h: float = maxf(float(f["hinge_h"]) - sink, 0.0)
+	var bur: float = maxf(sink - float(f["hinge_h"]), 0.0)
+	f["bur"] = bur
 	# held off to one side, it slides off that side: turned away from it
 	var psi_v: float = float(f["psi_v"]) * (1.0 - minf(delta * 0.8, 1.0))
+	# (in pieces, it is not one long lever any more; with some of it down, not at all)
+	var turn: float = 1.0 if secs.size() == 1 else 0.15
+	if (secs[0] as Dictionary).has("gone"):
+		turn = 0.0
+		psi_v = 0.0
 	var psi: float = clampf(float(f["psi"]) + psi_v * delta, -0.9, 0.9)
 	var dir: Vector3 = Basis(Vector3.UP, psi) * (f["dir0"] as Vector3)
 	var across: float = f["across"]
-	var want: float = minf(th + w * delta, PI * 0.5)
-	# what it is lying on now: each length it has come down on holds it up
-	# as high as that still stands, and that is going down under it
-	var lim: float = PI * 0.5
-	var lean := 0.0
-	for hv in f["held"]:
-		var h_eff: float = _sinking_top(hv, now)
-		if h_eff <= hinge_h + 0.5 or h_eff < 1.0:
-			continue
-		var c_ang: float = atan2(float(hv[0]), h_eff - hinge_h)
-		if c_ang < lim:
-			lim = c_ang
-			lean = float(hv[2])
-	var n_seg: int = ceili(L / STRIP)
-	# and what it comes down on next: every length of it not down yet, not
-	# only the next one out -- a tall building well along it is reached long
-	# before the street nearer the foot is, and it went through that
 	var struck: Dictionary = f["struck"]
 	var tops: Dictionary = f["tops"]
 	var tick: int = int(now * 60.0)
-	for i in n_seg:
-		if struck.has(i):
+	var n_seg: int = ceili((L - bur) / STRIP)
+	# each length of it a rod of its own, about the end of the one before it:
+	# `jx` out along the street from the foot, `jy` over it
+	var jx := 0.0
+	var jy := hinge_h
+	var down := true
+	var s := 0
+	while s < secs.size():
+		var sec: Dictionary = secs[s]
+		var y0: float = maxf(float(sec["y0"]), bur)
+		var run: float = maxf(float(sec["y1"]) - y0, 1.0)
+		if sec.has("gone"):
+			jx += run
+			s += 1
 			continue
-		var d: float = (float(i) + 0.5) * STRIP
-		var hit: Array = tops.get(i, [])
-		if hit.is_empty() or tick - int(hit[2]) > 12:
-			var at0: Vector3 = (f["g0"] as Vector3) + dir * d
-			var th2: Array = _top_under(at0, dir, across)
-			hit = [th2[0], th2[1], tick]
-			tops[i] = hit
-		var hh: float = float(hit[0])
-		if hh <= hinge_h + 0.5 or hh <= 1.0:
-			continue
-		# its face meets the top of it at the near side of that length
-		var near: float = maxf(d - STRIP * 0.5, 0.5)
-		var th_c: float = atan2(near, hh - hinge_h)
-		if want < th_c:
-			continue
-		struck[i] = true
-		var at: Vector3 = (f["g0"] as Vector3) + dir * d
-		_impact(at, dir, across, d / L, true)
-		# it takes the blow: the more of the tower's weight it stops, the
-		# taller it is and the nearer the foot
-		var r: float = clampf(hh / L, 0.0, 1.0) * clampf(1.2 - d / L, 0.3, 1.0)
-		w *= clampf(1.0 - r * 1.8, 0.05, 0.8)
-		psi_v -= float(hit[1]) * (0.12 + 0.5 * r)
-		(f["held"] as Array).append([near, hh, float(hit[1]), now, _sink_time(hh)])
-		if th_c < lim:
-			lim = th_c
-			lean = float(hit[1])
+		var th: float = sec["th"]
+		var w: float = float(sec["w"]) + 1.5 * 9.81 / (L if secs.size() == 1 else run) * sin(th) * delta
+		var want: float = th + w * delta
+		# flat on the street; or, broken off up on something, down till the
+		# end of it is
+		var lim: float = PI * 0.5 if s == 0 or jy < 0.3 else minf(acos(-minf(jy / run, 1.0)), 2.3)
+		want = minf(want, lim)
+		# what it is lying on now: each length it has come down on holds it up
+		# as high as that still stands, and that is going down under it
+		var lean := 0.0
+		for hv in sec["held"]:
+			var h_eff: float = _sinking_top(hv, now)
+			var dx: float = float(hv[0]) - jx
+			if h_eff < 1.0 or dx < 0.5 or (s == 0 and h_eff <= jy + 0.5):
+				continue
+			# (short of it now, or past the end of it: it has slid off that)
+			if Vector2(dx, h_eff - jy).length() > run + STRIP * 0.5:
+				continue
+			var c_ang: float = atan2(dx, h_eff - jy)
+			if c_ang < lim:
+				lim = c_ang
+				lean = float(hv[2])
+		# and what it comes down on next: every length of it not down yet, not
+		# only the next one out -- a tall building well along it is reached long
+		# before the street nearer the foot is, and it went through that
+		for i in n_seg:
+			if struck.has(i):
+				continue
+			var d: float = (float(i) + 0.5) * STRIP
+			if (s > 0 and d + bur < y0) or (s < secs.size() - 1 and d + bur >= float(sec["y1"])):
+				continue
+			var hit: Array = tops.get(i, [])
+			if hit.is_empty() or tick - int(hit[2]) > 12:
+				var th2: Array = _top_under((f["g0"] as Vector3) + dir * d, dir, across)
+				hit = [th2[0], th2[1], tick]
+				tops[i] = hit
+			var hh: float = float(hit[0])
+			if hh <= 1.0 or (s == 0 and hh <= jy + 0.5):
+				continue
+			# its face meets the top of it at the near side of that length
+			var near: float = maxf(d - STRIP * 0.5, 0.5)
+			var dx2: float = maxf(near - jx, 0.5)
+			var th_c: float = atan2(dx2, hh - jy)
+			if want < th_c:
+				continue
+			struck[i] = true
+			_impact((f["g0"] as Vector3) + dir * d, dir, across, d / L, true)
+			# it takes the blow: the more of the tower's weight it stops, the
+			# taller it is and the nearer the foot
+			var r: float = clampf(hh / L, 0.0, 1.0) * clampf(1.2 - d / L, 0.3, 1.0)
+			var w0: float = w
+			w *= clampf(1.0 - r * 1.8, 0.05, 0.8)
+			psi_v -= float(hit[1]) * (0.12 + 0.5 * r) * turn
+			(sec["held"] as Array).append([near, hh, float(hit[1]), now, _sink_time(hh)])
+			if th_c < lim:
+				lim = th_c
+				lean = float(hit[1])
+			# and its back is broken over it: what is past it goes on down
+			var on: float = Vector2(dx2, hh - jy).length() + 1.0
+			var broke := false
+			if hh > 6.0 and th > 0.25 and w0 > 0.06:
+				broke = _break_at(s, y0 + on, w0 * 0.9)
+				if not broke and on > run - LENGTH_MIN and _break_at(s, y0 + run * 0.5, w):
+					# caught by its end, with nothing under the middle of it: it
+					# goes there, and the far half is what lies on that
+					broke = true
+					(secs[s + 1]["held"] as Array).append((sec["held"] as Array).pop_back())
+					sec["w"] = w0
+					w = w0
+					lim = PI * 0.5
+					for hv2 in sec["held"]:
+						var dx3: float = float(hv2[0]) - jx
+						if dx3 > 0.5 and _sinking_top(hv2, now) > jy + 0.5:
+							lim = minf(lim, atan2(dx3, _sinking_top(hv2, now) - jy))
+			if broke:
+				# (it goes no further down into its foot)
+				f["sink_max"] = maxf(sink, float(f["hinge_h"]))
+				run = maxf(float(sec["y1"]) - y0, 1.0)
+				break
+		if want > lim:
+			# resting on it: no faster than it gives way under it -- and if it
+			# had gone into it, back out onto it
+			want = lim
+			w = minf(w, maxf(0.0, (lim - th) / maxf(delta, 1e-4)))
+			psi_v -= lean * 0.35 * delta * turn
+		sec["th"] = want
+		sec["w"] = w
+		down = down and want >= PI * 0.5 - 0.01 and jy < 0.5
+		if down:
+			# this much of it is down, whatever the rest is still lying on
+			sec["rest"] = float(sec.get("rest", 0.0)) + delta
+			if float(sec["rest"]) > 0.2:
+				_length_down(sec, dir, bur)
+		jx += sin(want) * run
+		jy = maxf(jy + cos(want) * run, 0.0)
+		s += 1
 	_crush_jobs(now, false)
-	if want > lim:
-		# resting on it: no faster than it gives way under it -- and if it
-		# had gone into it, back out onto it
-		want = lim
-		w = minf(w, maxf(0.0, (lim - th) / maxf(delta, 1e-4)))
-		psi_v -= lean * 0.35 * delta
-	th = want
-	var landed: bool = th >= PI * 0.5 - 0.01 or now > 30.0
-	f["th"] = th
-	f["w"] = w
-	f["sink"] = sink
+	f["th"] = secs[0]["th"]
+	f["w"] = secs[0]["w"]
 	f["psi"] = psi
 	f["psi_v"] = psi_v
-	var base: Transform3D = f["base"]
-	piece.global_transform = Transform3D(Basis(Vector3.UP, psi) * base.basis
-		* Basis(f["axis"] as Vector3, float(f["sgn"]) * th), base.origin - Vector3.UP * sink)
+	_place_secs()
+	piece.heap_up(maxf(sink / maxf(float(f["sink_max"]), 12.0), float(f["th"]) / 1.1))
+	# dust out of its foot for as long as it is going down into it
+	if sink < float(f["sink_max"]) and now - float(f["puff"]) > 0.7:
+		f["puff"] = now
+		CollapseDust.burst(get_tree().current_scene, frame, half, 0.0, 7.0, 0.35)
 	# and whoever it is on now, where it is: in the street, on a roof it has
 	# reached, on a floor it is coming down through. What it lands on was asked
 	# by lengths along the ground, once, and a man on a roof was over all that.
 	if tick % 4 == 0:
-		var inv: Transform3D = piece.global_transform.affine_inverse()
-		var hp0: Vector3 = f["hp"]
-		_crush_who(func(p: Vector3) -> bool:
-			var q: Vector3 = inv * p
-			return absf(q.x + hp0.x) < half.x + 0.5 and absf(q.z + hp0.z) < half.y + 0.5 \
-				and q.y > 0.0 and q.y < L + 0.5)
-	if not landed:
+		_crush_who(func(p: Vector3) -> bool: return in_fall(p, 0.5))
+	if now <= 30.0 and secs.any(func(q: Dictionary) -> bool: return not q.has("gone")):
 		return
-	# the rest of it, down at once, now it lies along the ground
-	for i2 in n_seg:
-		if struck.has(i2):
-			continue
-		var d2: float = (float(i2) + 0.5) * STRIP
-		_impact((f["g0"] as Vector3) + dir * d2, dir, across, d2 / L)
+	for q in secs:
+		if not (q as Dictionary).has("gone"):
+			_length_down(q, dir, bur)
 	_crush_jobs(INF, true)
 	_f = {}
 	var world: Node = get_tree().current_scene
-	_lay_slabs(f, dir, world)
-	piece.queue_free()
+	piece.go()
 	# low, round its own foot: what was over it is lying in the street now
 	CollapseDust.burst(world, frame, half, 0.0, 14.0, 1.0, dir * 5.0)
 	_toppling = false
 	_settling = false
 	_fell_over = true
 	_down()
+
+## One length of it lying along the street: what it is on that it had not
+## reached yet is hit, its slabs are laid, and it goes to pieces into them.
+func _length_down(sec: Dictionary, dir: Vector3, bur: float) -> void:
+	var f: Dictionary = _f
+	sec["gone"] = true
+	var lo: float = maxf(float(sec["y0"]) - bur, 0.0)
+	var hi: float = maxf(float(sec["y1"]) - bur, lo + 1.0)
+	var struck: Dictionary = f["struck"]
+	for i in range(int(lo / STRIP), ceili(hi / STRIP)):
+		var d: float = (float(i) + 0.5) * STRIP
+		if d < lo or (d >= hi and hi < float(f["h_up"]) - bur - 0.1):
+			continue
+		if struck.has(i):
+			_street_under((f["g0"] as Vector3) + dir * d, dir, f["across"])
+			continue
+		struck[i] = true
+		_impact((f["g0"] as Vector3) + dir * d, dir, float(f["across"]), d / float(f["h_up"]))
+	_lay_slabs(f, dir, lo, hi)
+	var piece: TowerFall = f["piece"]
+	piece.depth = 2.0 * (half.x if absf((f["axis"] as Vector3).z) > 0.5 else half.y)
+	piece.fade(sec["node"])
 
 ## The opened buildings the tower is coming down into, taken down from the
 ## top as it comes: a few times a second, everything of them under it higher
@@ -3734,24 +4085,24 @@ static func _sinking_top(hv: Array, now: float) -> float:
 ## storeys each, two across if it is broad, flattened to a third of its depth,
 ## each laid on whatever is under it -- the heap of what it fell on included.
 ## Worked out from where it lies, so it lies the same on every machine.
-func _lay_slabs(f: Dictionary, dir: Vector3, _world: Node) -> void:
+func _lay_slabs(f: Dictionary, dir: Vector3, lo: float, hi: float) -> void:
 	if not is_instance_valid(_fallen):
 		return
-	var L: float = f["h_up"]
+	var L: float = hi - lo
 	var across: float = f["across"]
 	var side_w := Vector3(dir.z, 0.0, -dir.x)
 	var hp: Vector3 = f["hp"]
 	# its depth along the way it fell: the side now facing up
 	var depth: float = 2.0 * half.x if absf((f["axis"] as Vector3).z) > 0.5 else 2.0 * half.y
-	var n: int = clampi(int(L / 12.0), 4, 22)
+	var n: int = clampi(int(L / 12.0), 1, 22)
 	var m: int = 2 if across * 2.0 > 22.0 else 1
 	var seg: float = L / float(n)
 	var sty: Color = style if style != Color() else Facade.style_of(block_at.x, block_at.z)
 	var g0: Vector3 = f["g0"]
-	var off: float = depth * 0.5
+	var off: float = 1.0 + lo    # from its foot, where it lies
 	for i in n:
 		for jx in m:
-			var hsh: float = fmod(float(i * 13 + jx * 7 + block_id) * 0.618034, 1.0)
+			var hsh: float = fmod(float((i + int(lo)) * 13 + jx * 7 + block_id) * 0.618034, 1.0)
 			var w_one: float = across * 2.0 / float(m)
 			var lat: float = (float(jx) + 0.5) * w_one - across
 			var at: Vector3 = g0 + dir * (off + (float(i) + 0.5) * seg) + side_w * lat

@@ -3491,7 +3491,6 @@ func _run_crush_test() -> void:
 	cut_columns(sh)
 	var piece: Node = sh._f.get("piece")
 	var f: Dictionary = sh._f
-	var hp: Vector3 = f["hp"]
 	var under := {}
 	var kill := {}
 	men.append(["the player", world.walker])
@@ -3499,18 +3498,16 @@ func _run_crush_test() -> void:
 		return not is_instance_valid(m) or (m.dead if m is Walker else not m.is_alive())
 	for i in 120 * 34:
 		await world.get_tree().physics_frame
-		if not is_instance_valid(piece):
+		if not is_instance_valid(piece) or sh._f.is_empty():
 			break
 		# who the tower, as it is drawn, is on
-		var inv: Transform3D = (piece as Node3D).global_transform.affine_inverse()
 		for m in men:
 			if is_dead.call(m[1]):
 				if not kill.has(m[0]):
 					kill[m[0]] = i
 				if not is_instance_valid(m[1]):
 					continue
-			var q: Vector3 = inv * ((m[1] as Node3D).global_position + Vector3(0, 0.9, 0))
-			if absf(q.x + hp.x) < sh.half.x and absf(q.z + hp.z) < sh.half.y and q.y > 0.0 and q.y < float(f["h_up"]):
+			if sh.in_fall((m[1] as Node3D).global_position + Vector3(0, 0.9, 0)):
 				if not under.has(m[0]):
 					under[m[0]] = i
 	print("[crush] it lay at %.2f rad, turned %.2f, sunk %.0f m of %.0f" % [f["th"], f["psi"], f["sink"], f["h_up"]])

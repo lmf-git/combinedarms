@@ -76,6 +76,7 @@ Useful with any of them:
 | Who a falling tower kills (the player too); a tanker's blast against the player; nothing left drawn of a building that is down, however it came down | `--preset=cqb:foot --cqbtown=1 --crushtest` · `--fuelkill` · `--cqbtown=2 --floortest[=DIR]` (windowed for pictures) |
 | A fallen tower stays down (every slab that moves after it lands is listed); the same building drawn far off and built up close, a picture of each | `--preset=cqb:foot --cqbtown=1 --refall` · `--cqbtown=2 --loadshots=DIR` (windowed; `--office` with it: glass office blocks only) |
 | What a bomb, a rocket, a tank shell and a cannon burst do to buildings nobody is near, and a bombed tower falling (`=5000`: a town at least that many metres off) | `--preset=free:f16 --farblast[=METRES]` |
+| A holed tower brought down onto a building beside it: its holes go with it, it breaks up, it goes into its debris (with `=DIR`, windowed, pictures) | `--preset=cqb:foot --cqbtown=1 --fallshow[=DIR]` |
 | The heap and the slabs a skyscraper leaves, blown away by grenades and missiles (with `=DIR`, windowed, pictures) | `--preset=cqb:foot --cqbtown=1 --rubbletest[=DIR]` |
 | A skyscraper against 140 grenades and a missile (stands), then C4 on its columns (falls); a scaffold coming down with its building | `--preset=cqb:foot --cqbtown=1 --supporttest` |
 | What stands in a city's streets seen from 2000 and 700 m, photographed, with what a frame costs (windowed) | `--preset=free:f16 --farprops=DIR` |
