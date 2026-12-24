@@ -46,6 +46,8 @@ var _t := 0.0
 var _font: Font
 ## The on-foot picture: see `FootHud`.
 var _foot := FootHud.new(self)
+var marks := MarksHud.new(self)
+var _panels := DriverPanels.new(self)
 ## A real head-up display only covers twenty odd degrees of the windscreen.
 ## Symbology is clipped to that box so it sits inside the cockpit combiner
 ## instead of sprawling across the whole screen.
@@ -289,13 +291,38 @@ func _draw_oob() -> void:
 	_txt(Vector2(0, vp.y * 0.30 + 58.0), "%d" % int(ceil(oob_left)), 22,
 		Color(1.0, 0.85, 0.8, flash), HORIZONTAL_ALIGNMENT_CENTER, vp.x)
 
+## Standing in smoke, that is all there is to see: under everything the HUD draws,
+## and lit as the smoke is.
+func _draw_smoke() -> void:
+	if SmokeScreen.clouds.is_empty():
+		return
+	var eye: Camera3D = _live_camera()
+	var thick: float = SmokeScreen.thick_at(eye.global_position) if is_instance_valid(eye) else 0.0
+	if thick > 0.0:
+		var sky: Variant = get_tree().current_scene.get("weather")
+		var day: float = lerpf(0.05, 0.60, sky.daylight() if is_instance_valid(sky) else 1.0)
+		draw_rect(get_viewport_rect(), Color(day, day, day * 0.99, thick * 0.97))
+
 func _draw_all() -> void:
+	# whose radar it is, and whose eyes: the ship's he has, or the vehicle's if it has a
+	# set, and the aeroplane's otherwise
+	_scope_src = null
+	if is_instance_valid(ship):
+		_scope_src = ship
+	elif is_instance_valid(tank) and tank.radar.reach > 0.0:
+		_scope_src = tank
+	if Sim.show_rate:
+		_txt(Vector2(12, 20), "%d a second" % int(Engine.get_frames_per_second()), 13, WHITE)
+	if Sim.shot_cam > 0:
+		_draw_shot_cam()
+	_draw_smoke()
 	_draw_oob()
 	# The objective marker belongs on every page too, and before anything
 	# returns: the whole point of planting one on the map is that you can see it
 	# from the cockpit, the chase camera, a driver's seat and a bridge.
 	var _p12 := Sim.prof_at()
 	_draw_objective()
+	marks.draw()
 	_draw_salvo()
 	Sim.prof_end(&"hud.objective", _p12)
 	# The key card belongs on every page. It was drawn at the end of the
@@ -414,6 +441,36 @@ func riding_round() -> bool:
 		return false
 	var rv: Variant = cam.get("weapon_cam")
 	return rv != null and is_instance_valid(rv)
+
+## The weapon camera is armed: a camera, and the key that puts it away. It was on or off with
+## nothing anywhere to say which, and armed by mistake -- or in a match last week -- it was
+## the view going off by itself every so often.
+func _draw_shot_cam() -> void:
+	var at := Vector2(14.0, 34.0)
+	var col := Color(AMBER, 0.85)
+	draw_rect(Rect2(at, Vector2(15.0, 10.0)), col, false, 1.4)
+	draw_circle(at + Vector2(7.5, 5.0), 2.4, col, false, 1.4)
+	draw_colored_polygon([at + Vector2(16.5, 5.0), at + Vector2(22.0, 1.0), at + Vector2(22.0, 9.0)], col)
+	_txt(at + Vector2(29.0, 10.0), "WEAPON CAMERA (Y)", 11, col)
+
+## Where the barrel is really pointing: on the first thing it is lined up with. Through the
+## sight that is the cross as soon as the gun has caught up with it, and there is no ring; from
+## behind the vehicle it is the only mark there is.
+func _draw_barrel(sight: bool) -> void:
+	var eye: Camera3D = _live_camera()
+	if not is_instance_valid(eye):
+		return
+	var gun: Transform3D = tank._muzzle.get_global_transform_interpolated()
+	var to: Vector3 = gun.origin - gun.basis.z.normalized() * 2500.0
+	var on: Vector3 = gun.origin.lerp(to, minf(minf(Obstacles.segment(gun.origin, to), Sim.ground_line(gun.origin, to)), 1.0))
+	if eye.is_position_behind(on):
+		return
+	var p: Vector2 = eye.unproject_position(on)
+	if sight and p.distance_to(get_viewport_rect().size * 0.5) < 7.0:
+		return
+	var col := Color(0.55, 1.0, 0.62, 0.9 if tank._gun_cd <= 0.0 else 0.45)
+	draw_arc(p, 9.0, 0.0, TAU, 24, col, 1.6)
+	draw_circle(p, 1.4, col)
 
 ## Riding a round on the weapon camera: the rest of its load and what each
 ## warhead is steering for.
@@ -589,8 +646,9 @@ func _draw_world_contacts(src: Node3D, eye_in: Camera3D) -> void:
 		if d > reach or eye.is_position_behind(p):
 			continue
 		# aim at the waterline of a ship and the box sits in the sea; lift it
-		# to something like the middle of the thing
-		var lift := 6.0
+		# to something like the middle of the thing (which on a tank, or an
+		# aeroplane, is not six metres over it)
+		var lift := 6.0 if n is GroundTarget else (0.0 if n is Aircraft else 1.2)
 		if n.has_method("mast_height"):
 			lift = float(n.call("mast_height")) * 0.5
 		# A ridge is a ridge from a bridge too. The scope and the aeroplane both
@@ -696,20 +754,11 @@ func _draw_bridge() -> void:
 	# A warship has a mast full of antennas and every reason to want a scope.
 	# The panel was written against the aeroplane and read `jet` for everything,
 	# so a ship had none at all.
-	_scope_src = ship
 	_draw_radar_at(Vector2(vp.x - 200.0, vp.y - 190.0), 96.0)
-	_scope_src = null
 	_draw_log(vp)
 
 func _draw_driver() -> void:
 	var vp := get_viewport_rect().size
-	# An air defence vehicle is a radar with rounds attached, and crewing one
-	# gave you no radar picture at all: you were expected to find aircraft by
-	# looking out of the hatch. Anything with a set of its own gets a scope.
-	if is_instance_valid(tank) and tank.has_method("radar_range") \
-			and float(tank.call("radar_range")) > 0.0:
-		_scope_src = tank
-		_draw_radar_at(Vector2(vp.x - 140.0, vp.y - 150.0), 104.0)
 	# Through the camera that is actually rendering, the way the ship and the
 	# carrier already do it. A tank has its own camera, and projecting the
 	# contacts through the aeroplane's instead meant the markers were laid out
@@ -725,7 +774,7 @@ func _draw_driver() -> void:
 	# And only through the sight. From the camera behind the vehicle the middle
 	# of the screen is not where the gun is laid -- the barrel is somewhere
 	# below it and off to one side of the view -- so a cross drawn there was an
-	# aiming mark for nothing in particular. G puts you on the sight.
+	# aiming mark for nothing in particular. P puts you on the sight.
 	var sight: bool = not riding_round() and tank.gunner and tank.has_sight()
 	if sight:
 		draw_line(c - Vector2(30, 0), c - Vector2(8, 0), g, 1.5)
@@ -740,7 +789,13 @@ func _draw_driver() -> void:
 	_txt(Vector2(26, vp.y - 148.0), tank.display_name().to_upper(), 17, g)
 	_txt(Vector2(26, vp.y - 122.0), "SPEED %d km/h" % int(absf(tank.speed) * 3.6), 16, GREEN)
 	_txt(Vector2(26, vp.y - 98.0), "HULL %d" % int(maxf(tank.health, 0.0)), 16,
-		RED if tank.health < 90.0 else GREEN)
+		RED if tank.health < float(VehicleSpec.KINDS[tank.kind]["hp"]) * 0.35 else GREEN)
+	if tank.smoke.fitted:
+		_draw_vehicle_smoke(vp)
+	if tank.current_weapon() == "aa":
+		_draw_lead(sight)
+	elif tank.lays_direct() and not riding_round() and not tank.sight_active:
+		_draw_barrel(sight)
 	# A piece that is still traversing is not ready, whatever the loader says
 	var lay_off: float = tank.lay_error() if tank.is_indirect() else 0.0
 	var gun_state := "READY"
@@ -759,6 +814,8 @@ func _draw_driver() -> void:
 	else:
 		_txt(Vector2(26, vp.y - 74.0), "%s %s" % [tank.weapon_label(), gun_state], 16, gun_col)
 	if tank.is_indirect():
+		# (beside the map in the corner, when it is up)
+		var x: float = 26.0 if DriverPanels.shown(tank, 0) == "off" else 226.0
 		var aim: Vector3 = tank.ground_aim()
 		if tank.map_target != Vector3.INF:
 			aim = tank.map_target
@@ -772,11 +829,11 @@ func _draw_driver() -> void:
 			var rng2: float = tank.global_position.distance_to(aim)
 			var reach: float = float(mid.get("range", 100000.0))
 			var armed_up: bool = tank.rounds_left > 0 and rng2 <= reach
-			_txt(Vector2(26, vp.y - 196.0), "%s   %d ABOARD   MARK %.0f km of %.0f" % [
+			_txt(Vector2(x, vp.y - 196.0), "%s   %d ABOARD   MARK %.0f km of %.0f" % [
 				String(mid.get("short", "MSL")), tank.rounds_left,
 				rng2 * 0.001, reach * 0.001], 16,
 				Color(0.8, 0.95, 1.0) if armed_up else AMBER)
-			_txt(Vector2(26, vp.y - 172.0),
+			_txt(Vector2(x, vp.y - 172.0),
 				"READY TO LAUNCH" if armed_up else (
 					"NO ROUNDS" if tank.rounds_left <= 0 else "BEYOND THE ROUND'S REACH"),
 				16, GREEN if armed_up else RED)
@@ -793,26 +850,26 @@ func _draw_driver() -> void:
 						var u: Node3D = Tank.mark_unit(rvs[wi_r])
 						var at: Vector3 = Tank.mark_at(rvs[wi_r])
 						var km: float = tank.global_position.distance_to(at) * 0.001
-						_txt(Vector2(26, y0 - float(wi) * 20.0),
+						_txt(Vector2(x, y0 - float(wi) * 20.0),
 							("RV%d  %s  LOCKED  %.1f km" % [wi_r + 1, Sim.label_of(u).to_upper(), km])
 							if u != null else ("RV%d  GROUND POINT  %.1f km" % [wi_r + 1, km]),
 							15, RED if u != null else AMBER)
-					_txt(Vector2(26, y0 - float(rvs.size()) * 20.0),
+					_txt(Vector2(x, y0 - float(rvs.size()) * 20.0),
 						"%d WARHEADS — %d MARKED" % [tank.warheads(), rvs.size()], 14,
 						Color(0.8, 0.95, 1.0))
 		elif aim != Vector3.INF:
 			var rng: float = tank.global_position.distance_to(aim)
 			var sol: Dictionary = tank.fire_solution(aim, float(VehicleSpec.KINDS[tank.kind]["muzzle"]))
 			if sol.is_empty():
-				_txt(Vector2(26, vp.y - 172.0), "IMPACT %.1f km   OUT OF RANGE" % (rng * 0.001),
+				_txt(Vector2(x, vp.y - 172.0), "IMPACT %.1f km   OUT OF RANGE" % (rng * 0.001),
 					16, RED)
 			else:
 				var bearing := fmod(rad_to_deg(tank.aim_yaw) + 360.0, 360.0)
-				_txt(Vector2(26, vp.y - 196.0),
+				_txt(Vector2(x, vp.y - 196.0),
 					"BEARING %03d   RANGE %.1f km%s" % [int(bearing), rng * 0.001,
 					"   (map fire mission)" if tank.map_target != Vector3.INF else ""],
 					16, Color(0.8, 0.95, 1.0))
-				_txt(Vector2(26, vp.y - 172.0),
+				_txt(Vector2(x, vp.y - 172.0),
 					"QE %.0f deg   CHARGE %d%%   TOF %.0f s" % [
 					rad_to_deg(float(sol["elev"])),
 					int(float(sol["charge"]) * 100.0), float(sol["tof"])], 16, GREEN)
@@ -822,11 +879,79 @@ func _draw_driver() -> void:
 				float(tank.last_solution["range"]) * 0.001,
 				float(tank.last_solution["elev"]), int(tank.last_solution["salvo"]),
 				float(tank.last_solution.get("tof", 0.0))], 14, Color(0.7, 0.85, 0.95))
-	_txt(Vector2(26, vp.y - 48.0),
-		"W/S drive   A/D steer   X brake   SPACE fire   K coax   O sight   U out   F2 keys", 14,
-		Color(0.85, 0.92, 1.0))
-	_draw_ground_map(vp)
+	_txt(Vector2(26, vp.y - 48.0), _driver_line(), 14, Color(0.85, 0.92, 1.0))
+	_panels.draw(vp)
 	_draw_log(vp)
+
+## The keys at the foot of the driver's page: those this vehicle has a use for. A car
+## was told of its coaxial machine gun.
+func _driver_line() -> String:
+	var say := PackedStringArray(["W/S drive", "A/D steer"])
+	if tank.is_civil():
+		say.append_array(["X handbrake", "P view"])
+	else:
+		say.append_array(["X brake", "SPACE fire"])
+		if tank.has_coax():
+			say.append("K coax")
+		say.append("P sight" if tank.has_sight() else "P view")
+		if tank.smoke.fitted:
+			say.append("C smoke")
+		if tank.radar.reach > 0.0:
+			say.append("T next target")
+	say.append_array(["[ ] panels", "U out", "F2 keys"])
+	return "   ".join(say)
+
+## The smoke he has left; and, with a missile on its way to him, that, the side it is
+## coming from, and the key that hides him from it.
+func _draw_vehicle_smoke(vp: Vector2) -> void:
+	var s: TankSmoke = tank.smoke
+	_txt(Vector2(128, vp.y - 98.0), "SMOKE %d%s" % [s.loaded,
+		"" if s.loaded == TankSmoke.SALVOS else "  (%d s)" % ceili(s.loading)], 16,
+		GREEN if s.loaded > 0 else AMBER)
+	var m: Missile = s.coming()
+	if m == null:
+		return
+	var on: bool = fmod(_t, 0.36) < 0.22
+	var c := vp * 0.5
+	if on:
+		_txt(Vector2(0, c.y - 172.0), "MISSILE%s" % (
+			"  —  SMOKE %s" % Sim.keys.label(&"smoke_screen", "C") if s.loaded > 0 and s.since > 3.0 else ""),
+			24, RED, HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+	var eye: Camera3D = _live_camera()
+	if is_instance_valid(eye):
+		var to: Vector3 = eye.global_basis.inverse() * (m.global_position - tank.global_position)
+		var way: float = atan2(to.x, -to.z) - PI * 0.5
+		draw_arc(c, 128.0, way - 0.22, way + 0.22, 12, Color(RED.r, RED.g, RED.b, 1.0 if on else 0.45), 5.0)
+	if _t >= _beep_t:
+		_beep_t = _t + 0.45
+		Sfx.play_ui(get_tree().current_scene, "beep", -14.0, 1.35)
+
+var _beep_t := 0.0
+
+## Where the gun has to point to hit what the radar is following: a ring, and a cross
+## where it points now (which down the sight is the middle of it).
+func _draw_lead(sight: bool) -> void:
+	var at: Vector3 = tank.radar.lead()
+	var eye: Camera3D = _live_camera()
+	if at == Vector3.INF or not is_instance_valid(eye) or riding_round():
+		return
+	var gun: Transform3D = tank._muzzle.get_global_transform_interpolated()
+	var way: Vector3 = at - gun.origin
+	var off: float = (-gun.basis.z).angle_to(way)
+	var laid: bool = off < 0.012 and way.length() < tank.gun_reach()
+	var col: Color = GREEN if laid else AMBER
+	if not eye.is_position_behind(at):
+		var p: Vector2 = eye.unproject_position(at)
+		if get_viewport_rect().has_point(p):
+			draw_arc(p, 15.0, 0.0, TAU, 28, col, 2.0)
+			draw_rect(Rect2(p - Vector2(1.5, 1.5), Vector2(3, 3)), col)
+	if sight:
+		return
+	var on: Vector3 = gun.origin - gun.basis.z * way.length()
+	if not eye.is_position_behind(on):
+		var q: Vector2 = eye.unproject_position(on)
+		for d: Vector2 in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+			draw_line(q + d * 4.0, q + d * 13.0, col, 1.8)
 
 ## The street map in the corner of a street fight.
 var _cqb_map: CqbMap = null
@@ -1539,32 +1664,26 @@ func _draw_minimap_at(c: Vector2, r: float, who: Node3D = null, rng_in := -1.0,
 		draw_colored_polygon(PackedVector2Array([c + dirv * 9.0, outer + side, outer - side]),
 			Color(lock_col.r, lock_col.g, lock_col.b, 0.22))
 		draw_line(c + dirv * 9.0, outer, Color(lock_col.r, lock_col.g, lock_col.b, 0.8), 1.2)
+	MarksHud.on_map(self, func(at: Vector3) -> Vector2:
+		var mp: Vector2 = to_screen.call(Vector2(at.x, at.z))
+		return mp if box.grow(-3.0).has_point(mp) else Vector2.INF)
 	draw_colored_polygon(PackedVector2Array([c + Vector2(0, -7), c + Vector2(-5, 5),
 		c + Vector2(5, 5)]), GREEN)
 	_txt(c + Vector2(-r + 4, r - 6), ("MAP %d km" % int(rng * 0.001)) if rng >= 1000.0
 		else ("MAP %d m" % int(rng)), 12, DIM)
 
-## The map in the corner on the ground: in a driver's seat and on foot, in the
-## same place the street fight's own map goes. `[` or `]` turns it off and on.
+## The map in the corner on foot, in the same place the street fight's own map
+## goes. `[` or `]` turns it off and on.
 func _draw_ground_map(vp: Vector2) -> void:
-	if not Sim.ground_map:
+	if not Sim.ground_map or walker == null or not is_instance_valid(walker):
 		return
-	var who: Node3D = null
-	var rng := 1500.0
+	# heading up the way he is looking: his body turns with his feet
 	var fwd := Vector3.ZERO
-	if tank != null and is_instance_valid(tank):
-		who = tank
-	elif walker != null and is_instance_valid(walker):
-		who = walker as Node3D
-		rng = 600.0
-		# heading up the way he is looking: his body turns with his feet
-		var eye: Camera3D = get_viewport().get_camera_3d()
-		if eye != null:
-			fwd = -eye.global_transform.basis.z
-			fwd.y = 0.0
-	if who == null:
-		return
-	_draw_minimap_at(Vector2(118.0, vp.y - 220.0), 92.0, who, rng, fwd, false)
+	var eye: Camera3D = get_viewport().get_camera_3d()
+	if eye != null:
+		fwd = -eye.global_transform.basis.z
+		fwd.y = 0.0
+	_draw_minimap_at(Vector2(118.0, vp.y - 220.0), 92.0, walker as Node3D, 600.0, fwd, false)
 
 ## The autoland's approach on the minimap, the same as on the map: the runway,
 ## the centreline out to the fix, and the way there -- cut to the square, so a
@@ -1698,6 +1817,8 @@ func _scope_team() -> int:
 ## How far the scope reaches: the mount's own radar if it has one, otherwise
 ## the selected range on the aeroplane's set.
 func _scope_reach() -> float:
+	if is_instance_valid(_scope_src) and _scope_src is Tank:
+		return (_scope_src as Tank).radar.shown()
 	if is_instance_valid(_scope_src) and _scope_src.has_method("radar_range"):
 		var rr: float = float(_scope_src.call("radar_range"))
 		if rr > 0.0:
@@ -1721,21 +1842,31 @@ func _draw_radar_at(c: Vector2, r: float) -> void:
 	# radar reaches seventy-eight kilometres and the scope was drawing it at the
 	# aeroplane's selected range whatever it was mounted on.
 	var reach: float = _scope_reach()
-	_txt(c + Vector2(-r, r + 16), "RADAR  %d km   [ ] panels   - = range" % int(reach * 0.001), 12, DIM)
+	# (a vehicle's own: `TankRadar`)
+	var tk: Tank = _scope_src as Tank if is_instance_valid(_scope_src) else null
+	_txt(c + Vector2(-r, r + 16), "RADAR  %s km   [ ] panels   - = range" % (
+		"%.1f" % (reach * 0.001) if reach < 10000.0 else str(int(reach * 0.001))), 12, DIM)
 	var b := _scope_basis()
 	var origin := _scope_origin()
 	var my_team := _scope_team()
 	var my_target := _scope_target()
 	var fwd := -b.z
 	var hdg := atan2(fwd.x, -fwd.z)
-	_txt(c + Vector2(4, -r * 0.5 - 2), "%d" % int(reach * 0.0005), 11, DIM)
-	var rim := PackedVector2Array()
-	for i in 40:
-		rim.append(c + Vector2.from_angle(TAU * float(i) / 40.0) * r)
-	var under := _draw_defences(func(w: Vector2) -> Vector2:
-		return c + (w - Vector2(origin.x, origin.z)).rotated(-hdg) * r / reach, r / reach, rim)
-	if under != "":
-		_txt(c + Vector2(-r, -r - 6), "IN RANGE: %s" % under.left(22), 12, RED)
+	_txt(c + Vector2(4, -r * 0.5 - 2), "%.*f" % [0 if reach >= 10000.0 else 1, reach * 0.0005], 11, DIM)
+	var beam := 0.0
+	if tk != null:
+		beam = tk.radar.bearing() - hdg
+		_draw_beam(c, r, beam)
+		_draw_followed(tk, c, r, reach)
+	else:
+		var rim := PackedVector2Array()
+		for i in 40:
+			rim.append(c + Vector2.from_angle(TAU * float(i) / 40.0) * r)
+		var under := _draw_defences(func(w: Vector2) -> Vector2:
+			return c + (w - Vector2(origin.x, origin.z)).rotated(-hdg) * r / reach, r / reach, rim)
+		if under != "":
+			_txt(c + Vector2(-r, -r - 6), "IN RANGE: %s" % under.left(22), 12, RED)
+	var told := PackedVector2Array()
 	for k in _seen.size():
 		var seen_k: Variant = _seen[k]
 		if not is_instance_valid(seen_k):
@@ -1771,6 +1902,25 @@ func _draw_radar_at(c: Vector2, r: float) -> void:
 					Color(col.r, col.g, col.b, 0.30 * fade), 1.0)
 			continue
 		_held[n] = _t
+		if tk != null:
+			# as bright as the beam has left it; what is on the ground is only there
+			var flying: bool = TankRadar.flies(n)
+			col.a = (1.0 - 0.65 * fposmod(beam - bearing, TAU) / TAU) * (1.0 if flying else 0.35)
+			if not flying:
+				draw_rect(Rect2(p - Vector2(2, 2), Vector2(4, 4)), col, false, 1.0)
+				continue
+			var v3: Vector3 = TankRadar.pace_of(n)
+			var on: Vector2 = Vector2(v3.x, v3.z).rotated(-hdg)
+			if on.length() > 5.0:
+				draw_line(p, p + on.normalized() * clampf(on.length() * 8.0 * r / reach, 7.0, 22.0), col, 1.2)
+			# how high, where there is room to say it (over the scope for the one followed)
+			var room: bool = hostile and n != my_target and told.size() < 6
+			for q in told:
+				room = room and (absf(q.x - p.x) > 40.0 or absf(q.y - p.y) > 11.0)
+			if room:
+				told.append(p)
+				_txt(p + Vector2(6, -4), "%d m" % (roundi((n.global_position.y
+					- Sim.height_at(n.global_position.x, n.global_position.z)) * 0.1) * 10), 10, col)
 		if n is GroundTarget:
 			draw_rect(Rect2(p - Vector2(3, 3), Vector2(6, 6)), col, false, 1.4)
 		else:
@@ -1815,11 +1965,11 @@ func _draw_radar_at(c: Vector2, r: float) -> void:
 			if not (mine or friendly or at_me):
 				continue
 			var rel2: Vector3 = m.global_position - origin
-			if rel2.length() > Sim.radar_range():
+			if rel2.length() > reach:
 				continue
 			var bearing2 := atan2(rel2.x, -rel2.z) - hdg
 			var p2 := c + Vector2(sin(bearing2), -cos(bearing2)) \
-				* (r * clampf(rel2.length() / Sim.radar_range(), 0, 1))
+				* (r * clampf(rel2.length() / reach, 0, 1))
 			if at_me and not mine:
 				draw_circle(p2, 5.0, RED)
 			elif mine:
@@ -1827,6 +1977,39 @@ func _draw_radar_at(c: Vector2, r: float) -> void:
 			else:
 				# somebody else on your side has one in the air
 				draw_circle(p2, 3.0, Color(0.30, 0.60, 0.95, 0.75))
+
+## The beam going round, bright in front and fading out behind it.
+func _draw_beam(c: Vector2, r: float, at: float) -> void:
+	const BITS := 12
+	const BEHIND := 1.1
+	var pts := PackedVector2Array([c])
+	var cols := PackedColorArray([Color(GREEN.r, GREEN.g, GREEN.b, 0.10)])
+	var ix := PackedInt32Array()
+	for i in BITS + 1:
+		var a: float = at - BEHIND * float(i) / float(BITS)
+		pts.append(c + Vector2(sin(a), -cos(a)) * r)
+		var k: float = 1.0 - float(i) / float(BITS)
+		cols.append(Color(GREEN.r, GREEN.g, GREEN.b, 0.30 * k * k))
+		if i > 0:
+			ix.append_array([0, i, i + 1])
+	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), ix, pts, cols)
+	draw_line(c, pts[1], Color(GREEN.r, GREEN.g, GREEN.b, 0.7), 1.4)
+
+## What it is following, in words over the scope, and how far it can hit.
+func _draw_followed(tk: Tank, c: Vector2, r: float, reach: float) -> void:
+	var hit: float = AirDefence.reach_of(tk, tk.radar.mark).x
+	if hit < reach:
+		draw_arc(c, r * hit / reach, 0.0, TAU, 40, Color(GREEN.r, GREEN.g, GREEN.b, 0.35), 1.0)
+	var m: Node3D = tk.radar.mark
+	if m == null:
+		_txt(c + Vector2(-r, -r - 8), "SEARCHING", 12, DIM)
+		return
+	var p: Vector3 = m.global_position
+	var d: float = tk.global_position.distance_to(p)
+	_txt(c + Vector2(-r, -r - 24), "%s   %.1f km%s" % [Sim.label_of(m).to_upper().left(16), d * 0.001,
+		"   IN REACH" if d < hit else ""], 13, AMBER)
+	_txt(c + Vector2(-r, -r - 8), "%d m UP   %d km/h   %s next" % [maxi(int(p.y - Sim.height_at(p.x, p.z)), 0),
+		int(TankRadar.pace_of(m).length() * 3.6), Sim.keys.label(&"cycle_target", "T")], 12, AMBER)
 
 # ------------------------------------------------------------- ground service
 ## Rearming on the ground, said on the glass. The crew came out and went to
@@ -2180,13 +2363,17 @@ func _wrap(t: String, w: float, pt: int) -> PackedStringArray:
 const COMPACT_SECTORS := 8
 
 func _sector_colour(z: Dictionary) -> Color:
-	if bool(z["locked"]):
+	return zone_colour(int(z["team"]), bool(z["contested"]), bool(z["locked"]))
+
+## A sector or a point, by whose it is.
+static func zone_colour(whose: int, contested := false, locked := false) -> Color:
+	if locked:
 		return Color(0.4, 0.4, 0.42)
-	if bool(z["contested"]):
+	if contested:
 		return AMBER
-	if int(z["team"]) == 0:
+	if whose == 0:
 		return Color(0.35, 0.75, 1.0)
-	if int(z["team"]) == 1:
+	if whose == 1:
 		return RED
 	return Color(0.75, 0.75, 0.78)
 
@@ -2212,7 +2399,8 @@ func _draw_mode(vp: Vector2) -> void:
 		"tdm": "TEAM DEATHMATCH", "ffa": "FREE FOR ALL", "strike": "STRIKE",
 		"cqb": "CLOSE QUARTERS", "ground": "GROUND COMBAT", "arms": "COMBAT",
 		"range": "FIRING RANGE", "zombies": "ZOMBIE SURVIVAL"}
-	_txt(Vector2(0, y), str(name_map.get(st["mode"], st["mode"])).to_upper(), 15,
+	var by_points: bool = bool(st["by_points"])
+	_txt(Vector2(0, y), str(name_map.get(st["mode"], st["mode"])).to_upper() + (" — THREE POINTS" if by_points else ""), 15,
 		Color(0.7, 0.85, 1.0), HORIZONTAL_ALIGNMENT_CENTER, vp.x)
 	y += 22.0
 	if st["mode"] == "range":
@@ -2236,7 +2424,7 @@ func _draw_mode(vp: Vector2) -> void:
 			int(st["left"]), int(st["destroyed"])], 18, WHITE, HORIZONTAL_ALIGNMENT_CENTER, vp.x)
 		y += 26.0
 	elif st["mode"] in ["tdm", "ffa", "cqb", "ground", "arms"]:
-		var k: Dictionary = st["kills"]
+		var k: Dictionary = st["tickets"] if by_points else st["kills"]
 		var goal := int(st["goal"])
 		var to := "" if goal >= 1 << 30 else "    (to %d)" % goal
 		_txt(Vector2(0, y), "US %d    —    THEM %d%s" % [int(k.get(0, 0)),
@@ -2268,12 +2456,18 @@ func _draw_mode(vp: Vector2) -> void:
 			for z in zs:
 				var col := _sector_colour(z)
 				_box(Rect2(sx + 5, y, w - 10, 26), col, 1.4)
-				var pr: float = (float(z["prog"]) + 1.0) * 0.5
-				draw_rect(Rect2(sx + 6, y + 20, (w - 12) * pr, 4), col)
+				var prog: float = float(z["prog"])
+				if by_points:
+					# as much of it as whoever has it, or is getting it, has got
+					draw_rect(Rect2(sx + 6, y + 20, (w - 12) * absf(prog), 4), zone_colour(0 if prog > 0.0 else 1))
+				else:
+					draw_rect(Rect2(sx + 6, y + 20, (w - 12) * (prog + 1.0) * 0.5, 4), col)
 				_txt(Vector2(sx + 5, y + 19), str(z["label"]), 16, col,
 					HORIZONTAL_ALIGNMENT_CENTER, w - 10)
 				sx += w
 			y += 40.0
+			if by_points:
+				y = marks.stood_in(y)
 		else:
 			var tick := 9.0
 			var sw: float = tick * float(zs.size())

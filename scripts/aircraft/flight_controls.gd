@@ -81,7 +81,7 @@ func _node(parent: Node3D, where: Vector3, parts: Array) -> Node3D:
 			if p[1] == "box":
 				MeshKit.box(st, p[2], p[3])
 			else:
-				FlightDeck._tube(st, p[2], p[3], float(p[4]), float(p[5]), 10)
+				MeshKit.rod(st, p[2], p[3], float(p[4]), float(p[5]), 10)
 		if any:
 			var mi := MeshKit.mi(MeshKit.finish(st, mat), "M")
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

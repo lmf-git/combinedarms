@@ -3,7 +3,7 @@ extends RefCounted
 ## The inside of an aircraft -- a hold, a flight deck, a cabin -- as one space
 ## that everything in it asks the same questions of: a man walking in it
 ## (`Walker._step_in_frame`), a grenade thrown down its length
-## (`Firearm.Frag`) and a round fired in it (`Tracer`). They each had their
+## (`Grenade`) and a round fired in it (`Tracer`). They each had their
 ## own idea of where its walls were: the man had the floors, the grenade a
 ## copy of them that differed at the stairs (a grenade thrown from the flight
 ## deck stuck in the doorway at the top of them), and a round had none at all

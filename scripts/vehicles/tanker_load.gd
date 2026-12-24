@@ -45,11 +45,16 @@ var holes: Array = []          # [place in the tank's frame, litres a second, it
 var burning := false
 var hurts := true              # the fire harms people on this machine
 var copy := false              # lit on another machine, which says when it goes
-var by: Node = null
+## Whoever lit it, and nobody once he has gone: it cooks for seven seconds and
+## more, by which time he can have been shot and cleared away himself. Handed
+## on as he was, he stopped the explosion half way through.
+var by: Node = null:
+	get:
+		return by if is_instance_valid(by) else null
 var _cook := 0.0
 var _hot := 0.0                # how long it has stood in fire that is not its own
 var _dry := 0.0                # its weight empty
-var _fire: GPUParticles3D = null
+var _fire: Puffs = null
 var _pool: Spill = null
 var _look := 0.0
 
@@ -145,13 +150,14 @@ static func _stream(rate: float) -> GPUParticles3D:
 	pm.scale_max = 1.2
 	var q := QuadMesh.new()
 	q.size = Vector2(0.05, 0.14) * big
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.62, 0.50, 0.22, 0.6)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.roughness = 0.1
-	m.metallic_specular = 0.8
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
-	q.material = m
+	q.material = MeshKit.once(&"petrol", func() -> Material:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.62, 0.50, 0.22, 0.6)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.roughness = 0.1
+		m.metallic_specular = 0.8
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+		return m)
 	var p := GPUParticles3D.new()
 	p.process_material = pm
 	p.draw_pass_1 = q
@@ -167,7 +173,7 @@ func light(who: Node = null, cook := COOK) -> void:
 	if burning or not tank.alive or litres <= 0.0:
 		return
 	burning = true
-	if who != null and is_instance_valid(who):
+	if who != null:
 		by = who
 	_cook = randf_range(cook.x, cook.y)
 	_fire = Spill.flames(3.6)
@@ -219,7 +225,7 @@ func _physics_process(delta: float) -> void:
 		_cook -= delta
 		# (or by itself, if he has gone and nobody will say)
 		if _cook <= (-10.0 if copy else 0.0):
-			if by != null and is_instance_valid(by):
+			if by != null:
 				tank.last_by = by
 			tank.last_cause = "explosion"
 			tank.apply_damage(1.0e6)
@@ -268,7 +274,7 @@ func went_up() -> Array:
 		for man in Effects.on_foot(get_tree()):
 			if is_instance_valid(man) and man.has_method("take_hit") and not (man.has_method("is_alive") and not man.is_alive()) \
 					and (man as Node3D).global_position.distance_to(tank.global_position) < ball * 0.55:
-				man.take_hit(400.0, by if is_instance_valid(by) else null)
+				man.take_hit(400.0, by)
 		KillFeed.cause = was
 		# and whatever else is on wheels near it
 		for v in get_tree().get_nodes_in_group("vehicles"):
@@ -278,7 +284,7 @@ func went_up() -> Array:
 			var d: float = maxf(t.hull_distance(tank.global_position + Vector3(0, 1.5, 0)), 0.0)
 			if d < ball * 0.7:
 				var hurt: float = 260.0 * k * (1.0 - d / (ball * 0.7)) * (1.0 if t.is_civil() else 0.35)
-				t.take_hit.call_deferred(hurt, by if is_instance_valid(by) else null)
+				t.take_hit.call_deferred(hurt, by)
 	return [ball, lerpf(1.5, 7.0, sqrt(k))]
 
 # ------------------------------------------------- blasts, and parked ones
@@ -436,12 +442,14 @@ class Spill extends MeshInstance3D:
 	var litres := 0.0
 	var lit := false
 	var hurts := true
-	var by: Node = null
+	var by: Node = null:          # whoever lit it, while he is about
+		get:
+			return by if is_instance_valid(by) else null
 	var _r := 0.3
 	var _age := 0.0
 	var _left := 0.0
 	var _tick := 0.0
-	var _fire: GPUParticles3D = null
+	var _fire: Puffs = null
 
 	static func put(world: Node, at: Vector3) -> Spill:
 		if all.size() >= MAX:
@@ -468,8 +476,8 @@ class Spill extends MeshInstance3D:
 		return null
 
 	## A fire `r` across.
-	static func flames(r: float) -> GPUParticles3D:
-		var f: GPUParticles3D = NapalmStrike._fire()
+	static func flames(r: float) -> Puffs:
+		var f: Puffs = NapalmStrike._fire()
 		f.amount = clampi(int(8.0 + r * 8.0), 10, 44)
 		f.scale = Vector3.ONE * clampf(r / 3.9, 0.22, 1.3)
 		f.emitting = true
@@ -513,7 +521,7 @@ class Spill extends MeshInstance3D:
 		# it takes a moment to run on to the next: a brisk run along a trail
 		_tick = 0.35
 		hurts = harms
-		by = who if is_instance_valid(who) else null
+		by = who
 		_left = clampf(7.0 + litres * 0.12, 7.0, 40.0)
 		if fires >= FIRES:
 			var last: Spill = null
@@ -574,7 +582,7 @@ class Spill extends MeshInstance3D:
 	func _burn(dt: float) -> void:
 		var was: String = KillFeed.cause
 		KillFeed.cause = "explosion"
-		var who: Node = by if is_instance_valid(by) else null
+		var who: Node = by
 		var done := {}
 		for grp in ["infantry", "vehicles"]:
 			for n in (Effects.on_foot(get_tree()) if grp == "infantry" else get_tree().get_nodes_in_group(grp)):
@@ -611,13 +619,17 @@ class Fireball extends Node3D:
 		add_child(_light)
 		_light.position = Vector3(0.0, r * 0.4, 0.0)
 		# the flash of it low and wide, then the ball going up through it
-		_puffs(46, 1.5, r * 0.42, Vector2(r * 0.35, r * 0.75), 88.0, -2.0, 0.95, true)
-		_puffs(54, 3.4, r * 0.40, Vector2(r * 0.25, r * 0.55), 38.0, 3.0, 0.7, true)
-		_puffs(64, 15.0, r * 0.55, Vector2(r * 0.14, r * 0.30), 30.0, 0.7, 0.35, false)
-		get_tree().create_timer(32.0, false).timeout.connect(queue_free)
+		for p: GPUParticles3D in [
+				_puffs(r, 46, 1.5, r * 0.42, Vector2(r * 0.35, r * 0.75), 88.0, -2.0, 0.95, true),
+				_puffs(r, 54, 3.4, r * 0.40, Vector2(r * 0.25, r * 0.55), 38.0, 3.0, 0.7, true),
+				_puffs(r, 64, 15.0, r * 0.55, Vector2(r * 0.14, r * 0.30), 30.0, 0.7, 0.35, false)]:
+			add_child(p)
+			p.emitting = true
+		get_tree().create_timer(32.0, false, true).timeout.connect(queue_free)
 
-	func _puffs(n: int, life: float, size: float, speed: Vector2, spread: float, lift: float,
-			burst: float, fire: bool) -> void:
+	## `n` of them out of a ball `ball` across: of flame, or of the smoke it turns into.
+	static func _puffs(ball: float, n: int, life: float, size: float, speed: Vector2, spread: float,
+			lift: float, burst: float, fire: bool) -> GPUParticles3D:
 		var pm := ParticleProcessMaterial.new()
 		pm.direction = Vector3.UP
 		pm.spread = spread
@@ -627,20 +639,38 @@ class Fireball extends Node3D:
 		pm.damping_max = speed.y * (0.8 if fire else 0.15)
 		pm.gravity = Vector3(0.0, lift, 0.0) if fire else Vector3(1.0, lift, 0.4)
 		pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-		pm.emission_sphere_radius = r * 0.10
+		pm.emission_sphere_radius = ball * 0.10
 		pm.angle_min = -180.0
 		pm.angle_max = 180.0
 		pm.angular_velocity_min = -25.0
 		pm.angular_velocity_max = 25.0
 		pm.scale_min = 0.6
 		pm.scale_max = 1.2
-		var c := Curve.new()
-		c.add_point(Vector2(0.0, 0.2))
-		c.add_point(Vector2(0.25, 0.8))
-		c.add_point(Vector2(1.0, 1.0))
-		var ct := CurveTexture.new()
-		ct.curve = c
-		pm.scale_curve = ct
+		pm.scale_curve = MeshKit.once(&"fireball grows", func() -> Texture2D:
+			var c := Curve.new()
+			c.add_point(Vector2(0.0, 0.2))
+			c.add_point(Vector2(0.25, 0.8))
+			c.add_point(Vector2(1.0, 1.0))
+			var ct := CurveTexture.new()
+			ct.curve = c
+			return ct)
+		pm.color_ramp = MeshKit.once(&"fireball burns" if fire else &"fireball smokes", _fades.bind(fire))
+		var q := QuadMesh.new()
+		q.size = Vector2(size, size)
+		q.material = MeshKit.once(&"fireball fire" if fire else &"fireball smoke", _paint.bind(fire))
+		var p := GPUParticles3D.new()
+		p.process_material = pm
+		p.draw_pass_1 = q
+		p.amount = n
+		p.lifetime = life
+		p.one_shot = true
+		p.explosiveness = burst
+		p.local_coords = false
+		p.visibility_aabb = AABB(Vector3.ONE * -ball * 5.0, Vector3.ONE * ball * 10.0)
+		p.emitting = false
+		return p
+
+	static func _fades(fire: bool) -> Texture2D:
 		var g := Gradient.new()
 		if fire:
 			g.set_color(0, Color(1.0, 0.93, 0.62, 1.0))
@@ -655,9 +685,9 @@ class Fireball extends Node3D:
 			g.add_point(0.60, Color(0.09, 0.09, 0.095, 0.55))
 		var gt := GradientTexture1D.new()
 		gt.gradient = g
-		pm.color_ramp = gt
-		var q := QuadMesh.new()
-		q.size = Vector2(size, size)
+		return gt
+
+	static func _paint(fire: bool) -> Material:
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -667,18 +697,7 @@ class Fireball extends Node3D:
 		m.vertex_color_use_as_albedo = true
 		m.disable_receive_shadows = true
 		m.render_priority = 7 if fire else 6
-		q.material = m
-		var p := GPUParticles3D.new()
-		p.process_material = pm
-		p.draw_pass_1 = q
-		p.amount = n
-		p.lifetime = life
-		p.one_shot = true
-		p.explosiveness = burst
-		p.local_coords = false
-		p.visibility_aabb = AABB(Vector3.ONE * -r * 5.0, Vector3.ONE * r * 10.0)
-		add_child(p)
-		p.emitting = true
+		return m
 
 	func _process(delta: float) -> void:
 		_age += delta

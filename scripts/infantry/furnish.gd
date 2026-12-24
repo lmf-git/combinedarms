@@ -11,11 +11,12 @@ extends RefCounted
 ## lino.
 ##
 ## A piece of furniture is a part of its storey like a wall (`kind` "furn"):
-## one box in the obstacle field the size of it, so it stops a man and a
-## round, and the men who route through a floor (`BuildingShell._grid`) go
-## round it; it drops with its storey and is crushed when the one over it
-## lands, and a blast in the room takes it. It is drawn as a few boxes in its
-## own colours over the box.
+## one box in the obstacle field the size of it, so it stops a man, and the men
+## who route through a floor (`BuildingShell._grid`) go round it; it drops with
+## its storey and is crushed when the one over it lands, and a blast in the room
+## takes it. It is drawn as a few boxes in its own colours over the box, and
+## those are what a round and a line of sight meet (`segment`): boards, books,
+## and the air under a table.
 ##
 ## Every piece is chosen and put down from the building's own seed: the same
 ## rooms on every machine in a match.
@@ -40,6 +41,16 @@ const TABLES := {
 		["kitchen", 4], ["crates", 6]],
 	"shop": [["shelf", 44], ["till", 8], ["crates", 14], ["gondola", 30], ["fridge", 8]],
 }
+
+## How much of each there is to go through, against a wall as thick
+## (`Firearm.PEN` is in metres of that). Behind its doors a wardrobe is coats and
+## air; a filing cabinet is steel, and paper all the way back. What is drawn
+## thinner than `THIN` is a board, whatever it is part of.
+const FULL := {"bed": 0.10, "wardrobe": 0.12, "bookcase": 0.28, "sofa": 0.12, "dresser": 0.16,
+	"kitchen": 0.15, "fridge": 0.20, "tv": 0.16, "desk": 0.16, "filing": 0.42, "shelf": 0.20,
+	"till": 0.16, "crates": 0.25, "dining": 0.16, "meeting": 0.16, "gondola": 0.20}
+const THIN := 0.07
+const BOARD := 0.3
 
 ## How many tries at a piece for every square metre of floor, and how many
 ## pieces to stop at.
@@ -284,6 +295,7 @@ static func fill(sh: BuildingShell, k: int) -> int:
 		var pc: Dictionary = piece(id, rng)
 		if pc.is_empty():
 			continue
+		pc["full"] = float(FULL[id])
 		var at: Array = _spot(sh, k, fy, plan, pc, rng)
 		if at.is_empty():
 			continue
@@ -571,9 +583,121 @@ static func _put(sh: BuildingShell, parts: Array, pc: Dictionary, c: Vector3, ba
 		look.append([s2, off, bx[2]])
 	var yaw: float = sh.frame.basis.get_euler().y
 	var id: int = Obstacles.add_box(sh.frame * (mid - Vector3(0, h * 0.5, 0)), size.x * 0.5, h, size.z * 0.5, yaw)
+	Obstacles.set_light(id)
 	sh.town._boxes.append(id)
 	sh.own_furniture(id)
-	parts.append([size, mid, id, true, "furn", {"look": look, "top": bool(pc["top"])}])
+	var p: Array = [size, mid, id, true, "furn", {"look": look, "top": bool(pc["top"]), "full": pc["full"]}]
+	parts.append(p)
+	by_box[id] = [sh, p]
+
+# -------------------------------------------------------- what goes through it
+## Box -> [the building, its part], for each piece standing.
+static var by_box := {}
+## What the last line asked about met of a piece of furniture (`met`), or nothing
+## if it was something else; and the pieces it went through on the way, where it
+## was not to stop at them.
+static var struck: Array = []
+static var through: Array = []
+
+## `Obstacles.segment`, for whatever goes by what is there to be seen: a round, a
+## line of sight, a laser. A piece of furniture is to it the boxes it is drawn
+## as, and not the one box a man walks into: rounds stopped in the air under a
+## table, and in a wardrobe as in so much masonry. With `stops` false, for a
+## round nothing in a room holds up, only what is not furniture is in its way.
+##
+## And a column that has lost some of its cover is what is left of it
+## (`BuildingShell.core_met`).
+static func segment(from: Vector3, to: Vector3, stops := true) -> float:
+	struck = []
+	if not through.is_empty():
+		through = []
+	var t: float = Obstacles.segment(from, to)
+	if t >= 1.0 or not (by_box.has(Obstacles.seg_id) or BuildingShell.bared.has(Obstacles.seg_id)):
+		return t
+	var past := 0.0
+	for _k in 16:
+		# (this far along what is left of it, and so far along the whole of it)
+		var left: float = 1.0 - past
+		t = past + t * left
+		Obstacles.seg_exit = past + Obstacles.seg_exit * left
+		if BuildingShell.bared.has(Obstacles.seg_id):
+			t = BuildingShell.core_met(Obstacles.seg_id, from, to, t, Obstacles.seg_exit)
+			if t <= 1.0:
+				return t
+		elif not by_box.has(Obstacles.seg_id):
+			return t
+		var m: Array = met(Obstacles.seg_id, from, to) if by_box.has(Obstacles.seg_id) else []
+		if not m.is_empty() and float(m[0]) <= 1.0:
+			if stops:
+				struck = m
+				Obstacles.seg_exit = m[1]
+				return m[0]
+			through.append(m)
+		past = Obstacles.seg_exit + 0.005 / maxf(from.distance_to(to), 0.005)
+		if past >= 1.0:
+			break
+		t = Obstacles.segment(from.lerp(to, past), to)
+		if t >= 1.0:
+			break
+	Obstacles.seg_id = -1
+	return 1.0
+
+## What a line from `a` to `b`, and on, meets of the piece that is box `id`: how far
+## along it goes in, and where it is last out of it, each as a part of the line; how
+## much it has gone through, in metres of wall; which way the faces look that
+## it goes in and comes out by; and the colour of what it meets first. Nothing if
+## it goes clean by: under the table, between two shelves.
+static func met(id: int, a: Vector3, b: Vector3) -> Array:
+	var sv: Variant = by_box[id][0]
+	if not is_instance_valid(sv):
+		by_box.erase(id)
+		return []
+	var p: Array = by_box[id][1]
+	var full: float = p[5]["full"]
+	var fr: Transform3D = (sv as BuildingShell).frame
+	var inv: Transform3D = fr.affine_inverse()
+	var o: Vector3 = inv * a - (p[1] as Vector3)
+	var d: Vector3 = inv.basis * (b - a)
+	for k in 3:
+		# (nothing is divided by nought)
+		if absf(d[k]) < 1e-6:
+			d[k] = 1e-6
+	var by: Vector3 = Vector3.ONE / d
+	var goes_in := INF
+	var out := -INF
+	var much := 0.0
+	var n_in := Vector3.ZERO
+	var n_out := Vector3.ZERO
+	var col := Color.BLACK
+	for bx: Array in p[5]["look"]:
+		var size: Vector3 = bx[0]
+		var u: Vector3 = ((bx[1] as Vector3) - size * 0.5 - o) * by
+		var v: Vector3 = ((bx[1] as Vector3) + size * 0.5 - o) * by
+		var near: Vector3 = u.min(v)
+		var far: Vector3 = u.max(v)
+		var t0: float = maxf(maxf(near.x, near.y), near.z)
+		var t1: float = minf(minf(far.x, far.y), far.z)
+		if t0 >= t1 or t1 <= 0.0:
+			continue
+		much += (t1 - maxf(t0, 0.0)) * (BOARD if minf(minf(size.x, size.y), size.z) < THIN else full)
+		if t0 < goes_in:
+			goes_in = t0
+			n_in = _face(near, t0, d) * -1.0
+			col = bx[2]
+		if t1 > out:
+			out = t1
+			n_out = _face(far, t1, d)
+	if out < 0.0:
+		return []
+	return [maxf(goes_in, 0.0), out, much * d.length(), fr.basis * n_in, fr.basis * n_out, col]
+
+## Along whichever axis `t` is in `ts`, the way `d` goes.
+static func _face(ts: Vector3, t: float, d: Vector3) -> Vector3:
+	if ts.x == t:
+		return Vector3(signf(d.x), 0.0, 0.0)
+	if ts.y == t:
+		return Vector3(0.0, signf(d.y), 0.0)
+	return Vector3(0.0, 0.0, signf(d.z))
 
 ## Draw the furniture of a storey's parts as a surface of `am`, in its colours.
 static func draw(am: ArrayMesh, parts: Array) -> bool:
@@ -605,13 +729,19 @@ static func draw(am: ArrayMesh, parts: Array) -> bool:
 ## `mi` (the storey's own drawing, so they come down with it): a fitting
 ## every seven metres or so, each a warm light that fades out with distance.
 ## Inside, the rooms were lit by the sky alone, blue and flat.
+##
+## None where there is no ceiling to hang it from -- over the stairs and the
+## lift, or a hole already blown in it -- but its place is kept in the list,
+## which is how a lamp is named to the other machines.
 static var _lamp_mesh: BoxMesh = null
 const LAMP_EVERY := 7.0
 const LAMP_FADE := 45.0
 
-static func light(sh: BuildingShell, mi: Node3D, ceil_y: float) -> int:
-	if not on or mi == null:
+static func light(sh: BuildingShell, mi: Node3D, ceil_y: float, k: int) -> int:
+	if not on or mi == null or not sh.powered:
 		return 0
+	if not lit_shells.has(sh):
+		lit_shells.append(sh)
 	if _lamp_mesh == null:
 		_lamp_mesh = BoxMesh.new()
 		_lamp_mesh.size = Vector3(0.9, 0.05, 0.3)
@@ -626,10 +756,15 @@ static func light(sh: BuildingShell, mi: Node3D, ceil_y: float) -> int:
 	var nx: int = maxi(1, roundi(hx * 2.0 / LAMP_EVERY))
 	var nz: int = maxi(1, roundi(hz * 2.0 / LAMP_EVERY))
 	var n := 0
+	var hung := PackedVector3Array()
+	var ceiling: Array = sh.ceiling_of(k)
 	for i in nx:
 		for j in nz:
 			var at := Vector3(-hx + hx * 2.0 * (float(i) + 0.5) / float(nx), ceil_y - 0.03,
 				-hz + hz * 2.0 * (float(j) + 0.5) / float(nz))
+			if not BuildingShell.hangs(ceiling, at):
+				sh.lamps.append(null)
+				continue
 			var fit := MeshInstance3D.new()
 			fit.mesh = _lamp_mesh
 			fit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -638,8 +773,6 @@ static func light(sh: BuildingShell, mi: Node3D, ceil_y: float) -> int:
 			fit.visibility_range_end = 140.0
 			fit.name = "Lamp"
 			mi.add_child(fit)
-			if sh.lamps.is_empty():
-				lit_shells.append(sh)
 			sh.lamps.append(fit)
 			# to be shot out (`StreetLamps.shot`)
 			var wp: Vector3 = fit.global_position if fit.is_inside_tree() else sh.frame * at
@@ -647,6 +780,7 @@ static func light(sh: BuildingShell, mi: Node3D, ceil_y: float) -> int:
 			if not lamp_cells.has(key):
 				lamp_cells[key] = []
 			(lamp_cells[key] as Array).append(fit)
+			hung.append(wp)
 			var l := OmniLight3D.new()
 			l.light_color = Color(1.0, 0.86, 0.66)
 			l.light_energy = 1.9
@@ -660,6 +794,7 @@ static func light(sh: BuildingShell, mi: Node3D, ceil_y: float) -> int:
 			l.position = Vector3(0, -0.25, 0)
 			fit.add_child(l)
 			n += 1
+	Sim.native.air_lamps(hung, LAMP_R, false)
 	return n
 
 ## The inside of a building, `lo` to `hi` in its frame: a probe that takes
@@ -686,9 +821,11 @@ static func indoors(sh: BuildingShell, lo: float, hi: float) -> ReflectionProbe:
 ## cell -> [fitting]. Freed ones are passed over, and swept out now and then.
 static var lamp_cells: Dictionary = {}
 const LAMP_CELL := 6.0
+## How near one a round has to go by to put it out.
+const LAMP_R := 0.4
 static var _dark_mat: StandardMaterial3D = null
 
-## The buildings with lamps hung in them, and those whose lamps are on.
+## The buildings that are gone into, lamps and furniture in them.
 static var lit_shells: Array = []
 ## How near the eye a building's lamps are lit: they light its rooms, and
 ## from further off what shows is the windows (`Facade`, `city_night`).
@@ -703,9 +840,9 @@ static func lamps_near(eye: Vector3) -> void:
 		var b: BuildingShell = sh
 		var reach: float = LAMPS_TO + maxf(b.half.x, b.half.y)
 		var lit: bool = b.block_at.distance_squared_to(eye) < reach * reach
-		if b.has_meta("lamps_on") and bool(b.get_meta("lamps_on")) == lit:
+		if b.looked_in == int(lit):
 			continue
-		b.set_meta("lamps_on", lit)
+		b.look_in(lit)
 		for f in b.lamps:
 			if is_instance_valid(f):
 				for c in (f as Node).get_children():
@@ -713,9 +850,8 @@ static func lamps_near(eye: Vector3) -> void:
 						(c as Light3D).visible = lit
 	lit_shells = keep
 
-## Lamp `f` shot out: its light off, the fitting dark, glass on the floor.
+## Lamp `f` shot out: dark, and glass on the floor.
 static func lamp_out(f: Node3D) -> void:
-	f.set_meta("out", true)
 	if DamageSync.live():
 		var sh: Node = f.get_parent()
 		while sh != null and not (sh is BuildingShell):
@@ -724,6 +860,16 @@ static func lamp_out(f: Node3D) -> void:
 			var w: Array = DamageSync.where(sh)
 			if not w.is_empty():
 				DamageSync.push(["i", w[0], w[1], (sh as BuildingShell).lamps.find(f)])
+	douse(f)
+	StreetLamps.smash_fx(f.get_tree().current_scene, f.global_position)
+
+## Lamp `f` dark for good, whatever put it out: shot, blown out, or its
+## building's power gone (`BuildingShell._power_out`). Nothing for a round to
+## find any more.
+static func douse(f: Node3D) -> void:
+	if f.has_meta("out"):
+		return
+	f.set_meta("out", true)
 	for c in f.get_children():
 		if c is Light3D:
 			c.queue_free()
@@ -731,16 +877,22 @@ static func lamp_out(f: Node3D) -> void:
 		_dark_mat = StandardMaterial3D.new()
 		_dark_mat.albedo_color = Color(0.25, 0.25, 0.24)
 	(f as MeshInstance3D).material_override = _dark_mat
-	StreetLamps.smash_fx(f.get_tree().current_scene, f.global_position)
 
 ## The cells' freed fittings swept out: when a town is taken down.
 static func sweep_lamps() -> void:
+	if not is_instance_valid(Sim):
+		return                      # the game is closing down
+	var left := PackedVector3Array()
 	for k in lamp_cells.keys():
 		var arr: Array = (lamp_cells[k] as Array).filter(func(n: Variant) -> bool: return is_instance_valid(n))
 		if arr.is_empty():
 			lamp_cells.erase(k)
-		else:
-			lamp_cells[k] = arr
+			continue
+		lamp_cells[k] = arr
+		for f: Node3D in arr:
+			if f.is_inside_tree() and not f.has_meta("out"):
+				left.append(f.global_position)
+	Sim.native.air_lamps(left, LAMP_R, true)
 
 static func material() -> StandardMaterial3D:
 	if _mat == null:

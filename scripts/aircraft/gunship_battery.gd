@@ -280,7 +280,7 @@ func fire(world: Node, aim: Vector3) -> bool:
 	# a gunship's shells on every screen: see `NetLaunches.share`
 	if Sim.net != null and Sim.net.active:
 		Sim.net.launches.share(ac, shell)
-	Effects.muzzle_flash(world, muzzle, dir, 2.6 if float(g["rpm"]) < 40.0 else 1.3)
+	Effects.muzzle_flash(world, muzzle, dir, 2.6 if float(g["rpm"]) < 40.0 else 1.3, ac)
 	Effects.dust(world, muzzle, 1.6)
 	Sfx.play_at(world, "boom" if float(g["rpm"]) < 40.0 else "rifle", muzzle,
 		-2.0 if float(g["rpm"]) < 40.0 else -6.0, 0.55 if float(g["rpm"]) < 40.0 else 0.8, 3000.0)

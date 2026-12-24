@@ -52,6 +52,14 @@ var active_sector := 0
 var running := false
 var result := ""
 var _bleed := 0.0
+## A street fight for the three points in the town (`CqbMatch.by_points`): each of them
+## pays whoever holds it one every `PAYS` seconds, counted in `tickets`, and the first
+## side to `point_goal` has it. Men put down are counted, and settle nothing.
+var by_points := false
+var point_goal := 200
+const PAYS := 5.0
+## How far from the middle of one a man is still standing in it, metres.
+const POINT_SIZE := 11.0
 var _layout: Array = []
 ## Command points a minute at this instant, for the HUD.
 var cp_rate := 0.0
@@ -87,7 +95,11 @@ func start(id: String) -> void:
 			kill_goal = 12 if mode == "ffa" else 20
 		"cqb", "ground", "arms":
 			kill_goal = CqbMatch.kill_goal
-			if kill_goal <= CqbMatch.NO_LIMIT:
+			by_points = CqbMatch.by_points
+			if by_points:
+				tickets = {0: 0, 1: 0}
+				point_goal = CqbMatch.point_goal if CqbMatch.point_goal > CqbMatch.NO_LIMIT else 1 << 30
+			if kill_goal <= CqbMatch.NO_LIMIT or by_points:
 				# played until you leave it
 				kill_goal = 1 << 30
 			# On foot in a town the only thing overhead is a kill streak, and
@@ -129,6 +141,17 @@ func _zone(i: int, team: int) -> void:
 	z.captured.connect(_on_captured)
 	zones.append(z)
 
+## The points of a street fight, put down where the town has room for them.
+func lay_points(at: Array) -> void:
+	for i in at.size():
+		var z := CaptureZone.new()
+		z.street = true
+		z.name = "Point %s" % sector_label(i)
+		get_parent().add_child(z)
+		z.build(sector_label(i), at[i], POINT_SIZE, CaptureZone.NEUTRAL, false)
+		z.captured.connect(_on_captured)
+		zones.append(z)
+
 ## Rush and Warlords only open one objective at a time.
 func _gate_sequential() -> void:
 	active_sector = 0
@@ -169,6 +192,9 @@ func _announce() -> void:
 
 ## How a town fight is won, for the briefing line.
 func _goal_text() -> String:
+	if by_points:
+		return "Hold the points: %s." % ("fight as long as you like" if point_goal >= 1 << 30
+			else "first side to %d" % point_goal)
 	if no_limit():
 		return "No kill limit: fight as long as you like."
 	return "First side to %d kills." % kill_goal
@@ -178,6 +204,12 @@ func no_limit() -> bool:
 	return kill_goal >= 1 << 30
 
 func _on_captured(z: CaptureZone, team: int) -> void:
+	if by_points:
+		Sim.report("point %s is %s" % [z.label, "ours" if team == 0 else "theirs"],
+			Sim.Ev.GOOD if team == 0 else Sim.Ev.BAD)
+		if team == 0:
+			Sim.score += 250
+		return
 	Sim.report("sector %s taken by %s" % [z.label, "us" if team == 0 else "them"],
 		Sim.Ev.GOOD if team == 0 else Sim.Ev.BAD)
 	if team == 0:
@@ -234,17 +266,33 @@ func _count(delta: float) -> void:
 	# twenty.
 	var holders: Array = []
 	Sim.hit_scan()
-	for n in Sim.hit_nodes:
+	for k in Sim.hit_nodes.size():
+		var n: Variant = Sim.hit_nodes[k]
 		if not is_instance_valid(n) or (n.has_method("is_alive") and not n.is_alive()):
 			continue
-		if n is GroundTarget:
+		# (nor what is on nobody's side: a drum of petrol in a town was one of theirs,
+		# and an empty car one of ours)
+		if n is GroundTarget or n is ExplosiveBarrel or n is DesignatedSpot or not (Sim.hit_team[k] in [0, 1]):
 			continue
 		if n is Aircraft and (n as Aircraft).agl > 260.0:
 			continue                                   # too high to hold ground
-		holders.append([(n as Node3D).global_position, n.team if "team" in n else 0])
+		# a point in a street is held by men, on their feet or in something: not by
+		# what is flying over it, nor by a car somebody has left there
+		if by_points and not (n is Walker or (n is Tank and (n as Tank).crewed())):
+			continue
+		holders.append([(n as Node3D).global_position, Sim.hit_team[k]])
+	# and men on foot, who are a list of their own
+	for k in Sim.man_nodes.size():
+		var man: Variant = Sim.man_nodes[k]
+		# (a gun or a dog holds nothing)
+		if is_instance_valid(man) and Sim.man_team[k] in [0, 1] and not (man as Node).is_in_group("sentries"):
+			holders.append([Sim.man_pos[k], Sim.man_team[k]])
 	for z in zones:
 		if is_instance_valid(z):
 			z.tick(delta, holders)
+	if by_points:
+		_pay(delta)
+		return
 	_garrison_near(holders)
 	_reinforce_ground(delta)
 	_tick_strike(delta)
@@ -270,6 +318,29 @@ func _count(delta: float) -> void:
 				_finish(true, "ENEMY TICKETS EXHAUSTED")
 			elif int(tickets[0]) <= 0:
 				_finish(false, "OUR TICKETS EXHAUSTED")
+
+## What the points have paid, and whether that is the match. One of ours going over is
+## said once, as it starts to.
+func _pay(delta: float) -> void:
+	for z in zones:
+		if z.owner_team != 0 or z.progress > 0.99:
+			_warned.erase(z)
+		elif z.taking < 0 and not _warned.has(z):
+			_warned[z] = true
+			Sim.report("they are taking point %s" % z.label, Sim.Ev.BAD)
+	_bleed += delta
+	if _bleed < PAYS:
+		return
+	_bleed -= PAYS
+	for z in zones:
+		if z.owner_team in [0, 1]:
+			tickets[z.owner_team] = int(tickets[z.owner_team]) + 1
+	var us: int = tickets[0]
+	var them: int = tickets[1]
+	if maxi(us, them) >= point_goal and us != them:
+		_finish(us > them, "%d POINTS TO %d" % [maxi(us, them), mini(us, them)])
+
+var _warned := {}
 
 ## Stand up the garrison of any sector somebody has got close to. A sector
 ## nobody has been near is scenery, and scenery does not need six crewed assets
@@ -460,7 +531,7 @@ func hud_state() -> Dictionary:
 		if is_instance_valid(z):
 			zs.append({"label": z.label, "team": z.owner_team, "prog": z.progress,
 				"contested": z.contested, "locked": z.locked, "pos": z.global_position,
-				"place": z.place, "income": z.income})
+				"place": z.place, "income": z.income, "taking": z.taking})
 	var held := 0
 	for z2 in zones:
 		if is_instance_valid(z2) and z2.owner_team == 0:
@@ -468,7 +539,8 @@ func hud_state() -> Dictionary:
 	var obj := ""
 	if mode in ["rush", "warlords"] and active_sector < zones.size():
 		obj = "%s — %s" % [zones[active_sector].label, zones[active_sector].place]
-	var out := {"mode": mode, "tickets": tickets, "kills": kills, "goal": kill_goal,
+	var out := {"mode": mode, "tickets": tickets, "kills": kills,
+		"goal": point_goal if by_points else kill_goal, "by_points": by_points,
 		"zones": zs, "cp": command_points, "result": result, "running": running,
 		"cp_rate": cp_rate, "held": held, "objective": obj,
 		"wave": wave, "left": _strike_left(), "destroyed": destroyed}

@@ -107,7 +107,7 @@ var _rates := Vector3.ZERO
 var _segs: Array = []
 var _flame: MeshInstance3D
 var _glow: OmniLight3D
-var _smoke: GPUParticles3D
+var _smoke: Puffs
 var _canopy: MeshInstance3D
 var _chute_t := 0.0
 var _snd: AudioStreamPlayer3D

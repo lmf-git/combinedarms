@@ -19,7 +19,9 @@ static func mark_at(mk: Variant) -> Vector3:
 
 ## The unit a mark is locked on, or null for a patch of ground.
 static func mark_unit(mk: Variant) -> Node3D:
-	if mk is Node3D and is_instance_valid(mk):
+	# (there first, and then what it is: asked the other way about, a unit
+	# destroyed since it was marked stopped the HUD and the map every frame)
+	if is_instance_valid(mk) and mk is Node3D:
 		return mk
 	return null
 
@@ -141,7 +143,7 @@ func fire_sam(world: Node, kd: Dictionary) -> bool:
 		return false
 	var tgt: Node3D = tk._ai_target
 	if not is_instance_valid(tgt):
-		tgt = _nearest_air()
+		tgt = tk.radar.best()
 	if not is_instance_valid(tgt):
 		_say("%s: nothing in the air to shoot at" % tk.display_name(), Sim.Ev.BAD)
 		return false
@@ -176,7 +178,7 @@ func fire_shorad(world: Node, kd: Dictionary) -> bool:
 	if tk.sam_left <= 0:
 		_say("%s: no missiles left" % tk.display_name(), Sim.Ev.BAD)
 		return false
-	var tgt: Node3D = tk._ai_target if is_instance_valid(tk._ai_target) else _nearest_air()
+	var tgt: Node3D = tk._ai_target if is_instance_valid(tk._ai_target) else tk.radar.best()
 	if not is_instance_valid(tgt):
 		_say("%s: nothing in the air to shoot at" % tk.display_name(), Sim.Ev.BAD)
 		return false
@@ -199,23 +201,6 @@ func fire_shorad(world: Node, kd: Dictionary) -> bool:
 	tk.store_released.emit(m)
 	_say("%s: missile away — %d left" % [tk.display_name(), tk.sam_left], Sim.Ev.GOOD)
 	return true
-
-## The nearest hostile aircraft this battery can see.
-func _nearest_air() -> Node3D:
-	var best: Node3D = null
-	var bd := 1e9
-	for n in tk.get_tree().get_nodes_in_group("hittable"):
-		if not is_instance_valid(n) or not (n is Aircraft):
-			continue
-		if ("team" in n) and n.team == tk.team:
-			continue
-		if n.has_method("is_alive") and not n.is_alive():
-			continue
-		var d: float = tk.global_position.distance_to((n as Node3D).global_position)
-		if d < bd:
-			bd = d
-			best = n as Node3D
-	return best
 
 ## Send one. A TEL does not need to be laid the way a gun does — the round is
 ## guided and will turn onto the bearing itself — so all this has to do is get
@@ -327,9 +312,8 @@ func _fire_icbm(world: Node, id: String, from: Vector3, mark: Vector3, rng: floa
 	var live: Array = []
 	for t in targets:
 		# a unit is followed; a patch of ground is where it was put
-		if t is Node:
-			if is_instance_valid(t):
-				live.append(t)
+		if mark_unit(t) != null:
+			live.append(t)
 		elif mark_at(t) != Vector3.INF:
 			live.append(mark_at(t))
 	if live.is_empty():

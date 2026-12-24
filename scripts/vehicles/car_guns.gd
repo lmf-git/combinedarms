@@ -174,9 +174,8 @@ func player_fire(held: bool, tapped: bool, delta: float) -> void:
 	# one hand, and the other on the wheel: worse than on his feet
 	var spread: float = float(g["hip"]) * 1.6 + absf(tank.speed) * 0.0007
 	var world: Node = tank.get_tree().current_scene
-	Firearm.fire(world, tank, tank.team, g, muzzle, dir, spread, 1.0, false, tank.linear_velocity)
-	Firearm.report(world, g, muzzle, true)
-	Effects.muzzle_flash(world, muzzle, dir, 0.6)
+	Firearm.fire(world, tank, tank.team, g, muzzle, dir, spread, 1.0, false, tank.linear_velocity,
+		_barrel(0))
 
 func _start_reload() -> void:
 	mags -= 1
@@ -253,9 +252,8 @@ func _rider(delta: float) -> void:
 	dir = (aim_at + off - muzzle).normalized()
 	_kick(1)
 	var world: Node = tank.get_tree().current_scene
-	Firearm.fire(world, tank, tank.team, g, muzzle, dir, spread, rider_dmg, false, tank.linear_velocity)
-	Firearm.report(world, g, muzzle, false)
-	Effects.muzzle_flash(world, muzzle, dir, 0.7)
+	Firearm.fire(world, tank, tank.team, g, muzzle, dir, spread, rider_dmg, false, tank.linear_velocity,
+		_barrel(1))
 
 func _vel_of(n: Node3D) -> Vector3:
 	if n is RigidBody3D:
@@ -298,7 +296,7 @@ func _pick_target() -> Node3D:
 			var at: Vector3 = pos[i] + Vector3(0, 1.0, 0)
 			if not _clear_from(1, (at - here).normalized()):
 				continue
-			if Obstacles.segment(here, at) < 1.0:
+			if not Firearm.can_see(here, at):
 				continue
 			best_d = d
 			best = n
@@ -489,9 +487,8 @@ func passenger_fire(held: bool, tapped: bool, delta: float) -> void:
 	p_shots += 1
 	var spread: float = float(g["hip"]) * 1.1 + absf(tank.speed) * 0.0005
 	var world: Node = tank.get_tree().current_scene
-	Firearm.fire(world, tank, tank.team, g, muzzle, dir, spread, 1.0, false, tank.linear_velocity)
-	Firearm.report(world, g, muzzle, true)
-	Effects.muzzle_flash(world, muzzle, dir, 0.8)
+	Firearm.fire(world, tank, tank.team, g, muzzle, dir, spread, 1.0, false, tank.linear_velocity,
+		_barrel(1))
 
 
 # ------------------------------------------------------------ in his hands
@@ -574,6 +571,11 @@ func _rig_muzzle(i: int) -> Vector3:
 	if r == null or not is_instance_valid(r):
 		return Vector3.INF
 	return r.muzzle_world()
+
+## What the flash of seat `i`'s weapon goes with: the weapon, where it is out,
+## and the car itself where there is none to be seen.
+func _barrel(i: int) -> Node3D:
+	return (_rigs[i] as CarArms).muzzle if _rig_muzzle(i) != Vector3.INF else tank as Node3D
 
 func _kick(i: int) -> void:
 	var r: CarArms = _rigs.get(i, null)

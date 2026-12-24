@@ -238,6 +238,9 @@ func dress_as(fig: Pilot) -> void:
 		and not fig._skin_joints.is_empty()
 	if sculpted:
 		_take_skin(fig, segs)
+	elif fig._far_on:
+		_take_far(fig, segs)
+		return
 	# a player's own head is hidden in first person; his body is not headless
 	var was: Array = []
 	for m in fig._head_meshes:
@@ -252,11 +255,121 @@ func dress_as(fig: Pilot) -> void:
 			if c is Node3D and not joints.has(c):
 				if sculpted and not (c as Node3D).visible:
 					continue
-				looks.append([(c as Node3D).duplicate(), (c as Node3D).global_transform])
+				var where: Transform3D = (c as Node3D).global_transform
+				var copy: Node3D = c if fig.leaving else c.duplicate()
+				if fig.leaving:
+					src.remove_child(copy)
+				looks.append([copy, where])
+				# his insides, with something done to them that was not drawn yet
+				if copy.has_meta(&"inside_due"):
+					copy.remove_meta(&"inside_due")
+					Insides.redraw(copy, inner_damage.get(String(copy.get_meta(&"inside_key")), []))
 		_posed[k] = {"xf": gx.orthonormalized(), "s": gx.basis.get_scale().y, "looks": looks}
-	for i in was.size():
-		if is_instance_valid(fig._head_meshes[i]):
-			(fig._head_meshes[i] as Node3D).visible = was[i]
+	# (one who is leaving has given his head away: it is the body's now, and shown)
+	if not fig.leaving:
+		for i in was.size():
+			if is_instance_valid(fig._head_meshes[i]):
+				(fig._head_meshes[i] as Node3D).visible = was[i]
+
+## For each of `joints` the limb it follows, and where it sits on it.
+static func _on_limbs(joints: Array, segs: Dictionary) -> Array:
+	var out: Array = []
+	var by_joint := {}
+	for k in segs:
+		by_joint[segs[k]] = k
+	for j in joints:
+		var n: Node = j
+		while n != null and not by_joint.has(n):
+			n = n.get_parent()
+		if n == null:
+			out.append(["", Transform3D.IDENTITY])
+			continue
+		var seg: Node3D = n
+		var off: Transform3D = seg.global_transform.orthonormalized().affine_inverse() * (j as Node3D).global_transform
+		out.append([by_joint[seg], off])
+	return out
+
+# ------------------------------------------------------------- from far off
+## Whoever fell a street away was one mesh when he did (`FarMan`), and goes on as
+## it, following his limbs. What he is made of was copied onto them for nobody to
+## see, half a hundred things to a body; it is written down instead, limb by limb
+## -- [where, mesh, paint, how far off it is drawn, its shadow], or [where,
+## picture, size] for a wound -- and hung on them if anybody does come near.
+var _far: FarMan = null
+var _far_map: Array = []
+var _hung := {}
+var _far_look := 0
+
+func _take_far(fig: Pilot, segs: Dictionary) -> void:
+	var joints: Array = segs.values()
+	for k in segs:
+		var gx: Transform3D = (segs[k] as Node3D).global_transform
+		var s: float = gx.basis.get_scale().y
+		_posed[k] = {"xf": gx.orthonormalized(), "s": s, "looks": []}
+		_hung[k] = []
+		_write_down(segs[k], Transform3D(Basis.from_scale(Vector3.ONE * s), Vector3.ZERO), joints, fig, _hung[k])
+	_far = fig.give_far()
+	_far_map = _on_limbs(_far._joints, segs)
+	_far.give(self)
+
+static func _write_down(n: Node3D, xf: Transform3D, joints: Array, fig: Pilot, out: Array) -> void:
+	for c in n.get_children():
+		var d := c as Node3D
+		# (his own head is hidden from a player; his body is not headless. His
+		# insides are put in him again if he is looked at: `open_up`)
+		if d == null or joints.has(d) or fig._head_sculpt.has(d) or d.has_meta(&"inside_key") \
+				or not (d.visible or fig._head_meshes.has(d)):
+			continue
+		var at: Transform3D = xf * d.transform
+		var mi := d as MeshInstance3D
+		if mi != null and mi.mesh != null:
+			out.append([at, mi.mesh, mi.material_override, mi.visibility_range_end, mi.cast_shadow])
+		elif d is Decal:
+			out.append([at, (d as Decal).texture_albedo, (d as Decal).size])
+		_write_down(d, at, joints, fig, out)
+
+func _far_tick(still: bool) -> void:
+	_far_look -= 1
+	if _far_look <= 0 or FarModel.racked_up():
+		_far_look = 12 + (get_instance_id() % 7)
+		var cam: Camera3D = get_viewport().get_camera_3d()
+		var core: Variant = bodies.get("pelvis", bodies.get("torso"))
+		if cam != null and is_instance_valid(core) \
+				and Pilot.looks_off(self, (core as Node3D).global_position, cam) < Pilot.SKIN_NEAR:
+			_come_near()
+			return
+	elif still and _laid:
+		return
+	_far.pose_fallen(bodies, _far_map)
+
+## Whether every limb of him has come to rest.
+func _at_rest() -> bool:
+	for b in bodies.values():
+		if is_instance_valid(b) and not (b as RigidBody3D).sleeping:
+			return false
+	return true
+
+func _come_near() -> void:
+	for k in _hung:
+		var b: Variant = bodies.get(k)
+		if not is_instance_valid(b):
+			continue
+		for e: Array in _hung[k]:
+			if e.size() == 3:
+				Wounds.put(self, b, e[1], e[2]).transform = e[0]
+				continue
+			var mi := MeshKit.mi(e[1], "Bit")
+			mi.material_override = e[2]
+			mi.transform = e[0]
+			mi.visibility_range_end = e[3]
+			mi.cast_shadow = e[4]
+			(b as Node3D).add_child(mi)
+	_hung.clear()
+	if _opened:
+		_opened = false
+		open_up()
+	_far.leave()
+	_far = null
 
 ## His sculpted body, taken from him (`dress_as`), and for each bone the limb
 ## it follows and where it sits on it.
@@ -264,41 +377,30 @@ var _sk: Skeleton3D = null
 var _sk_map: Array = []
 
 func _take_skin(fig: Pilot, segs: Dictionary) -> void:
-	var by_joint := {}
-	for k in segs:
-		by_joint[segs[k]] = k
 	var gx: Transform3D = fig._skel.global_transform
-	for j in fig._skin_joints:
-		var n: Node = j
-		while n != null and not by_joint.has(n):
-			n = n.get_parent()
-		if n == null:
-			_sk_map.append(["", Transform3D.IDENTITY])
-			continue
-		var seg: Node3D = n
-		var off: Transform3D = seg.global_transform.orthonormalized().affine_inverse() * (j as Node3D).global_transform
-		_sk_map.append([by_joint[seg], off])
+	_sk_map = _on_limbs(fig._skin_joints, segs)
 	_sk = fig._skel
 	fig._skel = null
 	fig._skinned = false
-	_keep_for_sculpt(fig)
-	# a hole not yet carved when he fell (the round that killed him, most
-	# likely): carved now, into the body he fell with
-	if fig._resculpt or fig._sc_task >= 0:
-		resculpt()
+	holes = fig.holes.duplicate(true)
+	_sitting = fig._sitting
+	fig._sitting = null
+	fig._hands_sculpted = false
+	if _sitting != null:
+		_sitting.holes = holes
+		# a hole not yet carved when he fell (the round that killed him, most
+		# likely): carved now, into the body he fell with
+		if fig._resculpt:
+			resculpt()
 	_sk.get_parent().remove_child(_sk)
 	_sk.top_level = true
 	_sk.transform = gx
 	add_child(_sk)
 
-var _rs_task := -1
-var _rs_out: Array = []
-var _rs_mat: Material = null
-## Wanted again once the sculpt under way is done (rounds came while it ran).
-var _rs_again := false
-## What sculpting him again wants, taken as he fell (`BodySculpt.
-## body_shapes_of`): nothing of the figure itself, which is gone.
-var _rs := {}
+## What he is sculpted from, his from when he was on his feet (`Pilot`); and whether
+## he is wanted again once what is under way is done (rounds came while it ran).
+var _sitting: Sitting = null
+var _sculpt_again := false
 
 ## The holes in him (`Wounds`), as `Pilot.holes`; and the marks on him.
 var holes: Array = []
@@ -315,81 +417,28 @@ func refresh_insides(key: String) -> void:
 	if _opened:
 		Insides.redraw(Insides.find(self, key), inner_damage.get(key, []))
 
-func _keep_for_sculpt(fig: Pilot) -> void:
-	if not BodySculpt.available() or fig.civilian_look.is_empty():
-		return
-	var l: Dictionary = fig.civilian_look
-	holes = fig.holes.duplicate(true)
-	_rs = {"l": l, "rest": BodySculpt.rest_pose(fig), "lost": fig.lost.duplicate(), "bones": BodySculpt.bone_names(fig),
-		"dead": fig._dead > 0.0, "hair_on": not bool(l.get("helmet", false)) and String(l["hat"]) != "helmet"}
-	_rs_mat = Flesh.body(fig._dead, fig.near_fade)
-
-## Sculpted again, with the holes in him now; on a worker.
+## Sculpted again, with the holes in him now.
 func resculpt() -> void:
-	if _rs.is_empty():
-		return
-	if _rs_task >= 0:
-		_rs_again = true
-		return
-	var l: Dictionary = _rs["l"]
-	var rest: Array = _rs["rest"]
-	var lost_now: Dictionary = _rs["lost"]
-	var bones: Array = _rs["bones"]
-	var holes_now: Array = holes.duplicate(true)
-	var box: AABB = BodySculpt.bounds(rest)
-	var dead: bool = _rs["dead"]
-	var hair_on: bool = _rs["hair_on"]
-	var head_holes: Array = []
-	for h in holes_now:
-		if h[0] == "head":
-			head_holes.append(h)
-	_rs_out = []
-	var out: Array = _rs_out
-	_rs_task = WorkerThreadPool.add_task(func() -> void:
-		var shapes: PackedFloat32Array = BodySculpt.body_shapes_of(l, rest, lost_now, holes_now, bones)
-		out.append(BodySculpt.mesh(shapes, box))
-		out.append(BodySculpt.head_meshes(l, dead, hair_on, head_holes))
-		out.append(BodySculpt.garment_meshes(BodySculpt.garment_jobs_of(shapes, l, rest))))
+	_sculpt_again = sculpting()
+	if _sitting != null and not _sculpt_again:
+		_sitting.begin()
 
-## The body sculpted again, put in place of the one he fell with: its hands
-## kept (no hole is carved in them), the body and his clothes new.
-func _resculpt_done() -> void:
-	WorkerThreadPool.wait_for_task_completion(_rs_task)
-	_rs_task = -1
-	if not is_instance_valid(_sk) or _rs_out.size() < 3:
-		_rs_out.clear()
-		return
-	var body_m: Array = _rs_out[0]
-	if body_m.size() >= 8:
-		var mi: MeshInstance3D = null
-		for c in _sk.get_children():
-			if c is MeshInstance3D:
-				mi = c
-		if mi != null:
-			var old: Mesh = mi.mesh
-			var hand_n: int = int(mi.get_meta(&"hand_n", 0))
-			var im := ImporterMesh.new()
-			im.add_surface(Mesh.PRIMITIVE_TRIANGLES, BodySculpt._surface(body_m), [], {}, _rs_mat)
-			if old != null:
-				for i in range(1, mini(1 + hand_n, old.get_surface_count())):
-					im.add_surface(Mesh.PRIMITIVE_TRIANGLES, old.surface_get_arrays(i), [], {}, _rs_mat)
-			for gm in _rs_out[2]:
-				if (gm as Array).size() >= 8:
-					im.add_surface(Mesh.PRIMITIVE_TRIANGLES, BodySculpt._surface(gm), [], {}, _rs_mat)
-			im.generate_lods(25.0, 60.0, [])
-			mi.mesh = im.get_mesh()
-	# and the head: its face and hair, where they lie on him now
-	var hm2: Array = _rs_out[1]
-	for n in find_children("Sculpt*", "MeshInstance3D", true, false):
-		var idx: int = ["SculptFace", "SculptHair", "SculptBeard"].find(String(n.name))
-		if idx >= 0 and idx < hm2.size():
-			var nm: MeshInstance3D = BodySculpt.plain(hm2[idx], _rs_mat)
-			if nm != null:
-				(n as MeshInstance3D).mesh = nm.mesh
-				nm.free()
-	_rs_out.clear()
-	if _rs_again:
-		_rs_again = false
+## Whether some of him is being sculpted now.
+func sculpting() -> bool:
+	return _sitting != null and _sitting.busy()
+
+## What has been carved in him since, in place of what he fell with. Not his hands:
+## no hole is carved in them.
+func _put_on(made: Array) -> void:
+	if is_instance_valid(_sk) and made[Sitting.BODY] != null:
+		BodySculpt.hang(_sk, Sitting.NAMES[Sitting.BODY], made[Sitting.BODY])
+	# and his head, where it lies now
+	if made[Sitting.FACE] != null:
+		for n in find_children("Sculpt*", "MeshInstance3D", true, false):
+			var i: int = Sitting.NAMES.find(String(n.name))
+			if i >= 0 and made[i] != null:
+				(n as MeshInstance3D).mesh = made[i]
+	if _sculpt_again:
 		resculpt()
 
 # ------------------------------------------------------------ shot, lying
@@ -441,6 +490,19 @@ func wound(k: String, at: Vector3, dir: Vector3, power: float, pellet: bool, thr
 	Insides.damage(self, path, power)
 	return path
 
+## Where a round going `dir`, and taken to be into him at `at`, breaks his skin, as he
+## lies there (`Pilot.skin_met`).
+func skin_met(at: Vector3, dir: Vector3) -> Vector3:
+	if _sitting == null or _sk_map.size() != _sitting.rest.size():
+		return at
+	var now: Array = []
+	for e: Array in _sk_map:
+		var b: Variant = bodies.get(e[0])
+		# (a limb he no longer has, out of the way)
+		now.append((b as Node3D).global_transform * (e[1] as Transform3D) if is_instance_valid(b)
+			else Transform3D(Basis(), at + Vector3(0, 1000, 0)))
+	return _sitting.skin_met(now, at - dir * 0.25, at + dir * 0.6)
+
 ## Opened up: his insides put in, on each limb, at his size.
 func open_up() -> void:
 	if _opened:
@@ -456,11 +518,6 @@ func open_up() -> void:
 		hold.scale = Vector3.ONE * sc
 		(bodies[k] as Node3D).add_child(hold)
 		Insides.put(hold, String(sg[0]), int(sg[1]), _hs if sg[0] == "hips" else _ts, inner_damage.get("%s%d" % [sg[0], sg[1]], []))
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_PREDELETE and _rs_task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_rs_task)
-		_rs_task = -1
 
 ## The sculpted body's bones to where the limbs are.
 func _pose_skin() -> void:
@@ -480,9 +537,24 @@ func _pose_skin() -> void:
 		_sk.set_bone_pose_scale(i, xf.basis.get_scale())
 
 func _process(_delta: float) -> void:
-	if _rs_task >= 0 and WorkerThreadPool.is_task_completed(_rs_task):
-		_resculpt_done()
-	_pose_skin()
+	var upto: int = Obstacles.edit_base + Obstacles.edits.size()
+	if _seen != upto:
+		_look_under(upto)
+	if sculpting():
+		var made: Array = _sitting.take()
+		if not made.is_empty():
+			_put_on(made)
+	if _far == null and _sk == null:
+		return
+	# (once more when he has come to rest, and then not until he stirs)
+	var still: bool = _at_rest()
+	if _far != null:
+		_far_tick(still)
+	elif not (still and _laid):
+		_pose_skin()
+	_laid = still
+
+var _laid := false
 
 ## Is limb `k` gone? A forearm goes with its arm and a shin with its leg.
 func _gone(k: String) -> bool:
@@ -654,9 +726,14 @@ func _ready() -> void:
 	else:
 		_build_boxes(xf, vel)
 	_unstick_all()
+	var core: Variant = bodies.get("pelvis", bodies.get("torso"))
+	if core != null:
+		(core as RigidBody3D).sleeping_state_changed.connect(_stirred.bind(core))
 	# drawn from where the limbs were put, not slid there from wherever they
 	# were made: an X-ray following him (`WoundView`) snapped with them
 	reset_physics_interpolation()
+	if _far != null:
+		_far.pose_fallen(bodies, _far_map)
 
 ## Carried by a ship under way, lying on her deck: every limb with her, and
 ## the floor under him.
@@ -666,6 +743,7 @@ func frame_shift(xf: Transform3D) -> void:
 			(b as Node3D).global_transform = xf * (b as Node3D).global_transform
 	if is_instance_valid(_patch):
 		_patch.global_transform = xf * _patch.global_transform
+	_laid = false
 
 ## Laid out as boxes in his colours, standing as he stood: crew thrown from a
 ## wreck, who have no figure to take the pose of.
@@ -744,8 +822,9 @@ static var no_unstick := false
 func _unstick_all() -> void:
 	if no_unstick:
 		return
-	_unstick_from(Obstacles.near_pool)
+	_unstick_from(Obstacles.bodies_near(global_position, 3.0))
 	# the other dead, where his limbs start inside theirs
+	var mids := {}
 	for x in live:
 		if x == self or not is_instance_valid(x):
 			continue
@@ -753,12 +832,12 @@ func _unstick_all() -> void:
 		var oc: Node3D = o.bodies.get("pelvis", o.bodies.get("torso", null))
 		if oc == null or not is_instance_valid(oc) or oc.global_position.distance_to(global_position) > 3.0:
 			continue
-		for k in bodies:
-			var b: RigidBody3D = bodies[k]
-			for k2 in o.bodies:
-				var b2: RigidBody3D = o.bodies[k2]
-				if is_instance_valid(b) and is_instance_valid(b2) \
-						and _mid(b).distance_to(_mid(b2)) < 0.5:
+		if mids.is_empty():
+			mids = _mids()
+		var theirs: Dictionary = o._mids()
+		for b: RigidBody3D in mids:
+			for b2: RigidBody3D in theirs:
+				if (mids[b] as Vector3).distance_to(theirs[b2]) < 0.5:
 					b.add_collision_exception_with(b2)
 
 ## Where the middle of limb `b`'s box is.
@@ -766,30 +845,55 @@ static func _mid(b: RigidBody3D) -> Vector3:
 	var box: AABB = _box_of(b)
 	return b.global_transform * box.get_center()
 
+## The middles of his limbs, by limb.
+func _mids() -> Dictionary:
+	var out := {}
+	for b: Variant in bodies.values():
+		if is_instance_valid(b):
+			out[b] = _mid(b)
+	return out
+
+## The boxes he is let through: some of him was inside them when they were put up.
+var _through: Array = []
+## No limb of him is further than this from the middle of him, in metres.
+const SPREAD := 2.0
+
+## `pool`: bodies that stand for boxes, any of which may have stood for another
+## before.
 func _unstick_from(pool: Array) -> void:
+	var mids := {}
+	var mid := Vector3.ZERO
 	for sb in pool:
 		if not is_instance_valid(sb):
 			continue
 		var st: StaticBody3D = sb
-		var cs := st.get_child(0) as CollisionShape3D if st.get_child_count() > 0 else null
-		if cs == null or not (cs.shape is BoxShape3D):
+		if mids.is_empty():
+			mids = _mids()
+			if mids.is_empty():
+				return
+			mid = mids.values()[0]
+		if _through.has(st):
+			_through.erase(st)
+			for b: RigidBody3D in mids:
+				b.remove_collision_exception_with(st)
+		if st.process_mode == Node.PROCESS_MODE_DISABLED:
 			continue
-		var on: bool = st.process_mode != Node.PROCESS_MODE_DISABLED
-		var inv: Transform3D = (st.global_transform * Transform3D(Basis(), cs.position)).affine_inverse()
+		var cs := st.get_child(0) as CollisionShape3D
 		var h: Vector3 = (cs.shape as BoxShape3D).size * 0.5 + Vector3.ONE * 0.04
-		for k in bodies:
-			var b: RigidBody3D = bodies[k]
-			if not is_instance_valid(b):
-				continue
-			b.remove_collision_exception_with(st)
-			if not on:
-				continue
-			var l: Vector3 = inv * _mid(b)
-			if absf(l.x) < h.x and absf(l.y) < h.y and absf(l.z) < h.z:
+		var inv: Transform3D = (st.transform * Transform3D(Basis(), cs.position)).affine_inverse()
+		var m: Vector3 = (inv * mid).abs() - h
+		if maxf(m.x, maxf(m.y, m.z)) > SPREAD:
+			continue
+		for b: RigidBody3D in mids:
+			var l: Vector3 = (inv * (mids[b] as Vector3)).abs()
+			if l.x < h.x and l.y < h.y and l.z < h.z:
 				b.add_collision_exception_with(st)
+				if not _through.has(st):
+					_through.append(st)
 
-## The pool of boxes has been moved (`Obstacles.follow`): every body is let
-## through any that came down round it, and stops against the rest.
+## Bodies that stand for boxes have been put up, moved or put away (`Obstacles.
+## follow`): everybody lying there is let through any that came down round him, and
+## stops against the rest.
 static func unstick(pool: Array) -> void:
 	if no_unstick:
 		return
@@ -841,7 +945,7 @@ func _enter_tree() -> void:
 	if is_inside_tree() and not has_meta("timed"):
 		set_meta("timed", true)
 		get_tree().create_timer(2.2, false).timeout.connect(_bleed)
-		get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+		get_tree().create_timer(maxf(life, 0.05), false, true).timeout.connect(queue_free)
 
 func _exit_tree() -> void:
 	live.erase(self)
@@ -852,20 +956,43 @@ func _exit_tree() -> void:
 ## and a grenade as if he were not there.
 static var live: Array = []
 
+## Where the trunk of each of them is, and whose it is, looked at once a tick:
+## every round in the air asks which of them are in its way.
+static var _cores := PackedVector3Array()
+static var _core_of: Array = []
+static var _cores_tick := -1
+
+static func _look_where() -> void:
+	var tick := Engine.get_physics_frames()
+	if tick == _cores_tick:
+		return
+	_cores_tick = tick
+	_cores.clear()
+	_core_of.clear()
+	for r in live:
+		if not is_instance_valid(r) or not r.is_inside_tree():
+			continue
+		var core: Variant = r.bodies.get("torso", r.bodies.get("pelvis", null))
+		if core != null and is_instance_valid(core):
+			_cores.append((core as Node3D).global_position)
+			_core_of.append(r)
+
+## Where the trunks of them all are, this tick.
+static func cores() -> PackedVector3Array:
+	_look_where()
+	return _cores
+
 ## The first limb of any body on the segment `from`-`to`: [t, body, limb]
 ## with t along the segment, or [] for none.
 static func ray(from: Vector3, to: Vector3) -> Array:
 	var best: Array = []
 	var best_t := INF
-	var mid: Vector3 = (from + to) * 0.5
-	var reach: float = from.distance_to(to) * 0.5 + 2.5
-	for r in live:
-		if not is_instance_valid(r) or not r.is_inside_tree():
+	_look_where()
+	for i in Sim.native.within(_cores, PackedInt32Array(), 0, (from + to) * 0.5,
+			from.distance_to(to) * 0.5 + 2.5, -1):
+		if not is_instance_valid(_core_of[i]):
 			continue
-		var rd: Ragdoll = r
-		var core: Node3D = rd.bodies.get("torso", rd.bodies.get("pelvis", null))
-		if core == null or not is_instance_valid(core) or core.global_position.distance_to(mid) > reach:
-			continue
+		var rd: Ragdoll = _core_of[i]
 		for k in rd.bodies:
 			var b: RigidBody3D = rd.bodies[k]
 			if not is_instance_valid(b):
@@ -885,7 +1012,14 @@ static func ray(from: Vector3, to: Vector3) -> Array:
 				best = [t, rd, k]
 	return best
 
+## The box limb `b` is to a round, about its own middle: kept on it, once it has
+## been found.
 static func _box_of(b: RigidBody3D) -> AABB:
+	if not b.has_meta(&"box"):
+		b.set_meta(&"box", _shape_of(b))
+	return b.get_meta(&"box")
+
+static func _shape_of(b: RigidBody3D) -> AABB:
 	for c in b.get_children():
 		var cs := c as CollisionShape3D
 		if cs == null or cs.shape == null:
@@ -984,9 +1118,59 @@ func _physics_process(delta: float) -> void:
 		_refloor()
 	else:
 		_quiet += 1
-	# still for half a second and nothing holding him: nothing to do per step
-	if _quiet > 30 and _tame_t <= 0.0:
+	# Still, and nothing holding him: put to sleep, all of him, until something
+	# wakes him. The engine never did it of itself: his joints are soft, there is
+	# always an elbow or an ankle working against one of them, and with a dozen
+	# dead in the street nine in ten of the bodies it was working out in the whole
+	# world were theirs, for as long as they lay there. (Longer about it when he is
+	# up off the floor: he may be on his way over.)
+	if _quiet > (30 if _lying() else 120) and _tame_t <= 0.0:
+		for n in bodies:
+			var o: RigidBody3D = bodies[n]
+			if is_instance_valid(o):
+				o.sleeping = true
 		set_physics_process(false)
+
+## Up to which of `Obstacles.edits` he has looked whether he still lies on something.
+var _seen := -1
+
+## Something has been knocked down or put up somewhere. If it was what he lay on he
+## is let go, and comes down on whatever is under it: the dead of an upper storey
+## hung in the air where its floor had been, on the patch laid for each of them.
+func _look_under(upto: int) -> void:
+	var from: int = Obstacles.edits.size() if _seen < 0 else maxi(_seen - Obstacles.edit_base, 0)
+	_seen = upto
+	var core: Variant = bodies.get("pelvis", bodies.get("torso"))
+	if not is_instance_valid(core) or not is_instance_valid(_patch):
+		return
+	var p: Vector3 = (core as Node3D).global_position
+	for i in range(from, Obstacles.edits.size()):
+		if (Obstacles.edits[i] as Rect2).grow(0.3).has_point(Vector2(p.x, p.z)):
+			if (_patch.global_position + _patch.global_basis.y * 20.0).y - _under(p.x, p.z, p.y + 0.3) > 0.1:
+				_let_fall()
+			return
+
+func _let_fall() -> void:
+	for b: Variant in bodies.values():
+		if is_instance_valid(b):
+			(b as RigidBody3D).sleeping = false
+	_quiet = 0
+	_refloor()
+	set_physics_process(true)
+
+## Whether the middle of him is down on what is under him.
+func _lying() -> bool:
+	var core: Variant = bodies.get("pelvis", bodies.get("torso"))
+	if not is_instance_valid(core):
+		return true
+	var p: Vector3 = (core as Node3D).global_position
+	return p.y - _under(p.x, p.z, p.y + 0.3) < 0.5
+
+## Woken: a car into him, or what he lay on gone from under him.
+func _stirred(b: RigidBody3D) -> void:
+	if is_inside_tree() and not b.sleeping and not is_physics_processing():
+		_quiet = 0
+		set_physics_process(true)
 
 ## What he would lie on at `x`, `z`: the ground, the sea, or the floor of a
 ## building under `y`.

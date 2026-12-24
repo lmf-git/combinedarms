@@ -127,7 +127,7 @@ var _hull_mi: MeshInstance3D
 var _fore: Node3D
 var _aft: Node3D
 var _broken := false
-var _wreck_fire: GPUParticles3D
+var _wreck_fire: Puffs
 var _wreck_smoke: Node3D
 var _vls_deck: Node3D
 var _vls_muzzle := Vector3(0, 6, -20)
@@ -137,7 +137,7 @@ var alive := true
 var heading := 0.0
 var speed := 0.0
 var _t := 0.0
-var _wake: GPUParticles3D
+var _wake: Puffs
 
 ## Ships that nobody is conning fight for themselves.
 var ai := true
@@ -330,8 +330,8 @@ var list_ang := 0.0               # roll from the free surface, radians
 var crew := 1.0                   # fraction of the party still fighting
 var _hit_ago := 99.0              # seconds since the last hit
 var _sinking := -1.0              # >= 0 once she is going down
-var _fire_fx: GPUParticles3D
-var _flood_fx: GPUParticles3D
+var _fire_fx: Puffs
+var _flood_fx: Puffs
 var list_side := 1.0              # which way the free surface took her
 var ghost := false                # posed by the network, not simulated here
 var fleet_idx := -1               # position in the fleet plan; the net key
@@ -1166,7 +1166,7 @@ func fire_gun() -> bool:
 	get_tree().current_scene.add_child(shell)
 	shell.global_position = muzzle
 	Effects.muzzle_flash(get_tree().current_scene, muzzle,
-		Vector3(sin(aim_yaw), 0, -cos(aim_yaw)), 3.2)
+		Vector3(sin(aim_yaw), 0, -cos(aim_yaw)), 3.2, self)
 	if Sim.net != null and Sim.net.active and Sim.net.is_host and fleet_idx >= 0:
 		Sim.net.ships.share_shot(fleet_idx, aim_yaw, aim_pitch)
 	return true
@@ -1190,7 +1190,7 @@ func show_shot(yaw: float, pitch: float) -> void:
 	var muzzle: Vector3 = _gun.global_position + Vector3(0, 1.0, 0) \
 		+ Vector3(sin(yaw), 0, -cos(yaw)) * 4.0
 	Effects.muzzle_flash(get_tree().current_scene, muzzle,
-		Vector3(sin(yaw), 0, -cos(yaw)), 3.2)
+		Vector3(sin(yaw), 0, -cos(yaw)), 3.2, self)
 	var shell := GunShell.new()
 	shell.drag = SHELL_DRAG
 	shell.vel = Vector3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)) * 820.0

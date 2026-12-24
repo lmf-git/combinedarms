@@ -34,7 +34,7 @@ func aim(from: Vector3, dir: Vector3) -> void:
 		return
 	dir = dir.normalized()
 	var to: Vector3 = from + dir * REACH
-	var f: float = Obstacles.segment(from, to)
+	var f: float = Furnish.segment(from, to)
 	to = from + (to - from) * f
 	to = _ground_cut(from, to)
 	_from = from

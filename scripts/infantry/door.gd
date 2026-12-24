@@ -34,6 +34,8 @@ var width := 1.0
 var height := 2.2
 var box := -1
 var _leaves: Array = []           # [pivot, hinge sign, leaf centre in pivot, leaf size]
+## Whether its leaves throw a shadow just now: see `_look_at_wall`.
+var _shades := true
 var _angle := 0.0
 var _target := 0.0
 var _rate := OPEN_RATE
@@ -84,12 +86,18 @@ func _build() -> void:
 		var kt := MeshKit.begin()
 		MeshKit.box(kt, Vector3(0.05, 0.05, THICK + 0.12),
 			Vector3(-hinge * (leaf_w - 0.1), 1.0, 0.0))
-		pivot.add_child(MeshKit.mi(MeshKit.finish(kt, _mat_dark), "Handle"))
+		var knob := MeshKit.mi(MeshKit.finish(kt, _mat_dark), "Handle")
+		knob.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		knob.visibility_range_end = 90.0
+		pivot.add_child(knob)
 		_leaves.append([pivot, hinge, Vector3(cx, height * 0.5, 0.0),
 			Vector3(leaf_w, height, THICK + 0.02)])
 	var xf := global_transform
 	var yaw: float = atan2(-xf.basis.z.x, -xf.basis.z.z)
 	box = Obstacles.add_box(xf.origin, width * 0.5, height, THICK * 0.5 + 0.04, yaw)
+	Obstacles.set_door(box)
+	# (a few centimetres of wood, to a round: it was as much masonry)
+	Obstacles.set_light(box)
 	by_box[box] = self
 	all.append(self)
 
@@ -156,7 +164,7 @@ static func shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 		var w: Array = door._where()
 		if not w.is_empty():
 			var inv: Transform3D = door.global_transform.affine_inverse()
-			DamageSync.push(["d", w[0], w[1], inv * at, inv.basis * dir, dmg])
+			DamageSync.push(["d", w[0], w[1], w[2], inv * at, inv.basis * dir, dmg])
 	door._hit(at, dir, dmg)
 	return true
 
@@ -262,6 +270,7 @@ func _split(l: Array) -> void:
 			MeshKit.box(st, Vector3(bw - 0.004, bh - 0.004, THICK + (0.02 if r in [1, 4] else 0.0)), j)
 			var mi := MeshKit.mi(MeshKit.finish(st, _mat), "Board")
 			mi.position = mid
+			mi.cast_shadow = _shadow()
 			pivot.add_child(mi)
 			boards.append([mi, true, BOARD_HP, mid, Vector3(bw, bh, THICK)])
 	l.append(boards)
@@ -364,31 +373,51 @@ func remove_quietly() -> void:
 
 func _ready() -> void:
 	set_physics_process(false)
-	_probe_t = randf_range(1.5, 2.5)
 
-## The wall it hangs in, beside the opening: once that has been seen standing
-## and then is not, the building has come down round it and so does the door.
-var _probe_t := 2.0
-var _wall_seen := false
+## The wall it hangs in, beside the opening, as it has been seen standing: 1, on
+## its -x side, and 2, on the other. Once what a leaf hangs on is not there any
+## more, nor is the door; nor when there is none left on either side.
+var _wall_seen := 0
 
-func _process(delta: float) -> void:
-	_probe_t -= delta
-	if _probe_t > 0.0:
+func _look_at_wall() -> void:
+	if state == GONE:
 		return
-	_probe_t = 1.0
-	var stood := false
-	for sx in [-1.0, 1.0]:
-		var q: Vector3 = global_transform * Vector3(sx * (width * 0.5 + 0.3), 1.2, 0.0)
+	# Shut, its shadow is what keeps the sun off the floor behind it, for whoever
+	# is near enough to see that floor. Every door in the town threw one, and they
+	# were a third of all there was to draw into the sun's shadows.
+	var shades: bool = Effects.px(global_position, height) > 24.0
+	if shades != _shades:
+		_shades = shades
+		for l in _leaves:
+			if is_instance_valid(l[0]):
+				for c in (l[0] as Node).get_children():
+					if c.name != "Handle":
+						(c as GeometryInstance3D).cast_shadow = _shadow()
+	var stands := 0
+	for side: int in [1, 2]:
+		var q: Vector3 = global_transform * Vector3((width * 0.5 + 0.3) * (-1.0 if side == 1 else 1.0), 1.2, 0.0)
 		if Obstacles.hit(q, 0.05) >= 0:
-			stood = true
-			break
-	if stood:
-		_wall_seen = true
-	elif _wall_seen:
+			stands |= side
+	var hung_on: int = 3 if _leaves.size() > 1 else 1
+	if _wall_seen & ~stands & hung_on != 0 or (_wall_seen != 0 and stands == 0):
 		smash(Vector3(0, -1.0, 0))
-	elif state != SHUT:
-		# never had a wall to check against, and nothing to stand in the way of
-		set_process(false)
+	_wall_seen |= stands
+
+func _shadow() -> GeometryInstance3D.ShadowCastingSetting:
+	return GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _shades else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+static var _looks := 0.0
+static var _next := 0
+
+## Every door's wall looked at about once a second, a few of them a frame. Each
+## had a clock of its own to say when, and there are five hundred doors in a
+## town: five hundred clocks wound every frame to look at eight walls.
+static func look_round(delta: float) -> void:
+	_looks = minf(_looks + delta * float(all.size()), float(all.size()))
+	while _looks >= 1.0:
+		_looks -= 1.0
+		_next = (_next + 1) % all.size()
+		(all[_next] as Door)._look_at_wall()
 
 func _physics_process(delta: float) -> void:
 	_angle = move_toward(_angle, _target, _rate * delta)
@@ -429,8 +458,16 @@ static func facing(at: Vector3, dir: Vector3, reach := 1.6) -> Door:
 			best = door
 	return best
 
+## The last blast the doors were asked about: the tick, where, and how far it
+## reaches. Every building near it asks, and there are five hundred doors in a town.
+static var _asked := [-1, Vector3.ZERO, 0.0]
+
 ## Every door within `r` of a blast is off its hinges.
 static func blast(at: Vector3, r: float) -> void:
+	var tick: int = Engine.get_physics_frames()
+	if int(_asked[0]) == tick and (_asked[1] as Vector3) == at and float(_asked[2]) >= r:
+		return
+	_asked = [tick, at, r]
 	for d in all.duplicate():
 		var door: Door = d
 		if is_instance_valid(door) and door.state != GONE \

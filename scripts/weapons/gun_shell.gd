@@ -27,6 +27,12 @@ var shooter: Node = null
 var team := 0
 var life := 140.0          # artillery arcs can be a minute in the air
 var arm_dist := 12.0       # fuse arming distance: see _physics_process
+## Out of a gun laid straight at what it is to hit, not lobbed over its own side: what stands
+## before the muzzle is hit, however near. (It went through the wall ten metres in front of
+## a tank and off in the street behind it.)
+var direct := false
+## What it went off on, or -1.
+var _met := -1
 var rocket := false        # launcher round: drawn as one, and pointed
 var _flown := 0.0
 var _ground_in := 0.0      # seconds before the ground is worth asking about
@@ -44,29 +50,10 @@ func _ready() -> void:
 	if rocket:
 		# a launcher round is a metre and a half of motor, and it is meant to
 		# be watched off the rails: body, nose and a burning throat
-		var body := CapsuleMesh.new()
-		body.radius = 0.16
-		body.height = 2.6
-		body.radial_segments = 8
-		body.rings = 2
-		var bm := StandardMaterial3D.new()
-		bm.albedo_color = Color(0.30, 0.31, 0.33)
-		bm.metallic = 0.5
-		bm.roughness = 0.55
-		body.material = bm
-		mi.mesh = body
+		mi.mesh = motor()
 		mi.rotation.x = deg_to_rad(90.0)     # capsule is built along Y
 		var flame := MeshInstance3D.new()
-		var fm := SphereMesh.new()
-		fm.radius = 0.30
-		fm.height = 1.5
-		fm.radial_segments = 8
-		fm.rings = 3
-		var em := StandardMaterial3D.new()
-		em.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		em.albedo_color = Color(1.0, 0.72, 0.30)
-		fm.material = em
-		flame.mesh = fm
+		flame.mesh = throat()
 		flame.position = Vector3(0, 0, 1.5)
 		flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(flame)
@@ -77,16 +64,7 @@ func _ready() -> void:
 			trail.emitting = true
 			add_child(trail)
 	else:
-		var sm := SphereMesh.new()
-		sm.radius = 0.35
-		sm.height = 0.7
-		sm.radial_segments = 6
-		sm.rings = 3
-		var m := StandardMaterial3D.new()
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.albedo_color = Color(1.0, 0.75, 0.35)
-		sm.material = m
-		mi.mesh = sm
+		mi.mesh = ball()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	# The arc it flies, drawn: grey behind a rocket, a hot thread behind a
@@ -97,6 +75,36 @@ func _ready() -> void:
 		add_child(rb)
 		_ribbon = rb
 	reset_physics_interpolation()
+
+## A shell, a rocket's body and the burning throat of it: the same for all of them.
+static func ball() -> Mesh:
+	return _hot(&"shell", 0.35, 0.7, 6, Color(1.0, 0.75, 0.35))
+
+static func throat() -> Mesh:
+	return _hot(&"rocket throat", 0.30, 1.5, 8, Color(1.0, 0.72, 0.30))
+
+static func _hot(what: StringName, r: float, long: float, around: int, col: Color) -> Mesh:
+	return MeshKit.once(what, func() -> Mesh:
+		var sm := SphereMesh.new()
+		sm.radius = r
+		sm.height = long
+		sm.radial_segments = around
+		sm.rings = 3
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = col
+		sm.material = m
+		return sm)
+
+static func motor() -> Mesh:
+	return MeshKit.once(&"rocket motor", func() -> Mesh:
+		var body := CapsuleMesh.new()
+		body.radius = 0.16
+		body.height = 2.6
+		body.radial_segments = 8
+		body.rings = 2
+		body.material = MeshKit.mat(Color(0.30, 0.31, 0.33), 0.55, 0.5)
+		return body)
 
 ## The ribbon starts where the round does. Whoever makes one puts it in the
 ## tree first and at the muzzle second, and a strip begun in between runs
@@ -128,7 +136,7 @@ func _fly(delta: float) -> void:
 	# A fuse does not arm at the muzzle. Without this a howitzer parked in a
 	# line of vehicles detonated its own round nine metres out, on the tank
 	# standing beside it, every single time it fired.
-	if _flown < arm_dist:
+	if _flown < arm_dist and not direct:
 		return
 	# Against the shared picture of what can be hit, and only what the step
 	# could reach is asked anything: see `Sim.hit_scan`.
@@ -146,6 +154,8 @@ func _fly(delta: float) -> void:
 		if not is_instance_valid(n) or n == shooter:
 			continue
 		if n.has_method("is_alive") and not n.is_alive():
+			continue
+		if _flown < arm_dist and Sim.hit_team[i] == team:
 			continue
 		var np: Vector3 = n.global_position
 		if Geometry3D.get_closest_point_to_segment(np, from, to).distance_to(np) < rad[i] + fuse:
@@ -171,10 +181,27 @@ func _fly(delta: float) -> void:
 	# asked: a gunship's round went in at the roof and burst in the street
 	# under it, inside the building. Only near the ground, where buildings are.
 	if clear_by < 150.0:
-		var wall_t: float = Obstacles.segment(from, to)
-		if wall_t < 1.0 and not Obstacles.is_light(Obstacles.seg_id):
-			_burst(from.lerp(to, wall_t) - vel.normalized() * 0.2)
-			return
+		# Through a hedge, a door or a chair, and on to what is behind it; but not through
+		# all that a bullet goes through (`TownSet.stops_shell`): a tank's shell flew
+		# through the car it was fired at and went off on a house down the road.
+		var a: Vector3 = from
+		for tries in 6:
+			var wall_t: float = Obstacles.segment(a, to)
+			if wall_t >= 1.0:
+				break
+			var id: int = Obstacles.seg_id
+			if not Obstacles.is_light(id) or TownSet.stops_shell(id):
+				_met = id
+				_burst(a.lerp(to, wall_t) - vel.normalized() * 0.2)
+				return
+			# (which does not do the hedge or the door any good)
+			var out: float = Obstacles.seg_exit
+			TownSet.shelled(id, vel.normalized())
+			if not harmless:
+				Door.shot(id, a.lerp(to, wall_t), vel.normalized(), 2000.0)
+			if out >= 1.0:
+				break
+			a = a.lerp(to, out) + vel.normalized() * 0.02
 	if to.y <= sea_b and bed < sea_b:
 		# a shell striking the sea goes off at the surface
 		Effects.splash(get_tree().current_scene,
@@ -189,6 +216,8 @@ func _breach() -> float:
 	return breach if breach >= 0.0 else blast * 0.25
 
 func _burst(at: Vector3) -> void:
+	if _met >= 0:
+		TownSet.shelled(_met, vel.normalized())
 	# the line it flew stays in the air after it, as the smoke does
 	Effects.leave_smoke(_ribbon, 4.0 if rocket else 0.7)
 	if Sim.debug_weapons and has_meta("aim"):

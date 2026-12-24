@@ -11,6 +11,30 @@ func _init(hud: HUD) -> void:
 
 ## What a man on foot needs in front of him: where the rounds will go, what
 ## is left to send, and what is being done to him.
+## A grenade that kills lying near enough to him to do it: which way it is, round
+## the middle of the view, beating faster the nearer it is.
+func _draw_grenade(w: Walker, eye: Camera3D, c: Vector2) -> void:
+	const WARNS := Grenade.RADIUS + 1.5
+	var g: Grenade = Grenade.near(h.get_tree(), w.global_position, WARNS)
+	if g == null:
+		return
+	var to: Vector3 = g.global_position - w.global_position
+	var f: Vector3 = -eye.global_transform.basis.z
+	var way := Vector2.UP.rotated(atan2(to.x, -to.z) - atan2(f.x, -f.z))
+	var near: float = 1.0 - clampf(to.length() / WARNS, 0.0, 1.0)
+	var beat: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() * (0.012 + 0.016 * near))
+	var col := Color(1.0, 0.45, 0.20, 0.55 + 0.45 * beat)
+	var p: Vector2 = c + way * 128.0
+	h.draw_circle(p, 25.0, Color(0.0, 0.0, 0.0, 0.5))
+	h.draw_arc(p, 25.0, 0.0, TAU, 28, col, 1.6)
+	h.draw_circle(p + Vector2(0.0, 4.0), 11.0, col)
+	h.draw_rect(Rect2(p + Vector2(-4.0, -13.0), Vector2(8.0, 7.0)), col)
+	h.draw_line(p + Vector2(4.0, -12.0), p + Vector2(13.0, 1.0), col, 3.0)
+	var tip: Vector2 = p + way * 41.0
+	var side: Vector2 = way.orthogonal() * 9.0
+	h.draw_primitive(PackedVector2Array([tip, tip - way * 12.0 + side, tip - way * 12.0 - side]),
+		PackedColorArray([col, col, col]), PackedVector2Array())
+
 func draw() -> void:
 	var vp := h.get_viewport_rect().size
 	var c := vp * 0.5
@@ -26,28 +50,10 @@ func draw() -> void:
 			if sd == null or sd.team != w.side or not sd.is_alive():
 				continue
 			var at: Vector3 = sd.global_position + Vector3(0, 2.05, 0)
-			if eye.is_position_behind(at):
+			var sp: Vector2 = MarksHud.on_glass(h, eye, w.scope_view, at)
+			if sp == Vector2.INF:
 				continue
 			var far: float = eye.global_position.distance_to(at)
-			var sp: Vector2 = eye.unproject_position(at)
-			# Behind the scope's glass he is not where the wide view has him
-			# but where the magnified picture does (`ScopeView.through`).
-			var sv: ScopeView = w.scope_view
-			if sv != null and sv.showing():
-				var tp: Vector2 = sv.through(at)
-				if tp.is_finite():
-					sp = tp
-				elif sv.covers(sp):
-					continue
-			# A man right at the camera plane projects to infinity, or to
-			# nothing a triangle can be made of, and the fill says so.
-			if not sp.is_finite() or absf(sp.x) > 1.0e5 or absf(sp.y) > 1.0e5 or far < 0.3:
-				continue
-			# Off the screen there is nothing to mark. Projected far out to the
-			# side, a small triangle was too thin against its own coordinates for
-			# the polygon fill to triangulate ("Invalid polygon data").
-			if not h.get_viewport_rect().grow(40.0).has_point(sp):
-				continue
 			var a: float = clampf(1.15 - far / 160.0, 0.25, 0.9)
 			var blue := Color(0.35, 0.72, 1.0, a)
 			# a primitive, not a polygon: three points are a triangle without
@@ -58,6 +64,10 @@ func draw() -> void:
 				h._txt(Vector2(sp.x - 60.0, sp.y - 12.0), sd.callsign, 11, blue,
 					HORIZONTAL_ALIGNMENT_CENTER, 120.0)
 
+	if is_instance_valid(eye) and eye.current and not w.glassing():
+		h.marks.compass(eye)
+	if is_instance_valid(eye) and eye.current:
+		_draw_grenade(w, eye, c)
 	if not (is_instance_valid(eye) and eye.current):
 		# Riding a round on the weapon camera: his sight is not what is on
 		# the screen, and a scope tube or a crosshair over the ride marks
@@ -113,6 +123,8 @@ func draw() -> void:
 		h._txt(Vector2(c.x - 150.0, c.y + br * 0.62), "%03d°   %s" % [brg,
 			("%d m" % int(round(rng))) if rng >= 0.0 else "--- m"], 16,
 			Color(0.75, 1.0, 0.8, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 300.0)
+	elif w.on_unit():
+		_draw_unit(w, eye, c, vp)
 	elif w.scoped():
 		# Through glass: the scope itself is in the view now, with the
 		# magnified picture and its reticle in the eyepiece (`ScopeView`).
@@ -144,12 +156,16 @@ func draw() -> void:
 	# that the thing would not fire without one. The ring is the seeker's
 	# cone drawn to scale, so an aeroplane inside it is one it is looking at;
 	# it fills round as the lock builds, and goes red and steady with it.
-	var sam: bool = String(g.get("launcher", "")) == "sam"
-	if sam and w._ads > 0.5 and is_instance_valid(eye) and eye.current:
+	#
+	# (The Javelin's is the same over his shoulder; with his face in its launch
+	# unit it has a picture of its own.)
+	var seeker: bool = String(g.get("launcher", "")) in ["sam", "atgm"] and not w.on_unit()
+	var span: float = w.lock_time()
+	if seeker and w._ads > 0.5 and is_instance_valid(eye) and eye.current:
 		var px_s: float = vp.y * 0.5 / tan(deg_to_rad(eye.fov * 0.5))
-		var ring: float = clampf(tan(deg_to_rad(w.SEEK_CONE)) * px_s, 40.0, vp.y * 0.46)
+		var ring: float = clampf(tan(deg_to_rad(w.seek_cone())) * px_s, 40.0, vp.y * 0.46)
 		var has: bool = is_instance_valid(w.lock_target)
-		var got: bool = has and w.lock_t >= w.LOCK_TIME
+		var got: bool = has and w.lock_t >= span
 		var sc := Color(0.55, 1.0, 0.62, 0.85)
 		if got:
 			sc = Color(1.0, 0.22, 0.16, 0.95)
@@ -167,7 +183,7 @@ func draw() -> void:
 		h.draw_circle(c, 1.6, sc)
 		if has and not got:
 			# the lock, filling clockwise from the top
-			var f: float = clampf(w.lock_t / w.LOCK_TIME, 0.0, 1.0)
+			var f: float = clampf(w.lock_t / span, 0.0, 1.0)
 			h.draw_arc(c, ring + 7.0, -PI * 0.5, -PI * 0.5 + TAU * f, 48, sc, 3.0)
 		elif got:
 			h.draw_arc(c, ring + 7.0, 0.0, TAU, 72, sc, 3.0)
@@ -181,13 +197,13 @@ func draw() -> void:
 		h._txt(Vector2(c.x - 120.0, c.y + ring + 30.0), word, 16, sc,
 			HORIZONTAL_ALIGNMENT_CENTER, 240.0)
 	# the seeker: a box on what it is looking at, closed when it has it
-	if is_instance_valid(w.lock_target) and is_instance_valid(eye) \
+	if seeker and is_instance_valid(w.lock_target) and is_instance_valid(eye) \
 			and not eye.is_position_behind(w.lock_target.global_position):
 		var tgt_at: Vector3 = w.lock_target.global_position
 		var lp: Vector2 = eye.unproject_position(tgt_at)
-		var locked: bool = w.lock_t >= w.LOCK_TIME
+		var locked: bool = w.lock_t >= span
 		var lc := h.RED if locked else h.AMBER
-		var lh: float = 26.0 if locked else lerpf(60.0, 26.0, clampf(w.lock_t / w.LOCK_TIME, 0.0, 1.0))
+		var lh: float = 26.0 if locked else lerpf(60.0, 26.0, clampf(w.lock_t / span, 0.0, 1.0))
 		if locked:
 			# a diamond on it, and a line from the pip so it can be followed
 			h.draw_polyline(PackedVector2Array([lp + Vector2(0, -lh), lp + Vector2(lh, 0),
@@ -267,10 +283,11 @@ func draw() -> void:
 	var modes: Array = Walker.modes_of(g)
 	h._txt(Vector2(vp.x - 330.0, vp.y - 118.0), String(g["name"])
 		+ ("  · SUPPRESSED" if w.is_quiet() else "")
-		+ ("  · %s (V)" % w.mode_now().to_upper() if modes.size() > 1 else ""), 15,
+		+ ("  · %s (V)" % Walker.mode_name(w.mode_now()) if modes.size() > 1 else ""), 15,
 		Color(0.85, 0.92, 1.0), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
-	# rested, and the breath he is holding
-	if w._ads > 0.5:
+	# rested, and the breath he is holding: through his own eyes only, and not over a round
+	# he is riding
+	if w._ads > 0.5 and is_instance_valid(eye) and eye.current:
 		var cx: float = vp.x * 0.5
 		var cy: float = vp.y * 0.5 + 70.0
 		if w.mounted:
@@ -291,7 +308,7 @@ func draw() -> void:
 	elif w.ammo == 0:
 		h._txt(Vector2(vp.x - 330.0, vp.y - 54.0), "EMPTY — R" if w.spare > 0 else "OUT — SWITCH WEAPON",
 			14, h.RED, HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
-	h._txt(Vector2(vp.x - 330.0, vp.y - 32.0), "GRENADES %d   FLASH %d   %s %d" % [w.grenades, w.flashes, String(Charge.NAMES.get(w.equip, "")), w.equip_n], 14,
+	h._txt(Vector2(vp.x - 330.0, vp.y - 32.0), "GRENADES %d   %s %d   %s %d" % [w.grenades, String(Grenade.NAMES[w.lob]), w.lobs, String(Charge.NAMES.get(w.equip, "")), w.equip_n], 14,
 		Color(0.75, 0.8, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
 	# the sights: where it is zeroed and what is dialled on, always while on
 	# them, and otherwise only once something has been dialled
@@ -376,8 +393,91 @@ func draw() -> void:
 			ly += 18.0
 	if not CqbMatch.scripted and not (w._ads > 0.5 and not g.has("launcher")):
 		h._txt(Vector2(26, vp.y - 40.0),
-			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   Y equipment (hold: set off C4)   T knife   B binoculars   P view   on the sights: ↑↓←→ dial the scope",
+			"F2 keys   SPACE vault/climb   C crouch   Z prone   F pick up   Q/E lean   G grenade   X %s   Y equipment (hold: set off C4)   T knife   B binoculars   J mark   P view   sights: ↑↓←→ dial the scope" % String(Grenade.NAMES[w.lob]).to_lower(),
 			13, Color(0.85, 0.92, 1.0))
 	h._draw_log(vp)
 	if h.mode != null and is_instance_valid(h.mode):
 		h._draw_mode(vp)
+
+## Through the Javelin's launch unit: the dark, a window in it with the world a good
+## deal closer, lamps down either side for what it is set to, and four corners that
+## stand open in the middle until there is something in them to close on.
+func _draw_unit(w: Walker, eye: Camera3D, c: Vector2, vp: Vector2) -> void:
+	var black := Color(0, 0, 0, 1)
+	var half := Vector2(vp.y * 0.56, vp.y * 0.40)
+	var win := Rect2(c - half, half * 2.0)
+	h.draw_rect(win, Color(0.10, 0.40, 0.16, 0.14))
+	h.draw_rect(Rect2(0, 0, win.position.x, vp.y), black)
+	h.draw_rect(Rect2(win.end.x, 0, vp.x - win.end.x, vp.y), black)
+	h.draw_rect(Rect2(win.position.x, 0, win.size.x, win.position.y), black)
+	h.draw_rect(Rect2(win.position.x, win.end.y, win.size.x, vp.y - win.end.y), black)
+	for s: Vector2 in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+		var k: Vector2 = c + s * (half + Vector2(1, 1))
+		h.draw_colored_polygon(PackedVector2Array([k, k - Vector2(s.x * 58.0, 0), k - Vector2(0, s.y * 58.0)]), black)
+	var ink := Color(0.62, 1.0, 0.68, 0.75)
+	for way: Vector2 in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+		h.draw_line(c + way * 74.0, c + way * (half.x if way.y == 0.0 else half.y) * 0.72, ink, 1.2)
+
+	var mark: Node3D = w.lock_target if is_instance_valid(w.lock_target) else null
+	var k_lock: float = clampf(w.lock_t / w.lock_time(), 0.0, 1.0)
+	var got: bool = mark != null and k_lock >= 1.0
+	var top: bool = w.mode_now() == "top"
+	# the gate: as wide as what it takes, until it has hold of something
+	var px: float = vp.y * 0.5 / tan(deg_to_rad(eye.fov * 0.5))
+	var gate: float = maxf(tan(deg_to_rad(w.seek_cone())) * px, 30.0)
+	var box := Rect2(c - Vector2(gate * 1.3, gate), Vector2(gate * 2.6, gate * 2.0))
+	var far := -1.0
+	if mark != null and not eye.is_position_behind(mark.global_position):
+		far = eye.global_position.distance_to(mark.global_position)
+		var on: Rect2 = _on_glass(mark, eye).grow(7.0)
+		var e: float = k_lock * k_lock * (3.0 - 2.0 * k_lock)
+		box = Rect2(box.position.lerp(on.position, e), box.size.lerp(on.size, e))
+	var col: Color = h.RED if got else (h.AMBER if mark != null else ink)
+	var arm: float = clampf(minf(box.size.x, box.size.y) * 0.3, 7.0, 26.0)
+	for s: Vector2 in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]:
+		var k2: Vector2 = box.position + box.size * s
+		h.draw_line(k2, k2 + Vector2(arm * (1.0 - 2.0 * s.x), 0), col, 2.4)
+		h.draw_line(k2, k2 + Vector2(0, arm * (1.0 - 2.0 * s.y)), col, 2.4)
+
+	var lamps: Array = [["SEEK", mark != null and not got], ["LOCK", got], ["%.0fx" % (Walker.BASE_FOV / eye.fov), true]]
+	var others: Array = [["TOP", top], ["DIR", not top], ["MSL", w.ammo > 0 and w.reloading <= 0.0]]
+	for i in 3:
+		_lamp(Vector2(win.position.x - 98.0, c.y - 60.0 + 44.0 * float(i)), lamps[i][0], lamps[i][1])
+		_lamp(Vector2(win.end.x + 26.0, c.y - 60.0 + 44.0 * float(i)), others[i][0], others[i][1])
+	var word := "NO TARGET"
+	if w.reloading > 0.0:
+		word = "LOADING"
+	elif w.ammo <= 0:
+		word = "TUBE EMPTY"
+	elif got:
+		word = "LOCKED — FIRE" if fmod(h._t, 0.3) < 0.2 else ""
+	elif mark != null:
+		word = "HOLD IT THERE"
+	h._txt(Vector2(c.x - 220.0, win.end.y + 28.0), word, 18, col, HORIZONTAL_ALIGNMENT_CENTER, 440.0)
+	var say: String = "%s  %d m" % [Sim.label_of(mark).to_upper(), roundi(far)] if far > 0.0 else ""
+	if far > 0.0 and top and far < TankKiller.NEAR:
+		say += "   TOO NEAR TO GO OVER: IT GOES STRAIGHT IN"
+	h._txt(Vector2(c.x - 320.0, win.position.y - 14.0), say, 15, ink, HORIZONTAL_ALIGNMENT_CENTER, 640.0)
+	h._txt(Vector2(c.x - 220.0, win.end.y - 14.0), "V  TOP / DIRECT        WHEEL  CLOSER", 13, ink,
+		HORIZONTAL_ALIGNMENT_CENTER, 440.0)
+
+func _lamp(at: Vector2, what: String, lit: bool) -> void:
+	var r := Rect2(at, Vector2(72, 28))
+	h.draw_rect(r, Color(0.16, 0.62, 0.26, 0.9) if lit else Color(0.05, 0.08, 0.06, 1.0))
+	h._box(r, Color(0.45, 0.9, 0.5, 0.9) if lit else Color(0.22, 0.34, 0.24, 0.9), 1.0)
+	h._txt(at + Vector2(0, 19), what, 14, Color(0.95, 1.0, 0.95) if lit else Color(0.40, 0.55, 0.42),
+		HORIZONTAL_ALIGNMENT_CENTER, 72.0)
+
+## The part of the picture something fills.
+static func _on_glass(n: Node3D, eye: Camera3D) -> Rect2:
+	var b := AABB(Vector3(-2.5, 0.0, -2.5), Vector3(5.0, 3.0, 5.0))
+	if n is Tank:
+		b = (n as Tank).bounds
+	var gx: Transform3D = n.get_global_transform_interpolated()
+	var lo := Vector2.INF
+	var hi := -Vector2.INF
+	for i in 8:
+		var p: Vector2 = eye.unproject_position(gx * b.get_endpoint(i))
+		lo = lo.min(p)
+		hi = hi.max(p)
+	return Rect2(lo, hi - lo)

@@ -37,6 +37,10 @@ const SOUND_MIN := 0.3
 ## a quarter, or at anything a missile could be watched at, a rifle round is
 ## across the town before the camera has settled on it.
 const BULLET := 0.05
+## That is for something as fast as a pistol's round. What goes slower, an arrow, is slowed
+## by as much less, and is no slower on the screen than one: at a hundredth, which a rifle
+## bullet can be watched at, it was two minutes on its way to a wall seventy metres off.
+const BULLET_FAST := 320.0
 ## The ride on now is a bullet of his. Kept through the moment the camera
 ## holds on the strike after the round itself is gone, as the range does, or
 ## the impact plays at full speed.
@@ -73,7 +77,10 @@ func wanted() -> float:
 		_bullet = (cam.weapon_cam is Tracer and (cam.weapon_cam as Tracer).small) \
 			or cam.weapon_cam.has_meta(&"bullet_ride") or cam.weapon_cam.has_meta(&"good_shot")
 	if _bullet:
-		return Sim.slow_bullet
+		var fast: float = BULLET_FAST
+		if riding and is_instance_valid(cam.weapon_cam) and cam.weapon_cam is Tracer:
+			fast = clampf((cam.weapon_cam as Tracer).vel.length(), 20.0, BULLET_FAST)
+		return minf(Sim.slow_bullet * BULLET_FAST / fast, 1.0)
 	if not on:
 		return 1.0
 	if not riding or not is_instance_valid(cam.weapon_cam):

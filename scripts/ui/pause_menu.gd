@@ -44,6 +44,9 @@ var _assist: CheckButton
 var _radar: OptionButton
 var _fullscreen: CheckButton
 var _vsync: CheckButton
+var _shadows: OptionButton
+var _scale: OptionButton
+var _rate: CheckButton
 var _back: Button
 var _wipe: Button
 var _wipe_note: Label
@@ -85,6 +88,8 @@ func _fit() -> void:
 	if _scroll != null:
 		var vs := get_viewport_rect().size
 		_scroll.custom_minimum_size = Vector2(600.0, clampf(vs.y - 300.0, 240.0, 560.0))
+		if visible and _settings.visible:
+			_refresh()
 
 # ------------------------------------------------------------------ pages
 func _build_main(parent: Control) -> void:
@@ -150,14 +155,9 @@ func _build_settings(parent: Control) -> void:
 	_assist = _check(body, "FLIGHT ASSIST", _set_assist)
 	_assist.tooltip_text = "Fly-by-wire on aeroplanes, the stability system on helicopters. %s toggles it in the air." \
 		% Sim.keys.label(&"assist")
-	var rh := _row(body, "RADAR RANGE")
-	_radar = OptionButton.new()
-	_radar.add_theme_font_size_override("font_size", 14)
-	_radar.custom_minimum_size = Vector2(140, 30)
-	for i in Sim.RADAR_RANGES.size():
-		_radar.add_item("%d km" % int(float(Sim.RADAR_RANGES[i]) * 0.001), i)
-	_radar.item_selected.connect(func(i: int) -> void: Sim.radar_range_idx = i)
-	rh.add_child(_radar)
+	_radar = _choice(body, "RADAR RANGE",
+		Sim.RADAR_RANGES.map(func(r: Variant) -> String: return "%d km" % int(float(r) * 0.001)),
+		func(i: int) -> void: Sim.radar_range_idx = i)
 
 	_section(body, "DISPLAY")
 	_fullscreen = _check(body, "FULLSCREEN", func(on: bool) -> void:
@@ -166,6 +166,17 @@ func _build_settings(parent: Control) -> void:
 	_vsync = _check(body, "VSYNC", func(on: bool) -> void:
 		Sim.vsync = on
 		Sim.apply_display(true))
+	_shadows = _choice(body, "SHADOWS", Sim.SHADOWS.map(func(s: Dictionary) -> String: return s["name"]),
+		func(i: int) -> void:
+			Sim.shadows = i
+			Sim.apply_graphics(true))
+	_shadows.tooltip_text = "How finely the sun's shadows are drawn. Less is faster."
+	_scale = _choice(body, "RENDER SCALE", Sim.SCALES.map(func(_k: float) -> String: return ""),
+		func(i: int) -> void:
+			Sim.render_scale = Sim.SCALES[i]
+			Sim.apply_graphics(true))
+	_scale.tooltip_text = "What the world is drawn at before it is blown up to fill the screen. Less is faster; the text stays sharp."
+	_rate = _check(body, "SHOW FRAME RATE", func(on: bool) -> void: Sim.show_rate = on)
 
 	_section(body, "SAVED DATA")
 	var note := _label("Survival: every player's progress, the loot taken and everything built — kept on this computer, and by a dedicated server run from this folder.", 12, DIM)
@@ -253,6 +264,15 @@ func _refresh() -> void:
 	_radar.select(clampi(Sim.radar_range_idx, 0, Sim.RADAR_RANGES.size() - 1))
 	_fullscreen.set_pressed_no_signal(Sim.fullscreen)
 	_vsync.set_pressed_no_signal(Sim.vsync)
+	_shadows.select(Sim.shadows)
+	# (told in pixels as well, which is what they are paid for by)
+	var whole: Vector2i = get_window().size
+	for i in Sim.SCALES.size():
+		_scale.set_item_text(i, "%d %%   %d × %d" % [roundi(Sim.SCALES[i] * 100.0),
+			roundi(whole.x * Sim.SCALES[i]), roundi(whole.y * Sim.SCALES[i])])
+		if is_equal_approx(Sim.SCALES[i], Sim.render_scale):
+			_scale.select(i)
+	_rate.set_pressed_no_signal(Sim.show_rate)
 
 func _defaults() -> void:
 	for b in Sim.volumes:
@@ -264,7 +284,11 @@ func _defaults() -> void:
 	Sim.radar_range_idx = 2
 	Sim.vsync = true
 	Sim.fullscreen = false
+	Sim.shadows = 1
+	Sim.render_scale = 1.0
+	Sim.show_rate = false
 	Sim.apply_display(true)
+	Sim.apply_graphics(true)
 	_refresh()
 
 ## The default for the next aircraft, and the one being flown now.
@@ -378,6 +402,16 @@ func _volume_row(parent: Control, bus: StringName, t: String) -> void:
 		Sim.volumes[bus] = x / 100.0
 		v.text = "%d%%" % roundi(x)
 		Sim.apply_audio())
+
+func _choice(parent: Control, t: String, names: Array, cb: Callable) -> OptionButton:
+	var o := OptionButton.new()
+	o.add_theme_font_size_override("font_size", 14)
+	o.custom_minimum_size = Vector2(200, 30)
+	for n: String in names:
+		o.add_item(n)
+	o.item_selected.connect(cb)
+	_row(parent, t).add_child(o)
+	return o
 
 func _check(parent: Control, t: String, cb: Callable) -> CheckButton:
 	var h := _row(parent, t)

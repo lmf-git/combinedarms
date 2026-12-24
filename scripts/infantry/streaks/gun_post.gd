@@ -93,6 +93,9 @@ func what() -> String:
 func hit_radius() -> float:
 	return 0.6
 
+func middle() -> Vector3:
+	return global_position + Vector3(0.0, PIVOT_Y + 0.08, 0.0)
+
 ## The nearest one of side `side` within reach of `at` that is free to get on.
 static func near(at: Vector3, side: int) -> GunPost:
 	var tree := Engine.get_main_loop() as SceneTree
@@ -123,6 +126,51 @@ func seat(y: float) -> Vector3:
 func _ready() -> void:
 	add_to_group("sentries")
 	_yaw = facing
+	if _made.is_empty():
+		_make()
+	add_child(MeshKit.mi(_made["bags"], "Sandbags"))
+	add_child(MeshKit.mi(_made["stand"], "Pedestal"))
+	# the cradle, which turns
+	_head = Node3D.new()
+	_head.position = Vector3(0, PIVOT_Y, 0)
+	add_child(_head)
+	_head.add_child(MeshKit.mi(_made["cradle"], "Cradle"))
+	# the gun, which elevates
+	_gun = Node3D.new()
+	_gun.position = Vector3(0, 0.05, 0)
+	_head.add_child(_gun)
+	_gun.add_child(MeshKit.mi(_made["gun"], "Gun"))
+	# the barrel, which goes back with every round
+	_barrel = MeshKit.mi(_made["barrel"], "Barrel")
+	_gun.add_child(_barrel)
+	_gun.add_child(MeshKit.mi(_made["can"], "AmmoCan"))
+	# The belt: the same .50 the gun fires and the sniper's magazine holds, each
+	# in its link, and no more of them than are left. It was a brass block.
+	for mesh: Mesh in [GunModel.cartridge("fifty"), _made["link"]]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = BELT_SEEN
+		_belt.append(mm)
+	# (laid before it is hung on the gun: see `MeshKit.own_batch`)
+	_draw_action()
+	for mm in _belt:
+		var bi := MultiMeshInstance3D.new()
+		bi.multimesh = mm
+		bi.name = "Belt"
+		_gun.add_child(bi)
+	_muzzle = Node3D.new()
+	_muzzle.position = Vector3(0, 0.05, -1.42)
+	_gun.add_child(_muzzle)
+	_apply()
+	_solid.call_deferred()
+
+## What it is made of, by name, put together for the first there is and shared
+## by every one after: it was a dozen milliseconds' work each time one was set
+## down.
+static var _made := {}
+
+static func _make() -> void:
 	var dark := MeshKit.mat(Color(0.15, 0.16, 0.15), 0.55, 0.45)
 	var olive := MeshKit.mat(Color(0.29, 0.31, 0.22), 0.85, 0.1)
 	var sand := MeshKit.mat(Color(0.55, 0.49, 0.36), 0.97, 0.0)
@@ -135,7 +183,7 @@ func _ready() -> void:
 				(float(k) + (0.5 if row % 2 == 1 else 0.0)) / 6.0)
 			var at := Vector3(-sin(a) * BAG_R, 0.12 + float(row) * 0.22, -cos(a) * BAG_R)
 			_bag(bags, at, a, 0.50, 0.21, 0.32)
-	add_child(MeshKit.mi(MeshKit.finish(bags, sand), "Sandbags"))
+	_made["bags"] = MeshKit.finish(bags, sand)
 	# the pedestal: three feet out, a post up to the pintle
 	var stand := MeshKit.begin()
 	MeshKit.box(stand, Vector3(0.08, PIVOT_Y - 0.08, 0.08), Vector3(0, (PIVOT_Y - 0.08) * 0.5, 0))
@@ -146,18 +194,10 @@ func _ready() -> void:
 		for s in 4:
 			var t: float = (float(s) + 0.5) / 4.0
 			MeshKit.box(stand, Vector3(0.05, 0.13, 0.05), foot.lerp(Vector3(0, 0.55, 0), t))
-	add_child(MeshKit.mi(MeshKit.finish(stand, dark), "Pedestal"))
-	# the cradle, which turns
-	_head = Node3D.new()
-	_head.position = Vector3(0, PIVOT_Y, 0)
-	add_child(_head)
+	_made["stand"] = MeshKit.finish(stand, dark)
 	var cradle := MeshKit.begin()
 	MeshKit.box(cradle, Vector3(0.10, 0.10, 0.20), Vector3(0, -0.02, 0))
-	_head.add_child(MeshKit.mi(MeshKit.finish(cradle, dark), "Cradle"))
-	# the gun, which elevates
-	_gun = Node3D.new()
-	_gun.position = Vector3(0, 0.05, 0)
-	_head.add_child(_gun)
+	_made["cradle"] = MeshKit.finish(cradle, dark)
 	var g := MeshKit.begin()
 	MeshKit.box(g, Vector3(0.15, 0.16, 0.62), Vector3(0, 0.05, 0.05))        # receiver
 	MeshKit.box(g, Vector3(0.16, 0.03, 0.30), Vector3(0, 0.145, 0.0))        # feed cover
@@ -179,38 +219,19 @@ func _ready() -> void:
 	for sx in [-0.0185, 0.0185]:
 		MeshKit.box(g, Vector3(0.011, 0.010, 0.006), Vector3(sx, SIGHT_Y, 0.235))
 	IronSights._ring(g, SIGHT_Y, 0.235, 0.0095, 0.0135, 0.006)
-	_gun.add_child(MeshKit.mi(MeshKit.finish(g, dark), "Gun"))
-	# the barrel, which goes back with every round
+	_made["gun"] = MeshKit.finish(g, dark)
 	var bl := MeshKit.begin()
 	MeshKit.cone(bl, 0.022, 0.022, -0.46, -1.30, Vector3(0, 0.05, 0), 8)
 	MeshKit.cone(bl, 0.032, 0.028, -1.30, -1.40, Vector3(0, 0.05, 0), 8)    # flash hider
-	_barrel = MeshKit.mi(MeshKit.finish(bl, dark), "Barrel")
-	_gun.add_child(_barrel)
+	_made["barrel"] = MeshKit.finish(bl, dark)
 	var can := MeshKit.begin()
 	MeshKit.box(can, Vector3(0.11, 0.18, 0.28), Vector3(-0.15, -0.03, 0.02))
-	_gun.add_child(MeshKit.mi(MeshKit.finish(can, olive), "AmmoCan"))
-	# The belt: the same .50 the gun fires and the sniper's magazine holds, each
-	# in its link, and no more of them than are left. It was a brass block.
+	_made["can"] = MeshKit.finish(can, olive)
 	var link := MeshKit.begin()
 	var lr: float = Firearm.case_size("fifty").x * 0.54
 	MeshKit.cone(link, lr, lr, -0.030, -0.052, Vector3.ZERO, 8)
 	MeshKit.box(link, Vector3(BELT_STEP, 0.003, 0.016), Vector3(0, lr, -0.041))
-	for mesh: Mesh in [GunModel.cartridge("fifty"), MeshKit.finish(link, dark)]:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = mesh
-		mm.instance_count = BELT_SEEN
-		_belt.append(mm)
-		var bi := MultiMeshInstance3D.new()
-		bi.multimesh = mm
-		bi.name = "Belt"
-		_gun.add_child(bi)
-	_draw_action()
-	_muzzle = Node3D.new()
-	_muzzle.position = Vector3(0, 0.05, -1.42)
-	_gun.add_child(_muzzle)
-	_apply()
-	_solid.call_deferred()
+	_made["link"] = MeshKit.finish(link, dark)
 
 ## The gun has fired: the action starts round, and the case drops out of the
 ## bottom of the receiver.
@@ -349,7 +370,8 @@ func work(w: Walker, trigger: bool) -> void:
 			dir = (eye + look * d - from).normalized()
 	var was: String = KillFeed.cause
 	KillFeed.cause = "hmg"
-	Firearm.fire(world, w, team, gun_spec(), from, dir, POST_SPREAD * (1.0 + heat * 2.5))
+	Firearm.fire(world, w, team, gun_spec(), from, dir, POST_SPREAD * (1.0 + heat * 2.5),
+		1.0, false, Vector3.ZERO, _muzzle)
 	KillFeed.cause = was
 	rounds -= 1
 	_cycled()

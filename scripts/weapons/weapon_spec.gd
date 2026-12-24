@@ -502,6 +502,22 @@ static func _db() -> Dictionary:
 		"flare_bait": 0.50,
 		"desc": "Short range infrared. Easily flared, and everywhere.",
 	},
+	"javelin": {
+		# A man's missile for armour (`TankKiller`): a small charge throws it out of
+		# the tube, its motor lights a few metres clear of him, and from there it goes
+		# up and down onto the roof, where nothing is thick, or straight in. `direct`
+		# is what it does to a tank's side instead; `splash` to what is only near it,
+		# for nearly all of it goes forward in one jet.
+		"name": "FGM-148 Javelin", "short": "JAV", "kind": "ir",
+		"mass": 11.8, "length": 1.08, "dia": 0.127, "fin": 0.11,
+		"boost": 115.0, "burn": 1.3, "max_g": 30.0, "drag": 0.00010, "ref_speed": 140.0,
+		"life": 28.0, "range": 2500.0, "seeker_fov": 90.0, "lock_time": 1.8,
+		"light": 0.32, "arm_time": 0.45, "fuse": 1.0, "girth": 0.15,
+		"damage": 380.0, "direct": 185.0, "splash": 45.0, "lethal": 6.0, "burst": 5.0,
+		"colour": Color(0.24, 0.26, 0.20), "band": Color(0.62, 0.55, 0.20),
+		"eject": 0.0, "trail": Color(0.88, 0.87, 0.85), "smoke": 0.3,
+		"desc": "Shoulder-launched, for armour. Over the top or straight in; smoke blinds it.",
+	},
 	# ----------------------------------------------------------- anti-satellite
 	# A direct-ascent ASAT. It is not a missile in any sense the rest of this
 	# table means: it climbs out of the atmosphere on a very large motor, and
@@ -598,6 +614,16 @@ static func build_fin(id: String, canard := false) -> ArrayMesh:
 	return MeshKit.finish(st, MeshKit.mat(s["colour"], 0.55, 0.10))
 
 static func build_mesh(id: String, with_tail := true, with_canards := true) -> ArrayMesh:
+	# One of each: every round hung on every aeroplane, and every one fired,
+	# was drawn afresh.
+	var key := "%s|%s|%s" % [id, with_tail, with_canards]
+	if not _drawn.has(key):
+		_drawn[key] = _draw(id, with_tail, with_canards)
+	return _drawn[key]
+
+static var _drawn := {}
+
+static func _draw(id: String, with_tail: bool, with_canards: bool) -> ArrayMesh:
 	var s := get_spec(id)
 	var L: float = s["length"]
 	var r: float = s["dia"] * 0.5
@@ -629,8 +655,8 @@ static func build_mesh(id: String, with_tail := true, with_canards := true) -> A
 				Vector2(r + fin * 0.62, -half + L * 0.44), Vector2(r * 0.8, -half + L * 0.48)])
 			MeshKit.prism(st, poly2, u, v, u.cross(v).normalized(),
 				PackedFloat32Array([0.012, 0.009, 0.009, 0.012]))
-	var mat := MeshKit.mat(s["colour"], 0.55, 0.10)
-	return MeshKit.finish(st, mat)
+	# (hung on whatever is built next, whose far self is made of them too)
+	return MeshKit.finish_kept(st, MeshKit.mat(s["colour"], 0.55, 0.10))
 
 ## How far this weapon can actually get, flown forward with the same arithmetic
 ## the round itself uses: a quarter second of eject, then thrust while the motor

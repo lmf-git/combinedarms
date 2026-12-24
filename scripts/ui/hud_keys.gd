@@ -103,9 +103,12 @@ func _tank_keys() -> Array:
 		["W / S", "throttle ahead / astern"],
 		["A / D", "steer"],
 		["X", "handbrake" if t != null and t.is_civil() else "brake"],
-		["P", "view"],
+		["P", "through the gunner's sight, and back" if t == null or t.has_sight() else "view"],
 		["N", "night vision"],
+		["[  ]", "left / right panel: map, rear view%s" % (", the gun's sight" + (", radar" if t.radar.reach > 0.0 else "")
+			if t != null and not t.is_civil() else "")],
 		["M", "tactical map"],
+		["J", "point something out to your side  ( hold: send your men there )"],
 		["U", "dismount"],
 	]
 	var gun: Array = [["mouse", "lay the turret"]]
@@ -117,12 +120,17 @@ func _tank_keys() -> Array:
 		gun.append(["SPACE / LMB", "fire on the mission" + ("  ( a ripple )" if t.is_ripple() else "")])
 		gun.append(["TAB", "cancel the fire mission"])
 	elif t != null and t.is_air_defence():
-		gun.append(["SPACE / LMB", "fire: the gun leads, the missile wants a lock"])
+		gun.append(["SPACE / LMB", "fire: the gun into the ring, the missile at what the radar follows"])
+		gun.append(["T", "the radar: on to the next aircraft"])
+		gun.append(["=  -", "how far the radar's picture goes"])
 	else:
 		gun.append(["SPACE / LMB", "fire"])
 		if t != null and t.has_coax():
 			gun.append(["K", "coaxial machine gun"])
-	gun.append(["O", "the sight"])
+	if t != null and t.smoke.fitted:
+		gun.append(["C", "smoke: hides you from gunners and from missiles that go by sight"])
+	if t == null or t.has_sight():
+		gun.append(["O", "the commander's sight  ( the sensor page )"])
 	return [
 		["DRIVING", drive],
 		["THE GUN" if t == null or not t.is_indirect() else "FIRE MISSION", gun],
@@ -177,7 +185,7 @@ func _foot_keys() -> Array:
 			["1 - 3", "the two long guns and the sidearm"],
 			["R", "reload"],
 			["G", "grenade"],
-			["X", "flashbang"],
+			["X", "flashbang, smoke or incendiary: whichever the class carries"],
 			["Y", "equipment: set down a claymore or a mine, throw C4"],
 			["Y (hold)", "set off your C4"],
 			["L", "IR laser on / off  ( seen only through night vision )"],
@@ -196,6 +204,8 @@ func _foot_keys() -> Array:
 		["N", "night vision"],
 		["M", "map — wheel zooms right in to the streets"],
 		["TAB", "orders"],
+		["J", "point something out to your side: one of theirs, a place"],
+		["J (hold)", "send your fire team there  ( at your own feet: back to you )"],
 	]
 	if is_instance_valid(w) and is_instance_valid(w.arena) and not CqbMatch.scripted:
 		view.append(["4 - 7", "kill streaks, cheapest first — chosen on the deploy screen"])

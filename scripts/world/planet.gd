@@ -263,7 +263,6 @@ var _patch_save := ""
 var _disk_task := -1
 var _disk_buf := PackedByteArray()
 var _disk_path := ""
-static var _code_sig := ""
 ## A picture being baked for the disk and not for the screen: see `warm`.
 var _patch_warm := false
 ## How much of the body is being drawn, and so how much of the ground is not.
@@ -560,9 +559,7 @@ func _want_patch(win: PackedFloat32Array, cache := false) -> void:
 ## The file a window's picture is kept in: by the window, the season it was
 ## painted in (to a twentieth of the year's swing) and the code that painted it.
 func _patch_path(win: PackedFloat32Array) -> String:
-	if _code_sig == "":
-		_code_sig = WorldBake.signature()
-	var key := "%s|%d|%.5f,%.5f,%.5f,%.5f|%d" % [_code_sig, PATCH_RES, win[0], win[1], win[2],
+	var key := "%s|%d|%.5f,%.5f,%.5f,%.5f|%d" % [WorldBake.ground(), PATCH_RES, win[0], win[1], win[2],
 		win[3], int(round(Sim.season * 10.0))]
 	return "%s/%s.bin" % [PATCH_CACHE, key.sha256_text().substr(0, 24)]
 

@@ -73,6 +73,10 @@ func _process(_dt: float) -> void:
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on_show \
 		else SubViewport.UPDATE_DISABLED
 	if not on_show:
+		# its picture handed back while nobody is looking at it: thirty-two
+		# megabytes of the card's memory, held through every match
+		if _vp.size.x > 2:
+			_vp.size = Vector2i(2, 2)
 		return
 	# a ship or a tank on the turntable brings cameras of its own
 	if not cam.current:

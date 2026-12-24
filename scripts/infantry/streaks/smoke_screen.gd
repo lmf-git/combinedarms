@@ -8,7 +8,9 @@ extends Node3D
 ## every line of sight in the fight goes through `Firearm.can_see`, which asks
 ## `blocks` here as well as the buildings.
 
-## The banks standing anywhere in the world: [centre, radius]. Static, so a
+## The banks standing anywhere in the world: [centre, radius]; a building's dust
+## (`CollapseDust`) with one number more, its own; and one with a shape to it
+## (`SmokePall`) with the balls it is made of: where they are, how big. Static, so a
 ## line of sight can be asked about without a reference to any one screen.
 static var clouds: Array = []
 
@@ -46,8 +48,35 @@ static func blocks(a: Vector3, b: Vector3) -> bool:
 			continue
 		var t: float = 0.0 if len2 < 1e-6 else clampf((centre - a).dot(ab) / len2, 0.0, 1.0)
 		if (a + ab * t).distance_squared_to(centre) < r * r:
-			return true
+			if (c as Array).size() < 4:
+				return true
+			var at: PackedVector3Array = c[2]
+			var wide: PackedFloat32Array = c[3]
+			for k in at.size():
+				t = 0.0 if len2 < 1e-6 else clampf((at[k] - a).dot(ab) / len2, 0.0, 1.0)
+				r = wide[k] * 0.85
+				if (a + ab * t).distance_squared_to(at[k]) < r * r:
+					return true
 	return false
+
+## How much of the view of somebody at `p` is smoke and nothing else, 0 to 1. (Not
+## for a building's dust: that is drawn all round him.)
+static func thick_at(p: Vector3) -> float:
+	var most := 0.0
+	for c in clouds:
+		var r: float = c[1]
+		var off: float = (c[0] as Vector3).distance_to(p)
+		if off >= r or (c as Array).size() == 3:
+			continue
+		if (c as Array).size() == 2:
+			most = maxf(most, clampf((r - off) / (r * 0.35), 0.0, 1.0))
+			continue
+		var at: PackedVector3Array = c[2]
+		var wide: PackedFloat32Array = c[3]
+		for k in at.size():
+			if wide[k] > 0.05:
+				most = maxf(most, clampf((wide[k] * 1.1 - at[k].distance_to(p)) / (wide[k] * 0.45), 0.0, 1.0))
+	return most
 
 func _ready() -> void:
 	if _mat == null:

@@ -128,7 +128,7 @@ func _sane(token: String, rec: Dictionary, was: Dictionary) -> Dictionary:
 	var zl := land()
 	var out: Dictionary = rec.duplicate(true)
 	out["name"] = String(was.get("name", rec.get("name", "")))
-	if zl == null or not zl._kit_ok(rec.get("kit")):
+	if zl == null or not zl._kit_ok(out.get("kit")):
 		out["kit"] = was.get("kit", {})
 	else:
 		var k: Dictionary = out["kit"]

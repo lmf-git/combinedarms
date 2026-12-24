@@ -39,8 +39,11 @@ const SOURCES := [
 ## earthworks, against a world that no longer existed -- and it is silent,
 ## because a stale bake looks exactly like a fresh one.
 ##
-## Hashed by size and modification time rather than by content: it is a
-## multi-megabyte binary read on every boot, and a rebuild always moves both.
+## Not the library as a whole: by its size and its date, every rebuild was a
+## new country, whatever had been rebuilt, and the start after it paid for the
+## same one again. It says itself what the country is made by (`makers`), from
+## the source of just that, when it is built. The size and the date are for one
+## too old to have been asked.
 const NATIVE := [
 	"res://native/target/release/libflight_native.dylib",
 	"res://native/target/release/flight_native.dll",
@@ -53,7 +56,32 @@ static var _loaded := false
 static var enabled := true
 static var stats := {}
 
+## What the ground is painted by and what from (`FlightNative.ground_print`),
+## for the pictures of it that are files of their own: the planet's, the
+## map's. Not `signature`, which every line of every script above goes into:
+## those are eleven seconds each to paint, and came out the same to the byte.
+##
+## Taken once, by the world, when the roads are down and the chart is still
+## where it starts: everything it is taken from is written in the chart's own
+## numbers, and the same country is other numbers once that has moved.
+static var _ground := ""
+
+static func ground(taken_now := false) -> String:
+	if _ground == "" or taken_now:
+		_ground = String(Sim.native.ground_print()) if Sim.native != null \
+			and Sim.native.has_method("ground_print") else signature()
+	return _ground
+
+## By which world it is, and which country it was built around.
+static var _signed := {}
+
 static func signature() -> String:
+	var which := "%s%s" % [str(Sim.globe), Sim.home_faction]
+	if not _signed.has(which):
+		_signed[which] = _sign()
+	return _signed[which]
+
+static func _sign() -> String:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_SHA256)
 	ctx.update(("v%d" % VERSION).to_utf8_buffer())
@@ -67,12 +95,16 @@ static func signature() -> String:
 	# the aerodrome are all laid out from there and none of them are the same
 	# from one country to the next.
 	ctx.update(("home%s" % Sim.home_faction).to_utf8_buffer())
+	# (what it does, not what is said about it: a line that is all comment
+	# makes no difference to a road)
+	var said := RegEx.create_from_string("(?m)^[ \\t]*(#.*)?\\n")
 	for f in SOURCES:
-		var fa := FileAccess.open(f, FileAccess.READ)
-		if fa == null:
-			continue
-		ctx.update(fa.get_buffer(fa.get_length()))
-		fa.close()
+		var text: String = FileAccess.get_file_as_string(f)
+		if text != "":
+			ctx.update(said.sub(text, "", true).to_utf8_buffer())
+	if Sim.native != null and Sim.native.has_method("makers"):
+		ctx.update(String(Sim.native.makers()).to_utf8_buffer())
+		return ctx.finish().hex_encode()
 	for n in NATIVE:
 		var real := ProjectSettings.globalize_path(n)
 		if not FileAccess.file_exists(n) and not FileAccess.file_exists(real):

@@ -49,6 +49,10 @@ func _ready() -> void:
 	_chute.add_child(cm)
 	global_position = target + Vector3(0.0, FALL_FROM, 0.0)
 
+## Is it down, and is there something in it that `who` has not had?
+func has_for(who: Node) -> bool:
+	return _landed and kind == "supply" and int(who.get("team")) == team and not _served.has(who.get_instance_id())
+
 ## Walked up to and taken from. Called by `Walker._take`.
 func resupply(who: Node) -> void:
 	if not _landed:

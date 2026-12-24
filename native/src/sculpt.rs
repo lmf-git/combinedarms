@@ -109,18 +109,28 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
     if k <= 0.0 {
         return a.min(b);
     }
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    let h = 0.5 + 0.5 * (b - a) / k;
+    // one of them alone, to the last bit: what leaves the other out altogether
+    // (`Blocks`) has to come to the same
+    if h >= 1.0 {
+        return a;
+    }
+    if h <= 0.0 {
+        return b;
+    }
     b + (a - b) * h - k * h * (1.0 - h)
 }
 fn smax(a: f32, b: f32, k: f32) -> f32 {
     -smin(-a, -b, k)
 }
 
-fn field(shapes: &[Shape], p: [f32; 3]) -> f32 {
+/// The field at `p`, of those of `shapes` on `list`.
+fn field(shapes: &[Shape], list: &[u16], p: [f32; 3]) -> f32 {
     let mut f = f32::INFINITY;
     let mut stack: [f32; 8] = [0.0; 8];
     let mut top = 0usize;
-    for s in shapes {
+    for &i in list {
+        let s = &shapes[i as usize];
         match s.op {
             4 => {
                 if top < 8 {
@@ -190,6 +200,300 @@ fn parse(src: &[f32]) -> Vec<Shape> {
         .collect()
 }
 
+// ------------------------------------------------------------- where it matters
+// A person is some sixty shapes in a box that is mostly air, and all of them were
+// asked at every point of it. The box is gone through in blocks instead, and in
+// each it is worked out what every shape can come to anywhere in the block: most
+// have no say in it, and in most blocks what is left cannot be nought, so there is
+// no surface there to look for.
+
+/// Cells to a block each way, and blocks to one of the big ones, which are gone
+/// through first.
+const LEAF: usize = 4;
+const BIG: usize = 4;
+/// What the sums may be out by, in metres.
+const SLACK: f32 = 2e-5;
+
+/// The least and the most `s` can come to (`sd`) anywhere within `half` of `c` each
+/// way.
+fn span(s: &Shape, c: [f32; 3], half: f32) -> (f32, f32) {
+    // how near and how far along each axis
+    let q = |d: usize| {
+        let q = (c[d] - s.a[d]).abs();
+        ((q - half).max(0.0), q + half)
+    };
+    let (lo, hi) = match s.kind {
+        0 => {
+            let r = half * 1.732_051;
+            let d = sd(s, c);
+            // as far as the middle is off, and what the taper comes to on the way
+            let by = r + (s.rb - s.ra).abs() * (r / len(sub(s.b, s.a)).max(1e-9)).min(1.0);
+            (d - by, d + by)
+        }
+        1 => {
+            // (k0 - 1) by k0 / k1, and that is never past its radii
+            let (mut k0, mut k1) = ([0f32; 2], [0f32; 2]);
+            for d in 0..3 {
+                let (l, h) = q(d);
+                let r = s.b[d];
+                for (e, x) in [l, h].into_iter().enumerate() {
+                    k0[e] += (x / r) * (x / r);
+                    k1[e] += (x / (r * r)) * (x / (r * r));
+                }
+            }
+            let (k0, k1) = (k0.map(f32::sqrt), k1.map(f32::sqrt));
+            let (rl, rh) = (s.b[0].min(s.b[1]).min(s.b[2]), s.b[0].max(s.b[1]).max(s.b[2]));
+            let gl = if k1[1] > 1e-9 { (k0[0] / k1[1]).max(rl) } else { rl };
+            let gh = if k1[0] > 1e-9 { (k0[1] / k1[0]).min(rh) } else { rh };
+            ((k0[0] - 1.0) * if k0[0] >= 1.0 { gl } else { gh }, (k0[1] - 1.0) * if k0[1] >= 1.0 { gh } else { gl })
+        }
+        2 => {
+            // it only grows with how far off each way
+            let (x, y, z) = (q(0), q(1), q(2));
+            let of = |v: [f32; 3]| sd(s, [s.a[0] + v[0], s.a[1] + v[1], s.a[2] + v[2]]);
+            (of([x.0, y.0, z.0]), of([x.1, y.1, z.1]))
+        }
+        _ => {
+            let d = sd(s, c);
+            let by = half * (s.b[0].abs() + s.b[1].abs() + s.b[2].abs());
+            (d - by, d + by)
+        }
+    };
+    (lo - SLACK, hi + SLACK)
+}
+
+/// The least and the most something comes to, or `None` where there is nothing.
+type Span = Option<(f32, f32)>;
+
+/// Those `from` the list with a say in the field anywhere within `half` of `c` each
+/// way, into `out`, and what the field can come to there. `joined`: for the end of a
+/// group kept only where it overlaps, the same end for a group kept as it is.
+fn prune(shapes: &[Shape], joined: &[u16], from: &[u16], c: [f32; 3], half: f32, out: &mut Vec<u16>) -> Span {
+    out.clear();
+    let mut f: Span = None;
+    // what each group open now began on, and where on the list
+    let mut held: Vec<(Span, usize)> = Vec::with_capacity(4);
+    // where what the field is so far begins on the list: what is k or more nearer
+    // than all of that has it to itself
+    let mut base = 0;
+    for &i in from {
+        let s = &shapes[i as usize];
+        let clear = s.k.max(0.0) + SLACK;
+        match s.op {
+            0 => {
+                let d = span(s, c, half);
+                f = match f {
+                    Some(a) if d.0 - a.1 >= clear => Some(a),
+                    Some(a) if a.0 - d.1 < clear => {
+                        out.push(i);
+                        Some((smin(a.0, d.0, s.k), smin(a.1, d.1, s.k)))
+                    }
+                    _ => {
+                        out.truncate(base);
+                        out.push(i);
+                        Some(d)
+                    }
+                };
+            }
+            1 | 2 => {
+                if let Some(a) = f {
+                    let d = span(s, c, half);
+                    let d = if s.op == 1 { (-d.1, -d.0) } else { d };
+                    if a.0 - d.1 < clear {
+                        out.push(i);
+                        f = Some((smax(a.0, d.0, s.k), smax(a.1, d.1, s.k)));
+                    }
+                }
+            }
+            4 => {
+                held.push((f, out.len()));
+                out.push(i);
+                base = out.len();
+                f = None;
+            }
+            5 | 6 => {
+                let Some((was, at)) = held.pop() else { continue };
+                base = held.last().map_or(0, |h| h.1 + 1);
+                let (a, g) = match (was, f) {
+                    (Some(a), Some(g)) => (a, g),
+                    (None, Some(_)) if s.op == 5 => {
+                        out.push(i);
+                        continue;
+                    }
+                    (Some(_), None) if s.op == 5 => {
+                        out.truncate(at);
+                        f = was;
+                        continue;
+                    }
+                    _ => {
+                        out.truncate(base);
+                        f = None;
+                        continue;
+                    }
+                };
+                // the group has no say; or it has it to itself; or both do
+                let (off, own) = if s.op == 5 { (g.0 - a.1, a.0 - g.1) } else { (a.0 - g.1, g.0 - a.1) };
+                if off >= clear {
+                    out.truncate(at);
+                    f = was;
+                } else if own >= clear {
+                    out.drain(base..at);
+                    out.push(joined[i as usize]);
+                } else {
+                    out.push(i);
+                    f = Some(if s.op == 5 {
+                        (smin(a.0, g.0, s.k), smin(a.1, g.1, s.k))
+                    } else {
+                        (smax(a.0, g.0, s.k), smax(a.1, g.1, s.k))
+                    });
+                }
+            }
+            7 => {
+                if let Some(a) = f {
+                    out.push(i);
+                    f = Some((a.0 - s.a[0], a.1 - s.a[0]));
+                }
+            }
+            _ => {}
+        }
+    }
+    f
+}
+
+/// One block: which shapes the field is there, which give the surface its colour and
+/// bones (as from and to on its layer's list), and where it is: 0 the surface may be
+/// in it, 1 it is all outside, -1 all inside.
+#[derive(Clone, Copy, Default)]
+struct Leaf {
+    field: (u32, u32),
+    own: (u32, u32),
+    side: i8,
+}
+
+struct Blocks {
+    shapes: Vec<Shape>,
+    /// All of them, for anywhere past the box.
+    all: Vec<u16>,
+    owners: Vec<u16>,
+    lo: [f32; 3],
+    size: f32,
+    n: [usize; 3],
+    /// `BIG` blocks thick each: the lists, and the blocks, x quickest.
+    layers: Vec<(Vec<u16>, Vec<Leaf>)>,
+}
+
+impl Blocks {
+    /// `dims` points of the grid each way from `lo`; `reach` how far off a shape
+    /// gives colour and bones.
+    fn new(mut shapes: Vec<Shape>, dims: [usize; 3], cell: f32, lo: [f32; 3], reach: f32) -> Blocks {
+        let many = shapes.len();
+        let mut joined = vec![0u16; many];
+        for i in 0..many {
+            if shapes[i].op == 6 {
+                joined[i] = shapes.len() as u16;
+                shapes.push(Shape { op: 5, ..shapes[i] });
+            } else {
+                joined[i] = i as u16;
+            }
+        }
+        let all: Vec<u16> = (0..many as u16).filter(|i| shapes[*i as usize].op != 3).collect();
+        let owners: Vec<u16> = (0..many as u16).filter(|i| shapes[*i as usize].owns && shapes[*i as usize].op < 4).collect();
+        let n = dims.map(|d| d.div_ceil(LEAF));
+        let size = cell * LEAF as f32;
+        let mid = |b: [usize; 3], half: f32| -> [f32; 3] {
+            [lo[0] + b[0] as f32 * size + half, lo[1] + b[1] as f32 * size + half, lo[2] + b[2] as f32 * size + half]
+        };
+        let near = |from: &[u16], c: [f32; 3], half: f32, out: &mut Vec<u16>| {
+            out.clear();
+            out.extend(from.iter().filter(|i| span(&shapes[**i as usize], c, half).0 <= reach));
+        };
+        let keep = |all: &mut Vec<u16>, l: &[u16]| {
+            let at = all.len() as u32;
+            all.extend_from_slice(l);
+            (at, all.len() as u32)
+        };
+        let side = |f: Span| match f {
+            Some((l, h)) if l < SLACK && h > -SLACK => 0,
+            Some((_, h)) if h <= -SLACK => -1,
+            _ => 1,
+        };
+        let layers = (0..n[2].div_ceil(BIG))
+            .into_par_iter()
+            .map(|t| {
+                let deep = BIG.min(n[2] - t * BIG);
+                let mut lists: Vec<u16> = Vec::new();
+                let mut leaves = vec![Leaf::default(); n[0] * n[1] * deep];
+                let (mut big, mut own, mut few, mut few_own) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                for bj in (0..n[1]).step_by(BIG) {
+                    for bi in (0..n[0]).step_by(BIG) {
+                        let half = size * BIG as f32 * 0.5;
+                        let c = mid([bi, bj, t * BIG], half);
+                        let s = side(prune(&shapes, &joined, &all, c, half, &mut big));
+                        near(&owners, c, half, &mut own);
+                        let whole = Leaf { field: keep(&mut lists, &big), own: keep(&mut lists, &own), side: s };
+                        for k in 0..deep {
+                            for j in bj..(bj + BIG).min(n[1]) {
+                                for i in bi..(bi + BIG).min(n[0]) {
+                                    let l = &mut leaves[(k * n[1] + j) * n[0] + i];
+                                    *l = whole;
+                                    if s == 0 {
+                                        let half = size * 0.5;
+                                        let c = mid([i, j, t * BIG + k], half);
+                                        l.side = side(prune(&shapes, &joined, &big, c, half, &mut few));
+                                        l.field = keep(&mut lists, &few);
+                                        near(&own, c, half, &mut few_own);
+                                        l.own = keep(&mut lists, &few_own);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (lists, leaves)
+            })
+            .collect();
+        Blocks { shapes, all, owners, lo, size, n, layers }
+    }
+
+    fn leaf(&self, i: usize, j: usize, k: usize) -> &Leaf {
+        &self.layers[k / BIG].1[((k % BIG) * self.n[1] + j) * self.n[0] + i]
+    }
+
+    fn list(&self, k: usize, of: (u32, u32)) -> &[u16] {
+        &self.layers[k / BIG].0[of.0 as usize..of.1 as usize]
+    }
+
+    /// The block `p` is in, if it is in one.
+    fn at(&self, p: [f32; 3]) -> Option<[usize; 3]> {
+        let mut b = [0usize; 3];
+        for d in 0..3 {
+            let x = (p[d] - self.lo[d]) / self.size;
+            if !(x >= 0.0 && x < self.n[d] as f32) {
+                return None;
+            }
+            b[d] = x as usize;
+        }
+        Some(b)
+    }
+
+    /// The field at `p`, wherever it is.
+    fn field(&self, p: [f32; 3]) -> f32 {
+        let list = match self.at(p) {
+            Some([i, j, k]) => self.list(k, self.leaf(i, j, k).field),
+            None => &self.all,
+        };
+        field(&self.shapes, list, p)
+    }
+
+    /// Those that may give `p` its colour and its bones.
+    fn owners(&self, p: [f32; 3]) -> &[u16] {
+        match self.at(p) {
+            Some([i, j, k]) => self.list(k, self.leaf(i, j, k).own),
+            None => &self.owners,
+        }
+    }
+}
+
 /// The mesh: [vertices, normals, colours, indices, bones, weights], or an
 /// empty array. `cell` the grid's spacing; `lo`/`hi` the box to mesh in;
 /// `soft` how far (metres) colour and weight blend between shapes; `ao` how
@@ -208,12 +512,42 @@ pub fn mesh(src: &[f32], cell: f32, lo: [f32; 3], hi: [f32; 3], soft: f32, ao: f
     let at = |i: usize, j: usize, k: usize| -> [f32; 3] {
         [lo[0] + i as f32 * cell, lo[1] + j as f32 * cell, lo[2] + k as f32 * cell]
     };
-    // the field on the grid, a z slice per task
+    // past this a shape's part in the colour and the bones comes to nothing (below)
+    let reach = 7.0 * soft.max(1e-4);
+    let blocks = Blocks::new(shapes, [nx, ny, nz], cell, lo, reach);
+    let shapes = &blocks.shapes;
+    let [bx, by, _] = blocks.n;
+    // the field on the grid, a layer of blocks per task: at every corner of a block
+    // the surface may be in, and of the rest only which side of it they are on
     let mut grid = vec![0f32; nx * ny * nz];
-    grid.par_chunks_mut(nx * ny).enumerate().for_each(|(k, slab)| {
-        for j in 0..ny {
-            for i in 0..nx {
-                slab[j * nx + i] = field(&shapes, at(i, j, k));
+    grid.par_chunks_mut(nx * ny * LEAF).enumerate().for_each(|(bk, slab)| {
+        let deep = slab.len() / (nx * ny);
+        for bj in 0..by {
+            for bi in 0..bx {
+                let l = blocks.leaf(bi, bj, bk);
+                let list = blocks.list(bk, l.field);
+                // (its low sides are the high ones of the blocks before it)
+                let mut wanted = [false; 8];
+                for (n, w) in wanted.iter_mut().enumerate() {
+                    let (di, dj, dk) = (n & 1, (n >> 1) & 1, (n >> 2) & 1);
+                    *w = bi >= di && bj >= dj && bk >= dk && blocks.leaf(bi - di, bj - dj, bk - dk).side == 0;
+                }
+                let any = wanted.iter().any(|w| *w);
+                for ck in 0..deep {
+                    for j in bj * LEAF..((bj + 1) * LEAF).min(ny) {
+                        let row = (ck * ny + j) * nx;
+                        for i in bi * LEAF..((bi + 1) * LEAF).min(nx) {
+                            let low = [i % LEAF == 0, j % LEAF == 0, ck == 0];
+                            let ask = any && (0..8).any(|n| wanted[n]
+                                && (0..3).all(|d| (n >> d) & 1 == 0 || low[d]));
+                            slab[row + i] = if ask {
+                                field(shapes, list, at(i, j, bk * LEAF + ck))
+                            } else {
+                                l.side as f32
+                            };
+                        }
+                    }
+                }
             }
         }
     });
@@ -222,104 +556,117 @@ pub fn mesh(src: &[f32], cell: f32, lo: [f32; 3], hi: [f32; 3], soft: f32, ao: f
     // crosses the cell's edges
     let cells = (nx - 1) * (ny - 1) * (nz - 1);
     let cid = |i: usize, j: usize, k: usize| (k * (ny - 1) + j) * (nx - 1) + i;
-    let found: Vec<Option<[f32; 3]>> = (0..cells)
+    // the cells of one layer in blocks the surface may be in, in order
+    let each = |j: usize, k: usize, from: usize, to: &mut dyn FnMut(usize)| {
+        for bi in from / LEAF..bx {
+            if blocks.leaf(bi, j / LEAF, k / LEAF).side == 0 {
+                for i in (bi * LEAF).max(from)..((bi + 1) * LEAF).min(nx - 1) {
+                    to(i);
+                }
+            }
+        }
+    };
+    let found: Vec<Vec<(usize, [f32; 3])>> = (0..nz - 1)
         .into_par_iter()
-        .map(|c| {
-            let i = c % (nx - 1);
-            let j = (c / (nx - 1)) % (ny - 1);
-            let k = c / ((nx - 1) * (ny - 1));
-            let mut v = [0f32; 8];
-            let mut inside = 0;
-            for n in 0..8 {
-                let (di, dj, dk) = (n & 1, (n >> 1) & 1, (n >> 2) & 1);
-                v[n] = g(i + di, j + dj, k + dk);
-                if v[n] < 0.0 {
-                    inside += 1;
-                }
-            }
-            if inside == 0 || inside == 8 {
-                return None;
-            }
-            const EDGES: [(usize, usize); 12] = [
-                (0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7),
-            ];
-            let mut sum = [0f32; 3];
-            let mut n = 0.0;
-            for (e0, e1) in EDGES {
-                let (a, b) = (v[e0], v[e1]);
-                if (a < 0.0) != (b < 0.0) {
-                    let t = a / (a - b);
-                    let p0 = [(e0 & 1) as f32, ((e0 >> 1) & 1) as f32, ((e0 >> 2) & 1) as f32];
-                    let p1 = [(e1 & 1) as f32, ((e1 >> 1) & 1) as f32, ((e1 >> 2) & 1) as f32];
-                    for d in 0..3 {
-                        sum[d] += p0[d] + (p1[d] - p0[d]) * t;
+        .map(|k| {
+            let mut out = Vec::new();
+            for j in 0..ny - 1 {
+                each(j, k, 0, &mut |i| {
+                    let mut v = [0f32; 8];
+                    let mut inside = 0;
+                    for n in 0..8 {
+                        let (di, dj, dk) = (n & 1, (n >> 1) & 1, (n >> 2) & 1);
+                        v[n] = g(i + di, j + dj, k + dk);
+                        if v[n] < 0.0 {
+                            inside += 1;
+                        }
                     }
-                    n += 1.0;
-                }
+                    if inside == 0 || inside == 8 {
+                        return;
+                    }
+                    const EDGES: [(usize, usize); 12] = [
+                        (0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7),
+                    ];
+                    let mut sum = [0f32; 3];
+                    let mut n = 0.0;
+                    for (e0, e1) in EDGES {
+                        let (a, b) = (v[e0], v[e1]);
+                        if (a < 0.0) != (b < 0.0) {
+                            let t = a / (a - b);
+                            let p0 = [(e0 & 1) as f32, ((e0 >> 1) & 1) as f32, ((e0 >> 2) & 1) as f32];
+                            let p1 = [(e1 & 1) as f32, ((e1 >> 1) & 1) as f32, ((e1 >> 2) & 1) as f32];
+                            for d in 0..3 {
+                                sum[d] += p0[d] + (p1[d] - p0[d]) * t;
+                            }
+                            n += 1.0;
+                        }
+                    }
+                    let o = at(i, j, k);
+                    out.push((cid(i, j, k),
+                        [o[0] + sum[0] / n * cell, o[1] + sum[1] / n * cell, o[2] + sum[2] / n * cell]));
+                });
             }
-            let o = at(i, j, k);
-            Some([o[0] + sum[0] / n * cell, o[1] + sum[1] / n * cell, o[2] + sum[2] / n * cell])
+            out
         })
         .collect();
     let mut index_of = vec![-1i32; cells];
-    let mut verts: Vec<[f32; 3]> = Vec::new();
-    for (c, f) in found.iter().enumerate() {
-        if let Some(p) = f {
-            index_of[c] = verts.len() as i32;
-            verts.push(*p);
-        }
+    let mut verts: Vec<[f32; 3]> = Vec::with_capacity(found.iter().map(Vec::len).sum());
+    for (c, p) in found.into_iter().flatten() {
+        index_of[c] = verts.len() as i32;
+        verts.push(p);
     }
     if verts.is_empty() {
         return None;
     }
     // a quad across every grid edge the surface crosses, from the four cells
     // round it; wound by which way the field goes along the edge
-    let mut idx: Vec<i32> = Vec::new();
-    for k in 1..nz - 1 {
-        for j in 1..ny - 1 {
-            for i in 1..nx - 1 {
-                let v0 = g(i, j, k);
-                for axis in 0..3 {
-                    let (i1, j1, k1) = match axis {
-                        0 => (i + 1, j, k),
-                        1 => (i, j + 1, k),
-                        _ => (i, j, k + 1),
-                    };
-                    if i1 >= nx || j1 >= ny || k1 >= nz {
-                        continue;
+    let quads: Vec<Vec<i32>> = (1..nz - 1)
+        .into_par_iter()
+        .map(|k| {
+            let mut idx: Vec<i32> = Vec::new();
+            for j in 1..ny - 1 {
+                each(j, k, 1, &mut |i| {
+                    let v0 = g(i, j, k);
+                    for axis in 0..3 {
+                        let v1 = match axis {
+                            0 => g(i + 1, j, k),
+                            1 => g(i, j + 1, k),
+                            _ => g(i, j, k + 1),
+                        };
+                        if (v0 < 0.0) == (v1 < 0.0) {
+                            continue;
+                        }
+                        // the four cells sharing this edge
+                        let q: [usize; 4] = match axis {
+                            0 => [cid(i, j - 1, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i, j - 1, k)],
+                            1 => [cid(i - 1, j, k - 1), cid(i - 1, j, k), cid(i, j, k), cid(i, j, k - 1)],
+                            _ => [cid(i - 1, j - 1, k), cid(i, j - 1, k), cid(i, j, k), cid(i - 1, j, k)],
+                        };
+                        let a = [index_of[q[0]], index_of[q[1]], index_of[q[2]], index_of[q[3]]];
+                        if a.iter().any(|x| *x < 0) {
+                            continue;
+                        }
+                        // Godot's front faces wind clockwise seen from outside
+                        if v0 < 0.0 {
+                            idx.extend_from_slice(&[a[0], a[2], a[1], a[0], a[3], a[2]]);
+                        } else {
+                            idx.extend_from_slice(&[a[0], a[1], a[2], a[0], a[2], a[3]]);
+                        }
                     }
-                    let v1 = g(i1, j1, k1);
-                    if (v0 < 0.0) == (v1 < 0.0) {
-                        continue;
-                    }
-                    // the four cells sharing this edge
-                    let q: [usize; 4] = match axis {
-                        0 => [cid(i, j - 1, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i, j - 1, k)],
-                        1 => [cid(i - 1, j, k - 1), cid(i - 1, j, k), cid(i, j, k), cid(i, j, k - 1)],
-                        _ => [cid(i - 1, j - 1, k), cid(i, j - 1, k), cid(i, j, k), cid(i - 1, j, k)],
-                    };
-                    let a = [index_of[q[0]], index_of[q[1]], index_of[q[2]], index_of[q[3]]];
-                    if a.iter().any(|x| *x < 0) {
-                        continue;
-                    }
-                    // Godot's front faces wind clockwise seen from outside
-                    if v0 < 0.0 {
-                        idx.extend_from_slice(&[a[0], a[2], a[1], a[0], a[3], a[2]]);
-                    } else {
-                        idx.extend_from_slice(&[a[0], a[1], a[2], a[0], a[2], a[3]]);
-                    }
-                }
+                });
             }
-        }
-    }
+            idx
+        })
+        .collect();
+    let idx = quads.concat();
     // per vertex: normal, colour, weights
     let h = cell * 0.5;
     let per: Vec<([f32; 3], [f32; 4], [i32; 4], [f32; 4])> = verts
         .par_iter()
         .map(|p| {
-            let dx = field(&shapes, [p[0] + h, p[1], p[2]]) - field(&shapes, [p[0] - h, p[1], p[2]]);
-            let dy = field(&shapes, [p[0], p[1] + h, p[2]]) - field(&shapes, [p[0], p[1] - h, p[2]]);
-            let dz = field(&shapes, [p[0], p[1], p[2] + h]) - field(&shapes, [p[0], p[1], p[2] - h]);
+            let dx = blocks.field([p[0] + h, p[1], p[2]]) - blocks.field([p[0] - h, p[1], p[2]]);
+            let dy = blocks.field([p[0], p[1] + h, p[2]]) - blocks.field([p[0], p[1] - h, p[2]]);
+            let dz = blocks.field([p[0], p[1], p[2] + h]) - blocks.field([p[0], p[1], p[2] - h]);
             let l = len([dx, dy, dz]).max(1e-9);
             let n = [dx / l, dy / l, dz / l];
             // how shut in it is: the field along the normal, against how far
@@ -328,7 +675,7 @@ pub fn mesh(src: &[f32], cell: f32, lo: [f32; 3], hi: [f32; 3], soft: f32, ao: f
             let mut w = 0.5;
             for s in 1..=5 {
                 let t = soft.max(cell) * 0.9 * s as f32;
-                let d = field(&shapes, [p[0] + n[0] * t, p[1] + n[1] * t, p[2] + n[2] * t]);
+                let d = blocks.field([p[0] + n[0] * t, p[1] + n[1] * t, p[2] + n[2] * t]);
                 occ += w * (t - d).max(0.0) / t;
                 w *= 0.5;
             }
@@ -338,13 +685,11 @@ pub fn mesh(src: &[f32], cell: f32, lo: [f32; 3], hi: [f32; 3], soft: f32, ao: f
             let mut cw = 0.0;
             let mut bw: Vec<(i32, f32)> = Vec::new();
             let mut best = (0usize, f32::INFINITY);
-            for (si, s) in shapes.iter().enumerate() {
-                if !s.owns || s.op >= 4 {
-                    continue;
-                }
+            for &si in blocks.owners(*p) {
+                let s = &shapes[si as usize];
                 let d = sd(s, *p);
                 if d < best.1 && s.mode != 2 {
-                    best = (si, d);
+                    best = (si as usize, d);
                 }
                 let wt = (-(d.max(0.0)) / soft.max(1e-4)).exp();
                 if wt < 1e-3 {
@@ -363,6 +708,16 @@ pub fn mesh(src: &[f32], cell: f32, lo: [f32; 3], hi: [f32; 3], soft: f32, ao: f
                         e.1 += wt;
                     } else {
                         bw.push((s.bone, wt));
+                    }
+                }
+            }
+            if (cw <= 1e-6 || bw.is_empty()) && best.1 > reach {
+                // (none of them near: the nearest there is, then)
+                for &si in &blocks.owners {
+                    let s = &shapes[si as usize];
+                    let d = sd(s, *p);
+                    if d < best.1 && s.mode != 2 {
+                        best = (si as usize, d);
                     }
                 }
             }
@@ -626,11 +981,63 @@ impl Sculpt {
         arr
     }
 
+    /// Where the line `from`..`to` first meets a body that has moved since it was
+    /// shaped: `home` puts a point of the world back where it was at rest, one for each
+    /// bone. How far along the line (0 to 1), and how far from him it was there: less
+    /// than `cloth` where it met him, and where it went by, the place it came nearest.
+    ///
+    /// What belongs to a bone is asked of by itself, so the flesh that joins two of them
+    /// is some millimetres thinner than it is drawn.
+    #[func]
+    fn met(&self, shapes: PackedFloat32Array, home: Array<Transform3D>, from: Vector3, to: Vector3,
+            cloth: f64) -> Vector2 {
+        let shapes = parse(shapes.as_slice());
+        let mut best = (1.0f32, f32::INFINITY);
+        for (b, home) in home.iter_shared().enumerate() {
+            if !shapes.iter().any(|s| s.op < 3 && s.bone == b as i32) {
+                continue;
+            }
+            // his own, and what puts groups of them together
+            let list: Vec<u16> = (0..shapes.len() as u16)
+                .filter(|&i| {
+                    let s = &shapes[i as usize];
+                    s.op > 3 || (s.op < 3 && s.bone == b as i32)
+                })
+                .collect();
+            let (a, z) = (home * from, home * to);
+            let way = z - a;
+            let long = way.length().max(1e-6);
+            let mut t = 0.0f32;
+            // (what blends or squashes a shape makes the distance to it no more than a
+            // good guess: short steps, and shorter close to)
+            for _ in 0..400 {
+                let p = a + way * t;
+                let off = field(&shapes, &list, [p.x, p.y, p.z]);
+                let met = best.1 < cloth as f32;
+                if off < cloth as f32 {
+                    if !met || t < best.0 {
+                        best = (t, off);
+                    }
+                    break;
+                }
+                if !met && off < best.1 {
+                    best = (t, off);
+                }
+                t += ((off - cloth as f32) * 0.6).clamp(0.0008, 0.25) / long;
+                if t > 1.0 || (met && t >= best.0) {
+                    break;
+                }
+            }
+        }
+        Vector2::new(best.0, best.1)
+    }
+
     #[func]
     fn mesh(&self, shapes: PackedFloat32Array, cell: f64, lo: Vector3, hi: Vector3, soft: f64,
             ao: f64) -> VarArray {
-        let out = mesh(shapes.as_slice(), cell as f32, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z],
-            soft as f32, ao as f32);
+        let src = shapes.as_slice();
+        let out = crate::pool::by_caller(|| mesh(src, cell as f32, [lo.x, lo.y, lo.z],
+            [hi.x, hi.y, hi.z], soft as f32, ao as f32));
         let mut arr = VarArray::new();
         let Some(m) = out else { return arr; };
         let v: Vec<Vector3> = m.verts.iter().map(|p| Vector3::new(p[0], p[1], p[2])).collect();

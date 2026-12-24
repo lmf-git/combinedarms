@@ -13,8 +13,10 @@ const NATO_CAS := ["a10", "f16"]
 const OPFOR_CAS := ["su35", "mig29"]
 const AI_TRANSPORTS := ["c130", "ac130"]
 
-## The command-line test harness: see `TestHarness`. Null in a normal game.
-var harness: TestHarness = null
+## The command-line test harness: see `TestHarness`. Null in a normal game, and
+## not named by its type: named, it and every suite it owns -- forty thousand
+## lines, a fifth of the code -- were read and compiled by every start there is.
+var harness: RefCounted = null
 ## Parts of the world kept in their own scripts; see each class.
 var vision_fx := VisionFx.new(self)
 var fleet_yard := FleetYard.new(self)
@@ -280,6 +282,7 @@ func _ready() -> void:
 	# ground that is there rather than on the sea level it used to assume.
 	Sim.resite_home_field()
 	WorldBake.begin()
+	Sfx.begin()
 	_environment()
 	_mark.call("environment")
 	scenery = Scenery.new()
@@ -334,10 +337,18 @@ func _ready() -> void:
 	craters.name = "Craters"
 	craters.terrain = terrain
 	add_child(craters)
+	# and one of everything a fight will want drawn: see `Rehearsal`
+	Rehearsal.hang(self, terrain)
+	# (and on a machine that draws nothing, all that a soldier is put together from)
+	Anatomy.get_ahead()
 	# the near country, thick: see `Undergrowth`
 	var undergrowth := Undergrowth.new()
 	undergrowth.name = "Undergrowth"
 	add_child(undergrowth)
+	# what somebody on the side has pointed out: see `Marks`
+	var marks := Marks.new()
+	marks.name = "Marks"
+	add_child(marks)
 	# and the trees and rocks near him solid: see `NearScatter`
 	var near_scatter := NearScatter.new()
 	near_scatter.name = "NearScatter"
@@ -538,6 +549,7 @@ func _ready() -> void:
 	# Everything generated this run that will be the same the next one.
 	WorldBake.put_grown("node_stats", Sim.native.terrain_stats_take())
 	WorldBake.finish()
+	WorldBake.ground(true)        # taken now, with the chart where it starts
 	# One line for the whole start-up, and the breakdown only when asked for.
 	print("[boot] ready in %.1f s (%s bake)" % [
 		float(Time.get_ticks_msec() - int(_t0[1])) * 0.001,
@@ -597,13 +609,13 @@ func _ready() -> void:
 			while planet.warming():
 				await _paint("Mapping from orbit", 0.992, "%d of %d" % [i + 1, dirs.size()])
 		print("[boot] cache warmed in %d ms" % (Time.get_ticks_msec() - t_warm))
-		# the guns' sounds, made once: the street fight asked for them on the
-		# frame it started, three quarters of a tenth of a second of it
-		await _paint("Loading the armoury", 0.995)
-		Sfx.warm(Firearm.SOUNDS)
-		Sfx.warm(GunVoices.all_clips())
+		# every sound there is, if this is the start that makes them
+		while not Sfx.made():
+			await _paint("Loading the armoury", 0.995)
 	await _paint("Ready", 1.0)
 	booting = false
+	if Sim.native.has_method("playing"):
+		Sim.native.playing()
 	# The world first, behind the screen that is still up. No turntable and no
 	# vehicle on it: the hangar opens on the country, and a model only appears
 	# once somebody has asked to look at one.
@@ -759,7 +771,6 @@ func _environment() -> void:
 	sun.rotation_degrees = Vector3(-40, 136, 0)
 	sun.light_energy = 1.18
 	sun.light_color = Color(1.0, 0.96, 0.9)
-	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = SHADOW_FAR
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_blend_splits = true
@@ -767,15 +778,14 @@ func _environment() -> void:
 	# the atlas: texels a decimetre and more across, which crawled and shook
 	# as the view moved, and the bias that has to grow with them (Godot's
 	# 0.1 and 2.0) stood every building and car off its own shadow -- a gap of
-	# daylight under each. Short near splits and a small bias.
-	sun.directional_shadow_split_1 = 0.025
-	sun.directional_shadow_split_2 = 0.08
-	sun.directional_shadow_split_3 = 0.28
+	# daylight under each. Short near splits and a small bias (`Sim.SHADOWS`).
 	sun.shadow_bias = 0.03
-	sun.shadow_normal_bias = 0.6
 	sun.directional_shadow_pancake_size = 30.0
+	# (for a view that has to do without it)
+	sun.layers = SecondView.SUN_LAYER
 	add_child(sun)
 	_sun = sun
+	dress_sun()
 
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-18, -44, 0)
@@ -839,8 +849,7 @@ func _set_preview(id: String) -> void:
 		sh.position = Vector3(0, 0, 0)
 		sh.rotation = Vector3.ZERO
 		# no wake or funnel smoke on a turntable: a white smear beside her
-		for fx in sh.find_children("*", "GPUParticles3D", true, false) \
-				+ sh.find_children("*", "CPUParticles3D", true, false):
+		for fx in sh.find_children("*", "Puffs", true, false):
 			(fx as Node3D).visible = false
 		preview.scale = Vector3.ONE * (16.0 / maxf(float(Ship.KINDS[id.substr(4)]["len"]), 20.0))
 		return
@@ -883,6 +892,21 @@ func sun_toward() -> Vector3:
 	return _sun.global_transform.basis.z if is_instance_valid(_sun) else Vector3.UP
 
 
+## Its shadows as they have been chosen (`Sim.apply_graphics`).
+func dress_sun() -> void:
+	if not is_instance_valid(_sun):
+		return
+	var how: Dictionary = Sim.SHADOWS[Sim.shadows_on]
+	_sun.shadow_enabled = int(how["size"]) > 0
+	if not _sun.shadow_enabled:
+		return
+	var to: Vector3 = how["to"]
+	_sun.directional_shadow_split_1 = to.x
+	_sun.directional_shadow_split_2 = to.y
+	_sun.directional_shadow_split_3 = to.z
+	_sun.shadow_blur = how["soft"]
+	_sun.shadow_normal_bias = how["off"]
+
 func _shadow_reach() -> void:
 	var vc: Camera3D = get_viewport().get_camera_3d()
 	if vc == null or not is_instance_valid(_sun):
@@ -899,7 +923,7 @@ func _shadow_reach() -> void:
 	# and the stars drawn a pixel across, as the view's pixels are
 	if weather != null and is_instance_valid(weather) and weather._psm != null:
 		var vh: float = maxf(vc.get_viewport().get_visible_rect().size.y, 1.0)
-		weather._psm.set_shader_parameter("star_px", deg_to_rad(vc.fov) / vh)
+		weather.tell_sky(weather._psm, &"star_px", deg_to_rad(vc.fov) / vh)
 
 func _process(delta: float) -> void:
 	# Where the planet is in its year. Pushed to everything that colours ground
@@ -930,7 +954,7 @@ func _process(delta: float) -> void:
 		if eye != null:
 			weather.thin_air(_env, Sim.altitude(eye.global_position), _psm)
 			if _psm != null:
-				_psm.set_shader_parameter("sky_up", Sim.up_at(eye.global_position))
+				weather.tell_sky(_psm, &"sky_up", Sim.up_at(eye.global_position))
 		# the satellite view with the air cleared away: the ground as a map
 		# would show it, no haze over it
 		if SatView.clear_air and is_instance_valid(sat_view) and sat_view.active():
@@ -967,11 +991,11 @@ func _tick_world(delta: float) -> void:
 		crew.gunner_input(delta)
 	# The battery follows the sight whether or not the trigger is down, so the
 	# barrels are visibly laid on the mark before the first round leaves them.
-	if is_instance_valid(player) and player.has_method("aim_battery") \
-			and pod != null and pod.active:
+	if is_instance_valid(player) and player.spec.get("gunship", false) \
+			and pod != null and pod.active and pod.platform == player:
 		var lay: Vector3 = pod.aim_point()
-		if lay != Vector3.INF and player.has_method("lay_battery"):
-			player.lay_battery(lay)
+		if lay != Vector3.INF:
+			player.battery.lay(lay)
 	if pod and pod.active and not gunning \
 			and (not running or on_foot or not is_instance_valid(pod.platform)):
 		pod.toggle()
@@ -981,14 +1005,18 @@ func _tick_world(delta: float) -> void:
 	# orbit camera you are outside the aeroplane and there is nothing to read it
 	# off, so the flight page only draws from the cockpit. Checked on its own:
 	# hanging it off the audio rig meant it never ran if there was no sound.
-	# and back to the bridge, or the driver's seat, once the round has gone
-	if _cam_was_ship and is_instance_valid(cam) and not is_instance_valid(cam.weapon_cam):
+	# and back to the bridge, or the driver's seat, once the round has gone off and that has
+	# been watched. (It was the moment the round was gone: the view jumped home out of the
+	# middle of the burst it had been flown all that way to see.)
+	if _cam_was_ship and (not is_instance_valid(cam) or not cam.riding()):
 		_cam_was_ship = false
 		if is_instance_valid(ship) and is_instance_valid(ship.cam):
 			ship.cam.current = true
-	if _cam_was_tank and is_instance_valid(cam) and not is_instance_valid(cam.weapon_cam):
+	if _cam_was_tank and (not is_instance_valid(cam) or not cam.riding() \
+			or not is_instance_valid(tank) or not tank.alive):
 		_cam_was_tank = false
 		if is_instance_valid(tank) and is_instance_valid(tank.cam):
+			tank.look_now()
 			tank.cam.current = true
 	# back to his own eyes once it has gone off and been watched going off --
 	# or at once if he is killed while he watches it. Only while he lived was
@@ -1497,8 +1525,9 @@ func _make_player(id: String) -> void:
 	add_child(player)
 	player.store_released.connect(_on_store_released)
 	player.touched_down.connect(_on_touchdown)
-	player.died.connect(func(_w):
-		Sim.report("you were shot down", Sim.Ev.BAD)
+	player.died.connect(func(w: Node) -> void:
+		if not (w as Aircraft).abandoned:
+			Sim.report("you were shot down", Sim.Ev.BAD)
 		session.offer_redeploy())
 
 	if cam == null:
@@ -1930,6 +1959,11 @@ func _on_store_released(m: Node) -> void:
 		# every other machine that hit things there as well
 		net.launches.share(player, m)
 
+## When the last round of such a gun went, on the game's clock, and how long a silence makes
+## the next one the first of a new burst.
+var _burst_t := -100.0
+const BURST_GAP := 0.7
+
 ## Every round fired anywhere, offered to the weapon camera by `Effects.watch`.
 ## It takes the player's own -- from his gun on foot, his rocket or his
 ## missile, the aeroplane's cannon, the vehicle's guns -- one at a time. A gun
@@ -1944,7 +1978,17 @@ func _offer_round(shot: Node3D, shooter: Node) -> void:
 		or (not on_foot and shooter == player) \
 		or (is_instance_valid(tank) and shooter == tank) \
 		or (is_instance_valid(ship) and shooter == ship)
-	if not mine or cam.riding():
+	if not mine:
+		return
+	# Of an automatic gun on a vehicle or an aeroplane, the first of a burst and no more.
+	# With the trigger held down the view went off after another of them every couple of
+	# seconds for as long as he fired, which looked like a fault and was no way to aim.
+	if not on_foot and shot is Tracer:
+		var since: float = Sim.sea_time - _burst_t
+		_burst_t = Sim.sea_time
+		if since < BURST_GAP and since >= 0.0:
+			return
+	if cam.riding():
 		return
 	# Good shots only: flown ahead now, ridden if it will be worth seeing
 	if Sim.shot_cam >= 2:

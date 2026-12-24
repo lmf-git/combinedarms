@@ -29,6 +29,8 @@ const BUDGET := 18
 const REAL_R := 75.0
 const CELL := 16.0
 const LIGHT_COLOUR := Color(1.0, 0.72, 0.40)
+## How far round its foot a lamp lights what is there.
+const POOL_R := 7.0
 ## How far off a lit street still shows, in metres.
 const SEEN_TO := 4000.0
 
@@ -121,9 +123,39 @@ func _instances(mm: MultiMesh) -> MultiMeshInstance3D:
 
 func _enter_tree() -> void:
 	all.append(self)
+	_laid_out = false
+	set_notify_transform(true)
 
 func _exit_tree() -> void:
 	all.erase(self)
+	_laid_out = false
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_TRANSFORM_CHANGED:
+		_laid_out = false
+
+## The batches with a lantern over each square of country, SQUARE across, so
+## that a round is tried against the town it is in and not against every town
+## there is: [batch, the bottom and the top of its lanterns] each. Laid out
+## again once one is put up, taken down or carried.
+static var _squares: Dictionary = {}
+static var _laid_out := false
+const SQUARE := 256.0
+
+static func _lay_out() -> void:
+	_laid_out = true
+	_squares = {}
+	var lanterns := PackedVector3Array()
+	for s: StreetLamps in all:
+		lanterns.append_array(s.global_transform * s._pos)
+		var b: AABB = s.global_transform * s._aabb.grow(LANTERN_R)
+		for z in range(floori(b.position.z / SQUARE), floori(b.end.z / SQUARE) + 1):
+			for x in range(floori(b.position.x / SQUARE), floori(b.end.x / SQUARE) + 1):
+				var key := Vector2i(x, z)
+				if not _squares.has(key):
+					_squares[key] = []
+				(_squares[key] as Array).append([s, b.position.y, b.end.y])
+	Sim.native.air_lanterns(lanterns, LANTERN_R)
 
 func _process(delta: float) -> void:
 	# one of them does it for all of them, once a frame
@@ -197,6 +229,24 @@ func _light(which: Array) -> void:
 		l.light_energy = 5.0 * night
 		l.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), _pos[i] - Vector3(0, 0.05, 0))
 
+## What the lamps lit just now come to on a cloud of dust or smoke `r` across about
+## `at`, in the card's own terms: it is drawn without the engine's lights
+## (`CollapseDust`), so it has them all as one, by how much of it they reach.
+static func on_cloud(at: Vector3, r: float) -> Vector3:
+	if night <= 0.05:
+		return Vector3.ZERO
+	var sum := 0.0
+	for s in all:
+		if not is_instance_valid(s):
+			continue
+		for l: SpotLight3D in (s as StreetLamps)._lights:
+			if l.visible:
+				var off: Vector3 = l.global_position - at
+				off.y = 0.0
+				sum += clampf((r + POOL_R - off.length()) / POOL_R, 0.0, 1.0)
+	var c: Color = LIGHT_COLOUR.srgb_to_linear() * (0.13 * night * minf(sum * minf(POOL_R * POOL_R / (r * r), 1.0), 1.5))
+	return Vector3(c.r, c.g, c.b)
+
 ## A round from `from` to `to` (world): the lanterns it went through, out.
 func _shot_here(from: Vector3, to: Vector3) -> bool:
 	var inv: Transform3D = global_transform.affine_inverse()
@@ -247,10 +297,15 @@ static func smash_fx(world: Node, at: Vector3) -> void:
 ## A round has flown `from` `to` (world): any street lamp or light in a
 ## building it went through is shot out. Returns whether one was.
 static func shot(from: Vector3, to: Vector3) -> bool:
+	if not _laid_out:
+		_lay_out()
 	var hit := false
-	for s in all:
-		if is_instance_valid(s) and (s as StreetLamps)._shot_here(from, to):
-			hit = true
+	for z in range(floori(minf(from.z, to.z) / SQUARE), floori(maxf(from.z, to.z) / SQUARE) + 1):
+		for x in range(floori(minf(from.x, to.x) / SQUARE), floori(maxf(from.x, to.x) / SQUARE) + 1):
+			for e: Array in _squares.get(Vector2i(x, z), []):
+				# (a round down a street goes by under them all)
+				if maxf(from.y, to.y) >= float(e[1]) and minf(from.y, to.y) <= float(e[2]):
+					hit = (e[0] as StreetLamps)._shot_here(from, to) or hit
 	if Furnish.lamp_cells.is_empty():
 		return hit
 	var c0 := Vector2i(floori(minf(from.x, to.x) / Furnish.LAMP_CELL), floori(minf(from.z, to.z) / Furnish.LAMP_CELL))
@@ -266,7 +321,7 @@ static func shot(from: Vector3, to: Vector3) -> bool:
 				if not is_instance_valid(f) or (f as Node3D).has_meta("out"):
 					continue
 				var p: Vector3 = (f as Node3D).global_position
-				if Geometry3D.get_closest_point_to_segment(p, from, to).distance_to(p) < 0.4:
+				if Geometry3D.get_closest_point_to_segment(p, from, to).distance_to(p) < Furnish.LAMP_R:
 					Furnish.lamp_out(f)
 					hit = true
 	return hit

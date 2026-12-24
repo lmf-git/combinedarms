@@ -75,7 +75,7 @@ static func _run(st: SurfaceTool, secs: Array, cap := true) -> void:
 
 ## An upright drum.
 static func _drum(st: SurfaceTool, at: Vector3, r0: float, r1: float, h: float) -> void:
-	FlightDeck._tube(st, at, at + Vector3(0, h, 0), r0, r1, 14)
+	MeshKit.rod(st, at, at + Vector3(0, h, 0), r0, r1, 14)
 	var top := PackedVector3Array()
 	var low := PackedVector3Array()
 	for i in 14:
@@ -122,12 +122,12 @@ static func details(root: Node3D, out: Dictionary, mats: Dictionary) -> void:
 				var a: float = TAU * float(k) / float(n)
 				MeshKit.cone(black, 0.030, 0.030, -0.726, -0.70, px + Vector3(cos(a), sin(a), 0) * 0.078 * float(ring_i), 8)
 		# a grab rail and step under the hood, the aerials
-		FlightDeck._tube(dark, Vector3(s * 0.64, -0.12, -3.3), Vector3(s * 0.68, -0.05, -2.3), 0.016, 0.016, 6)
+		MeshKit.rod(dark, Vector3(s * 0.64, -0.12, -3.3), Vector3(s * 0.68, -0.05, -2.3), 0.016, 0.016, 6)
 		# the leg: a trailing arm from the cheek down to the axle, and its damper
 		var leg: Node3D = out["gear"][0 if s < 0.0 else 1]
 		var arm := MeshKit.begin()
-		FlightDeck._tube(arm, Vector3(-s * 0.36, 0.28, -0.62), Vector3(-s * 0.10, -0.50, 0.0), 0.085, 0.065, 8)
-		FlightDeck._tube(arm, Vector3(-s * 0.22, 0.50, 0.10), Vector3(-s * 0.06, -0.42, 0.0), 0.075, 0.045, 8)
+		MeshKit.rod(arm, Vector3(-s * 0.36, 0.28, -0.62), Vector3(-s * 0.10, -0.50, 0.0), 0.085, 0.065, 8)
+		MeshKit.rod(arm, Vector3(-s * 0.22, 0.50, 0.10), Vector3(-s * 0.06, -0.42, 0.0), 0.075, 0.045, 8)
 		leg.add_child(MeshKit.mi(MeshKit.finish(arm, mats["paint"]), "Arm"))
 	# the sight on the nose: a turning drum, the day window one side of it and
 	# the night one the other, and the pilot's own night eye on top

@@ -1442,6 +1442,7 @@ func _run_bridge_fall() -> void:
 		cam.queue_free()
 	obs.unpin()
 	print("[bfall] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
 #endregion
 
 
@@ -1635,6 +1636,7 @@ func _run_nav_test() -> void:
 	if low > 0:
 		bad.append("air route into the ground")
 	print("[nav] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
 #endregion
 
 

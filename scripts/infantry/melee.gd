@@ -23,7 +23,7 @@ static func victim(who: Node3D, side: int, facing: Vector3) -> Node3D:
 	var best_d := INF
 	var at: Vector3 = who.global_position
 	var f := Vector3(facing.x, 0.0, facing.z).normalized()
-	for n in who.get_tree().get_nodes_in_group("infantry"):
+	for n in Effects.on_foot(who.get_tree()):
 		if n == who or not (n is Node3D) or not n.has_method("melee_hit"):
 			continue
 		var nd := n as Node3D

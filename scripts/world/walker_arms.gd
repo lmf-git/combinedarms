@@ -4,7 +4,8 @@ extends RefCounted
 
 var w: Walker
 
-var _throw_flash := false
+## What is in the hand that is throwing: "frag", or what he has besides (`Walker.lob`).
+var _throwing := "frag"
 
 ## The mortar, when it is set up on the ground rather than carried.
 var tube: MortarTube = null
@@ -32,8 +33,22 @@ var _cycle_snd := "pump"
 func _init(owner_node: Walker) -> void:
 	w = owner_node
 
-## Everything the hands do in a tick: change weapon, reload, throw, shoot.
-func _fight(delta: float) -> void:
+## The view is away on a round he has just fired (`Walker._tick_away`): his hands go on
+## with what they were at -- the bolt, the pump, the magazine, a grenade on its way over --
+## and R is answered; nothing else is begun.
+func go_on(delta: float) -> void:
+	_settle(delta)
+	_go_on_throwing(delta)
+	_work_pump(delta)
+	var g: Dictionary = w.gun_spec()
+	if _wants_reload(g):
+		_begin_reload(g)
+	if w.reloading > 0.0:
+		_work_reload(delta, g, false)
+	w._trigger_was = w._trigger()
+
+## What passes of itself, whatever the hands are doing.
+func _settle(delta: float) -> void:
 	w._shot_cd = maxf(w._shot_cd - delta, 0.0)
 	_queued = maxf(_queued - delta, 0.0)
 	# It settles in a fraction of a second, as the weapon does. At a flat
@@ -51,6 +66,37 @@ func _fight(delta: float) -> void:
 		w.suppression = maxf(w.suppression - delta * 0.35, 0.0)
 	if w.regen and w._since_hit > 5.0 and w.suppression < 0.25 and w.health < 100.0:
 		w.health = minf(w.health + delta * 22.0, 100.0)
+
+func _go_on_throwing(delta: float) -> void:
+	if w._throw_t < 0.0:
+		return
+	# it leaves the hand when the arm comes through, not when the key
+	# goes down
+	var was_t := w._throw_t
+	w._throw_t += delta / 0.62
+	if was_t < 0.62 and w._throw_t >= 0.62:
+		_throw()
+	if w._throw_t >= 1.0:
+		w._throw_t = -1.0
+
+## The shotgun has to be worked between shots, and a rifle's bolt.
+func _work_pump(delta: float) -> void:
+	if w._pump_t >= 0.0:
+		w._pump_t += delta / PUMP_SPAN
+		if w._pump_t >= 1.0:
+			w._pump_t = -1.0
+	if w._pump_in > 0.0:
+		w._pump_in -= delta
+		if w._pump_in <= 0.0:
+			Sfx.play_at(w.get_tree().current_scene, _cycle_snd, w.global_position + Vector3(0, 1.4, 0), -8.0,
+				randf_range(0.95, 1.05), 60.0)
+
+func _wants_reload(g: Dictionary) -> bool:
+	return Sim.tapped(&"reload") and w.reloading <= 0.0 and w.ammo < int(g["mag"]) and w.spare > 0
+
+## Everything the hands do in a tick: change weapon, reload, throw, shoot.
+func _fight(delta: float) -> void:
+	_settle(delta)
 	var world := w.get_tree().current_scene
 	var g: Dictionary = w.gun_spec()
 
@@ -63,10 +109,10 @@ func _fight(delta: float) -> void:
 			return
 	_equipment_key(delta)
 	var want_frag: bool = Sim.tapped(&"grenade") and w.grenades > 0
-	var want_flash: bool = Sim.tapped(&"flashbang") and w.flashes > 0
-	if (want_frag or want_flash) and w._shot_cd < 0.2 and w._throw_t < 0.0 \
+	var want_lob: bool = Sim.tapped(&"flashbang") and w.lobs > 0
+	if (want_frag or want_lob) and w._shot_cd < 0.2 and w._throw_t < 0.0 \
 			and w.reloading <= 0.0:
-		_throw_flash = want_flash and not want_frag
+		_throwing = "frag" if want_frag else w.lob
 		w._throw_t = 0.0
 		w._shot_cd = 0.75
 		Sfx.play_ui(world, "pin", -6.0)
@@ -103,28 +149,9 @@ func _fight(delta: float) -> void:
 				Melee.strike(w, v)
 		if w._melee_t >= 1.0:
 			w._melee_t = -1.0
-	if w._throw_t >= 0.0:
-		# it leaves the hand when the arm comes through, not when the key
-		# goes down
-		var was_t := w._throw_t
-		w._throw_t += delta / 0.62
-		if was_t < 0.62 and w._throw_t >= 0.62:
-			_throw()
-		if w._throw_t >= 1.0:
-			w._throw_t = -1.0
+	_go_on_throwing(delta)
+	_work_pump(delta)
 
-	if w._pump_t >= 0.0:
-		w._pump_t += delta / PUMP_SPAN
-		if w._pump_t >= 1.0:
-			w._pump_t = -1.0
-	# The shotgun has to be worked between shots.
-	if w._pump_in > 0.0:
-		w._pump_in -= delta
-		if w._pump_in <= 0.0:
-			Sfx.play_at(world, _cycle_snd, w.global_position + Vector3(0, 1.4, 0), -8.0,
-				randf_range(0.95, 1.05), 60.0)
-
-	var full: int = int(g["mag"])
 	if w.binos and w._trigger():
 		# the first pull puts the glasses down; it takes a second to shoot
 		w.binos = false
@@ -138,11 +165,11 @@ func _fight(delta: float) -> void:
 			w.fire_mode[w.kit_idx] = nxt
 			_burst_left = 0
 			Sfx.play_ui(world, "clink", -12.0, 1.3)
-			Sim.report("%s — %s" % [String(g["name"]), nxt.to_upper()], Sim.Ev.INFO)
+			Sim.report("%s — %s" % [String(g["name"]), Walker.mode_name(nxt)], Sim.Ev.INFO)
 	var pulled: bool = w._trigger() and w._block < 0.4 and w._melee_t < 0.0
 	var edge: bool = pulled and not w._trigger_was
 	w._trigger_was = pulled
-	if Sim.tapped(&"reload") and w.reloading <= 0.0 and w.ammo < full and w.spare > 0:
+	if _wants_reload(g):
 		_begin_reload(g)
 	if w.reloading > 0.0:
 		_work_reload(delta, g, edge)
@@ -209,6 +236,8 @@ func _fight(delta: float) -> void:
 	w.ammo -= 1
 	w._rounds[w.kit_idx] = w.ammo
 	var from: Vector3 = w.body.muzzle_pos()
+	# the end of the barrel, wherever the round is sent from
+	var mouth: Vector3 = from
 	# The round leaves the muzzle but it goes where the eye is looking: find
 	# what is under the crosshair and send it there. Fired parallel to the
 	# view instead, a rifle held beside the head puts every shot a hand's
@@ -239,7 +268,8 @@ func _fight(delta: float) -> void:
 	# AT4 a "rocket" -- this asked for "law" and so held an AT4 up for a
 	# rifle round's drop.
 	var launcher := String(g.get("launcher", ""))
-	var fall: float = 3.0 if launcher == "rocket" else (0.0 if launcher == "sam" else 9.81)
+	var guided: bool = launcher == "sam" or launcher == "atgm"
+	var fall: float = 3.0 if launcher == "rocket" else (0.0 if guided else 9.81)
 	var speed: float = float(g["muzzle"])
 	# rounds and the 40 mm fly the whole model; the AT4's motor holds it up
 	var air_k: float = Firearm.drag_of(g) if launcher != "rocket" else -1.0
@@ -267,7 +297,8 @@ func _fight(delta: float) -> void:
 		# metres in front of a man lying down, the sill a rifle is rested on,
 		# or anything below an over-the-shoulder view. The round goes from the
 		# line of sight, which on the screen is clear all the way, instead of
-		# into the ground in front of him.
+		# into the ground in front of him. Only the round: what is seen and
+		# heard of the shot is at the barrel (`mouth`).
 		from = start
 		aim = _lay(start, lay_at, speed, fall, sky, air_k)
 	if zeroed:
@@ -280,21 +311,26 @@ func _fight(delta: float) -> void:
 		aim = look
 	var quiet: bool = w.is_quiet()
 	if g.has("launcher"):
-		if String(g["launcher"]) == "sam":
-			if not is_instance_valid(w.lock_target) or w.lock_t < Walker.LOCK_TIME:
+		if guided:
+			if not is_instance_valid(w.lock_target) or w.lock_t < w.lock_time():
 				# no tone, no shot: it will not leave the tube without a lock
 				w.ammo += 1
 				w._rounds[w.kit_idx] = w.ammo
 				w._shot_cd = 0.3
 				Sfx.play_ui(world, "dry", -6.0)
-				Sim.report("no lock — hold the sights on an aircraft", Sim.Ev.BAD)
+				Sim.report("no lock — hold the sights on %s" % (
+					"an aircraft" if launcher == "sam" else "a vehicle of theirs"), Sim.Ev.BAD)
 				return
-			Firearm.sam(world, w, w.side, from, look, w.lock_target)
+			# (nothing low stops one in its first quarter of a second)
+			if launcher == "sam":
+				Firearm.sam(world, w, w.side, mouth, look, w.lock_target)
+			else:
+				Firearm.javelin(world, w, w.side, mouth, look, w.lock_target, mode == "direct")
 			w.lock_t = 0.0
 		elif String(g["launcher"]) == "gl":
-			Firearm.grenade40(world, w, w.side, g, from, aim)
+			Firearm.grenade40(world, w, w.side, g, from, aim, mouth)
 		else:
-			Firearm.rocket(world, w, w.side, g, from, aim)
+			Firearm.rocket(world, w, w.side, g, from, aim, mouth)
 	else:
 		# Inside an aircraft the round has the aircraft's speed as well as its
 		# own. Where it goes from there -- out over the ramp, or into the
@@ -304,7 +340,7 @@ func _fight(delta: float) -> void:
 		if w.frame != null and is_instance_valid(w.frame_owner) and not (w.frame_owner is Starship):
 			carrier_vel = w.frame_owner.get_meta("net_vel") if w.frame_owner.has_meta("net_vel") \
 				else (w.frame_owner.get("linear_velocity") if "linear_velocity" in w.frame_owner else Vector3.ZERO)
-		Firearm.fire(world, w, w.side, g, from, aim, s, 1.0, quiet, carrier_vel)
+		Firearm.fire(world, w, w.side, g, from, aim, s, 1.0, quiet, carrier_vel, w.body.muzzle, mouth)
 		if w.cover.blind_now():
 			w.cover.blind_shots += 1
 		# and on everyone else's screen: the flash, the report and the round
@@ -474,28 +510,36 @@ func _fouled(a: Vector3, b: Vector3) -> bool:
 	return false
 
 func _seek(delta: float, g: Dictionary) -> void:
-	if String(g.get("launcher", "")) != "sam" or w._ads < 0.6 or w.ammo <= 0:
+	var armour: bool = String(g.get("launcher", "")) == "atgm"
+	if not (armour or String(g.get("launcher", "")) == "sam") or w._ads < 0.6 or w.ammo <= 0:
 		w.lock_target = null
 		w.lock_t = 0.0
 		return
 	var eye := w._aim_xf.origin
 	var look := -w._aim_xf.basis.z
 	var best: Node3D = null
-	var best_a := deg_to_rad(Walker.SEEK_CONE)
+	var best_a := deg_to_rad(w.seek_cone())
+	# as far as the round can fly, and a little short of it
+	var far: float = float(WeaponSpec.get_spec("javelin" if armour else "manpads")["range"]) * 0.95
+	var near: float = 25.0 if armour else 60.0
 	Sim.hit_scan()
 	for i in Sim.hit_nodes.size():
 		if Sim.hit_team[i] == w.side:
 			continue
+		var to: Vector3 = Sim.hit_pos[i] - eye
+		var d: float = to.length()
+		if d > far or d < near:
+			continue
+		# (anywhere on it will do, and near to a tank is a wide thing)
+		var ang: float = look.angle_to(to) - (atan(2.5 / d) if armour else 0.0)
+		if ang >= best_a:
+			continue
 		var n: Variant = Sim.hit_nodes[i]
-		if not is_instance_valid(n) or not (n is Aircraft) or not n.is_alive():
+		if not is_instance_valid(n) or not n.is_alive() or not (TankKiller.takes(n) if armour else n is Aircraft):
 			continue
-		var to: Vector3 = (n as Node3D).global_position - eye
-		# as far as the round can fly, and a little short of it
-		if to.length() > float(WeaponSpec.get_spec("manpads")["range"]) * 0.95 or to.length() < 60.0:
-			continue
-		var ang: float = look.angle_to(to)
-		if ang < best_a and Firearm.can_see(eye, (n as Node3D).global_position) \
-				and Sim.line_of_sight(eye, (n as Node3D).global_position):
+		var at: Vector3 = (n as Node3D).global_position
+		# the hull of it, or with that behind a wall the turret
+		if _sees(eye, at + Vector3.UP * 1.2) or _sees(eye, at + Vector3.UP * 2.2) if armour else _sees(eye, at):
 			best_a = ang
 			best = n
 	if best != w.lock_target:
@@ -504,19 +548,23 @@ func _seek(delta: float, g: Dictionary) -> void:
 	if best != null:
 		var before := w.lock_t
 		w.lock_t += delta
-		if before < Walker.LOCK_TIME and w.lock_t >= Walker.LOCK_TIME:
+		if before < w.lock_time() and w.lock_t >= w.lock_time():
 			Sfx.play_ui(w.get_tree().current_scene, "killmark", -6.0, 1.4)
 		# The seeker's tone: a slow tick while it is working on something,
 		# quick and higher once it has it. The eye is on the aeroplane, not on
 		# the words under the ring, and this is what says "now".
 		_tone_t -= delta
 		if _tone_t <= 0.0:
-			var has_it: bool = w.lock_t >= Walker.LOCK_TIME
+			var has_it: bool = w.lock_t >= w.lock_time()
 			_tone_t = 0.27 if has_it else 0.6
 			Sfx.play_ui(w.get_tree().current_scene, "beep", -14.0 if has_it else -20.0,
 				2.0 if has_it else 1.0)
 	else:
 		_tone_t = 0.0
+
+## Nothing in the way of it: no wall, no smoke, no hill.
+static func _sees(from: Vector3, at: Vector3) -> bool:
+	return Firearm.can_see(from, at) and Sim.line_of_sight(from, at)
 
 func _begin_reload(g: Dictionary) -> void:
 	clip_again = false
@@ -672,43 +720,29 @@ func _work_drum(p: float, g: Dictionary, trigger_edge: bool, at: Vector3) -> voi
 	w.reloading = w._reload_span
 
 func _throw() -> void:
-	if _throw_flash:
-		w.flashes -= 1
-	else:
+	if _throwing == "frag":
 		w.grenades -= 1
-	var world := w.get_tree().current_scene
+	else:
+		w.lobs -= 1
 	var look := -w._aim_xf.basis.z
-	var f := Firearm.Frag.new()
-	if _throw_flash:
-		# a short fuse: it is meant to go off as it arrives, not after
-		f.flash = true
-		f.fuse = 1.7
-	f.team = w.side
-	f.thrower = w
-	# A good overarm throw: eighteen metres a second with some loft on it --
-	# about twenty metres thrown level, thirty-odd at a slight lob, and a little
-	# over forty at best, which is what a strong arm manages. It fell sixteen
-	# metres out at best under a heavy gravity, short of the next doorway.
-	f.vel = look * 18.0 + Vector3(0, 4.0, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6
 	# out of the hand that threw it
 	var hand: Vector3 = w.body.fore_l.global_transform * Vector3(0, -Pilot.ARM_2, 0)
 	var start: Vector3 = hand if hand.distance_to(w.body.eye_pos()) < 1.2 \
 		else w.body.eye_pos() + look * 0.5
+	var on := Vector3(w.vel.x, 0, w.vel.z) * 0.6
+	var world := w.get_tree().current_scene
 	if w.frame != null and is_instance_valid(w.frame):
 		# inside a hold: thrown in the hold, and gentler -- it is a few
 		# metres long -- with his own walking (already the hold's) on it
-		f.hold = w.frame
-		f.hold_owner = w.frame_owner
 		var inv: Basis = w.frame.global_transform.basis.orthonormalized().inverse()
-		f.vel = inv * (look * 9.0) + Vector3(0, 2.0, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6
-		w.frame.add_child(f)
-		f.global_position = start
-	else:
-		world.add_child(f)
-		f.global_position = start
-	if Sim.net != null:
-		Sim.net.launches.share_round(f)
-	Sfx.play_at(world, "cloth", f.global_position, -8.0, 1.3, 30.0)
+		Grenade.throw(world, w, w.side, _throwing, start, inv * (look * 9.0) + Vector3(0, 2.0, 0) + on,
+			w.frame, w.frame_owner)
+		return
+	# A good overarm throw: eighteen metres a second with some loft on it --
+	# about twenty metres thrown level, thirty-odd at a slight lob, and a little
+	# over forty at best, which is what a strong arm manages. It fell sixteen
+	# metres out at best under a heavy gravity, short of the next doorway.
+	Grenade.throw(world, w, w.side, _throwing, start, look * 18.0 + Vector3(0, 4.0, 0) + on)
 
 ## A car he is facing and near enough to hit.
 func _car_in_reach(face: Vector3) -> Tank:

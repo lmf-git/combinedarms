@@ -99,20 +99,8 @@ func _ready() -> void:
 	add_child(_cam)
 	# and something burning at the back of it, which from behind is most of
 	# what there is to see
-	var fm := StandardMaterial3D.new()
-	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	fm.albedo_color = Color(1.0, 0.72, 0.35)
-	fm.emission_enabled = true
-	fm.emission = Color(1.0, 0.6, 0.25)
-	fm.emission_energy_multiplier = 4.0
-	var fc := CylinderMesh.new()
-	fc.top_radius = 0.16
-	fc.bottom_radius = 0.02
-	fc.height = 1.6
-	fc.radial_segments = 8
-	fc.material = fm
 	var flame := MeshInstance3D.new()
-	flame.mesh = fc
+	flame.mesh = burn()
 	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# the cylinder stands on Y; laid along the body, wide end at the nozzle
 	flame.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
@@ -131,6 +119,22 @@ func _ready() -> void:
 		start - dir * 10.0 + Vector3.UP * 1.8)
 	eta = (RANGE - HANDOVER) / cos(DIVE) / SPEED
 	Sfx.play_at(get_parent(), "roar", start, 8.0, 1.1, 9000.0)
+
+static func burn() -> Mesh:
+	return MeshKit.once(&"cruise missile", func() -> Mesh:
+		var fm := StandardMaterial3D.new()
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.albedo_color = Color(1.0, 0.72, 0.35)
+		fm.emission_enabled = true
+		fm.emission = Color(1.0, 0.6, 0.25)
+		fm.emission_energy_multiplier = 4.0
+		var fc := CylinderMesh.new()
+		fc.top_radius = 0.16
+		fc.bottom_radius = 0.02
+		fc.height = 1.6
+		fc.radial_segments = 8
+		fc.material = fm
+		return fc)
 
 func _unhandled_input(e: InputEvent) -> void:
 	if not guided or not _held or _done >= 0.0 or not (e is InputEventMouseMotion):

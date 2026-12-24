@@ -11,5 +11,6 @@ extends RefCounted
 
 const SPEC := {"faction": "usa", "name": "M-SHORAD Stryker", "class": "spaag",
 			 "hull": Color(0.31, 0.33, 0.28),
+			 "aerial": {"sort": "plates"},
 			 "radar": 16000.0, "sam_rounds": 8, "sam_reach": 4800.0, "sam_missile": "manpads", "hp": 120.0, "power": 260_000.0, "top": 26.0, "gun": 70.0,
 			 "muzzle": 1100.0, "reload": 0.10, "blast": 3.0, "reach": 4000.0}

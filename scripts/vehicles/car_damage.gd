@@ -24,6 +24,11 @@ var max_hp := 1.0
 var _body: MeshInstance3D = null
 var _rest := PackedVector3Array()     # the body as built, per surface 0
 var _mesh: ArrayMesh = null
+## What the body is made of, a surface at a time, and what each is drawn with:
+## kept, not asked for back. Reading a mesh out of the card stops the game until
+## the card has finished everything it has been given, and a knock did it six times.
+var _skin: Array = []
+var _mats: Array = []
 var _glass: Array = []                # [node, centre in body space]
 var _stage := 0
 var _fx: Array = []
@@ -65,12 +70,21 @@ func _own_body() -> bool:
 	var src: Mesh = _body.mesh
 	_mesh = ArrayMesh.new()
 	for s in src.get_surface_count():
-		var arr: Array = src.surface_get_arrays(s)
-		_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		_mesh.surface_set_material(s, src.surface_get_material(s))
+		_skin.append(MeshKit.arrays_of(src, s).duplicate())
+		_mats.append(src.surface_get_material(s))
+	_put_back()
 	_body.mesh = _mesh
-	_rest = _mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	# its far self is whole: only for when it is too small for a dent to show
+	tank.far_self.below = FarModel.BELOW_VEHICLE / 3.0
+	_rest = _skin[0][Mesh.ARRAY_VERTEX]
 	return true
+
+## The body drawn as it is now. Its surfaces cannot be replaced one at a time.
+func _put_back() -> void:
+	_mesh.clear_surfaces()
+	for s in _skin.size():
+		_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, _skin[s])
+		_mesh.surface_set_material(s, _mats[s])
 
 ## A knock at `at` (world), the body driven in along `dir` (world, into the
 ## car) by something closing at `speed` m/s.
@@ -110,36 +124,19 @@ func dent_local(lp: Vector3, ld: Vector3, speed: float, force := false) -> void:
 	# be a little outside the panel it struck, or inside it
 	var ab: AABB = _mesh.get_aabb()
 	p = p.clamp(ab.position, ab.end)
-	_bend_frame(p, d, speed)
+	var moved: bool = _bend_frame(p, d, speed)
 	var reach: float = clampf(0.35 + speed * 0.035, 0.4, 1.4)
 	var depth: float = clampf(speed * 0.011, 0.02, 0.28)
-	for s in _mesh.get_surface_count():
-		var arr: Array = _mesh.surface_get_arrays(s)
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var rest: PackedVector3Array = _rest if s == 0 else v
-		var moved := false
-		for i in v.size():
-			var q: Vector3 = v[i]
-			var dist: float = q.distance_to(p)
-			if dist >= reach:
-				continue
-			var f: float = 1.0 - dist / reach
-			f *= f
-			# crumpled, not pressed: a little of it each way
-			var crinkle: float = 0.75 + 0.5 * absf(sin(q.x * 37.0 + q.y * 53.0 + q.z * 29.0))
-			var nq: Vector3 = q + d * depth * f * crinkle
-			if s == 0 and i < rest.size():
-				var off: Vector3 = nq - rest[i]
-				if off.length() > MAX_CRUSH:
-					nq = rest[i] + off.normalized() * MAX_CRUSH
-			v[i] = nq
+	for s in _skin.size():
+		var arr: Array = _skin[s]
+		var got: Array = Sim.native.dent_panels(arr[Mesh.ARRAY_VERTEX], _rest if s == 0 else PackedVector3Array(),
+			arr[Mesh.ARRAY_NORMAL], p, d, reach, depth, MAX_CRUSH)
+		if not got.is_empty():
+			arr[Mesh.ARRAY_VERTEX] = got[0]
+			arr[Mesh.ARRAY_NORMAL] = got[1]
 			moved = true
-		if not moved:
-			continue
-		arr[Mesh.ARRAY_VERTEX] = v
-		_renormal(arr)
-		var mat: Material = _mesh.surface_get_material(s)
-		_rebuild_surface(s, arr, mat)
+	if moved:
+		_put_back()
 	# the glass nearest it, on a hard enough knock, and more of it the harder
 	var hard: int = 0 if speed < 7.0 else (1 if speed < 16.0 else 2)
 	if hard > 0:
@@ -147,129 +144,95 @@ func dent_local(lp: Vector3, ld: Vector3, speed: float, force := false) -> void:
 	if speed > 12.0 and not _soot:
 		_scuff()
 
+## A way the frame of it is bent: one end kinked about its crumple line, or the
+## whole of it bowed in. The body goes through it all at once
+## (native/src/panels.rs), and what hangs on the body a point at a time.
+class Bend:
+	var z := 0.0                      # the line it is bent about
+	var end := 0.0                    # which end: -1 the front, 1 the back, or nought and it is bowed
+	var turn := Basis.IDENTITY
+	var span := 1.0
+	var by := 0.0
+	func all(v: PackedVector3Array) -> PackedVector3Array:
+		return Sim.native.bend_panels(v, z, end, turn, span, by)
+	func of(q: Vector3) -> Vector3:
+		return all(PackedVector3Array([q]))[0]
+
 ## A knock hard enough bends more than the panel it landed on: into either
 ## end, that end kinks down and round on its crumple line, the bonnet left
 ## standing proud of it; into the side, the whole car bows in about it. What
 ## hangs on the body -- lids, lamps, doors, bumpers, the glass -- goes with it.
-func _bend_frame(p: Vector3, d: Vector3, speed: float) -> void:
+## Whether it did.
+func _bend_frame(p: Vector3, d: Vector3, speed: float) -> bool:
 	if speed < 9.0:
-		return
+		return false
 	var cp := CarPanels.of(tank)
 	if cp == null:
-		return
+		return false
 	var e: float = (speed - 9.0) * 0.0045
-	var warp := Callable()
+	var bend: Bend = null
 	if p.z < cp._bonnet_z - 0.2 and d.z > 0.3:
-		warp = _kink_warp("f", cp._bonnet_z, -1.0, e, d.x)
+		bend = _kinked("f", cp._bonnet_z, -1.0, e, d.x)
 	elif p.z > cp._tail_z + 0.1 and d.z < -0.3:
-		warp = _kink_warp("b", cp._tail_z, 1.0, e, d.x)
+		bend = _kinked("b", cp._tail_z, 1.0, e, d.x)
 	elif absf(d.x) > 0.6:
 		var add: float = minf(_bow + e, BOW_MAX) - _bow
 		_bow += add
 		if add > 1e-4:
-			var push := Vector3(signf(d.x) * add, 0, 0)
-			var span: float = _mesh.get_aabb().size.z * 0.45
-			var pz: float = p.z
-			warp = func(q: Vector3) -> Vector3:
-				var t: float = (q.z - pz) / span
-				return q + push * maxf(1.0 - t * t, 0.0)
-	if warp.is_valid():
-		_warp_all(warp)
+			bend = Bend.new()
+			bend.z = p.z
+			bend.span = _mesh.get_aabb().size.z * 0.45
+			bend.by = signf(d.x) * add
+	if bend == null:
+		return false
+	_bend_all(bend)
+	return true
 
 ## The end `key` kinked by `e` more, about its line at `hz`, round towards
-## `side`: the warp that does it, or an invalid one at its limit.
-func _kink_warp(key: String, hz: float, end: float, e: float, side: float) -> Callable:
+## `side`: the bend that does it, or none at its limit.
+func _kinked(key: String, hz: float, end: float, e: float, side: float) -> Bend:
 	var was: Vector2 = _kink[key]
 	var now := Vector2(minf(was.x + e, KINK_MAX), clampf(was.y + e * side, -KINK_MAX, KINK_MAX))
 	_kink[key] = now
 	var dl: Vector2 = now - was
 	if dl.length() < 1e-4:
-		return Callable()
-	var b := Basis(Vector3.UP, end * dl.y) * Basis(Vector3.RIGHT, end * dl.x)
-	var h := Vector3(0, 0.5, hz)
-	return func(q: Vector3) -> Vector3:
-		var w: float = clampf((q.z - hz) * end / 0.35, 0.0, 1.0)
-		if w <= 0.0:
-			return q
-		return q.lerp(h + b * (q - h), w)
+		return null
+	var b := Bend.new()
+	b.z = hz
+	b.end = end
+	b.turn = Basis(Vector3.UP, end * dl.y) * Basis(Vector3.RIGHT, end * dl.x)
+	return b
 
-## Every corner of the body through `warp`, and all that hangs on it.
-func _warp_all(warp: Callable) -> void:
-	var all_arr: Array = []
-	var mats: Array = []
-	for s in _mesh.get_surface_count():
-		var arr: Array = _mesh.surface_get_arrays(s)
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		for i in v.size():
-			v[i] = warp.call(v[i])
-		arr[Mesh.ARRAY_VERTEX] = v
-		_renormal(arr)
-		all_arr.append(arr)
-		mats.append(_mesh.surface_get_material(s))
-	for i in _rest.size():
-		_rest[i] = warp.call(_rest[i])
-	_mesh.clear_surfaces()
-	for k in all_arr.size():
-		_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, all_arr[k])
-		_mesh.surface_set_material(k, mats[k])
+## Every corner of the body through `bend` (not drawn yet: `_put_back`), and all
+## that hangs on it.
+func _bend_all(bend: Bend) -> void:
+	for arr: Array in _skin:
+		arr[Mesh.ARRAY_VERTEX] = bend.all(arr[Mesh.ARRAY_VERTEX])
+		arr[Mesh.ARRAY_NORMAL] = Sim.native.flat_normals(arr[Mesh.ARRAY_VERTEX], arr[Mesh.ARRAY_NORMAL])
+	_rest = bend.all(_rest)
 	# the lids on their hinges, and anything else hung straight on the body
 	var lids := _body.get_node_or_null("Lids")
 	if lids != null:
 		for c in lids.get_children():
-			(c as Node3D).position = warp.call((c as Node3D).position)
+			(c as Node3D).position = bend.of((c as Node3D).position)
 	for c in _body.get_children():
 		if c is MeshInstance3D:
-			(c as Node3D).position = warp.call((c as Node3D).position)
+			(c as Node3D).position = bend.of((c as Node3D).position)
 	var cp := CarPanels.of(tank)
 	if cp != null:
-		cp.carry(warp)
+		cp.carry(bend.of)
 	var parts := CarParts.of(tank)
 	if parts != null:
-		parts.carry(warp)
+		parts.carry(bend.of)
 	# the fixed glass is the car's own, not the body's: by its middle
 	for c in tank.get_children():
 		if c is MeshInstance3D and String(c.name).begins_with("Glass") and (c as MeshInstance3D).mesh != null:
 			var g := c as MeshInstance3D
 			var mid: Vector3 = g.position - _body.position + g.mesh.get_aabb().get_center()
-			g.position += (warp.call(mid) as Vector3) - mid
+			g.position += bend.of(mid) - mid
 	for gl in _glass:
 		if is_instance_valid(gl[0]) and (gl[0] as Node).get_parent() == tank:
-			gl[1] = (warp.call((gl[1] as Vector3) - _body.position) as Vector3) + _body.position
-
-## Normals for the bent surface: the car is drawn flat shaded, three corners to
-## a face, so each face's own.
-func _renormal(arr: Array) -> void:
-	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	if arr[Mesh.ARRAY_INDEX] != null and (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).size() > 0:
-		return
-	var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] != null \
-		else PackedVector3Array()
-	if n.size() != v.size():
-		return
-	for t in range(0, v.size() - 2, 3):
-		var fn: Vector3 = (v[t + 1] - v[t]).cross(v[t + 2] - v[t])
-		if fn.length_squared() < 1e-12:
-			continue
-		fn = fn.normalized()
-		# keep the side the builder chose
-		if fn.dot(n[t] + n[t + 1] + n[t + 2]) < 0.0:
-			fn = -fn
-		n[t] = fn
-		n[t + 1] = fn
-		n[t + 2] = fn
-	arr[Mesh.ARRAY_NORMAL] = n
-
-## Surfaces cannot be replaced one at a time, so the lot are put back in order.
-func _rebuild_surface(s: int, arr: Array, mat: Material) -> void:
-	var all: Array = []
-	var mats: Array = []
-	for k in _mesh.get_surface_count():
-		all.append(arr if k == s else _mesh.surface_get_arrays(k))
-		mats.append(mat if k == s else _mesh.surface_get_material(k))
-	_mesh.clear_surfaces()
-	for k in all.size():
-		_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, all[k])
-		_mesh.surface_set_material(k, mats[k])
+			gl[1] = bend.of((gl[1] as Vector3) - _body.position) + _body.position
 
 ## The pane nearest `p_body` (the car's frame) gone: shot out from inside.
 func shatter_nearest(p_body: Vector3) -> void:
@@ -292,43 +255,26 @@ func _shatter(g: MeshInstance3D) -> void:
 	var c: Vector3 = g.global_transform * (g.mesh.get_aabb().get_center() if g.mesh else Vector3.ZERO)
 	Sfx.play_at(world, "glass", c, -4.0, randf_range(0.9, 1.15), 70.0)
 	for k in 5:
-		var st := MeshKit.begin()
-		MeshKit.box(st, Vector3(randf_range(0.06, 0.22), randf_range(0.06, 0.25), 0.012), Vector3.ZERO)
-		var d := Effects.Debris.new()
-		d.add_child(MeshKit.mi(MeshKit.finish(st, TownSet.glass_material()), "Shard"))
-		d.vel = tank.linear_velocity * 0.6 + Vector3(randf_range(-2, 2), randf_range(0.5, 2.5),
-			randf_range(-2, 2))
-		d.spin = Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9))
-		d.rest_offset = 0.02
-		d.life = 20.0
-		world.add_child(d)
-		d.global_position = c + Vector3(randf_range(-0.3, 0.3), randf_range(-0.2, 0.2), randf_range(-0.3, 0.3))
+		Glass.shard(world, c + Vector3(randf_range(-0.3, 0.3), randf_range(-0.2, 0.2), randf_range(-0.3, 0.3)),
+			Vector3(randf_range(0.06, 0.22), randf_range(0.06, 0.25), 0.012),
+			tank.linear_velocity * 0.6 + Vector3(randf_range(-2, 2), randf_range(0.5, 2.5),
+			randf_range(-2, 2)))
 
 ## Paint knocked dull: the body's material, a shade darker and rougher.
 func _scuff() -> void:
 	if _soot or not _own_body():
 		return
 	_soot = true
-	for s in _mesh.get_surface_count():
-		var m: Material = _mesh.surface_get_material(s)
-		if m is StandardMaterial3D:
-			var dm := (m as StandardMaterial3D).duplicate() as StandardMaterial3D
-			dm.albedo_color = dm.albedo_color.darkened(0.15)
-			dm.roughness = minf(dm.roughness + 0.25, 1.0)
-			_mesh.surface_set_material(s, dm)
-		elif m is ShaderMaterial and (m as ShaderMaterial).shader != null:
-			var sm := (m as ShaderMaterial).duplicate() as ShaderMaterial
-			for u in ["dirt", "wear", "damage"]:
-				if sm.get_shader_parameter(u) != null:
-					sm.set_shader_parameter(u, 0.6)
-			_mesh.surface_set_material(s, sm)
+	for s in _mats.size():
+		_mats[s] = MeshKit.worn(_mats[s], 0.15, 0.25)
+		_mesh.surface_set_material(s, _mats[s])
 
 ## Health has changed: the stage it has come to.
 func refresh() -> void:
 	if not tank.alive:
 		for p in _fx:
 			if is_instance_valid(p):
-				(p as GPUParticles3D).emitting = false
+				(p as Puffs).emitting = false
 		return
 	var f: float = tank.health / max_hp
 	var want := 0
@@ -343,7 +289,7 @@ func refresh() -> void:
 	_stage = want
 	for p in _fx:
 		if is_instance_valid(p):
-			(p as GPUParticles3D).emitting = false
+			(p as Puffs).emitting = false
 	_fx.clear()
 	var ab: AABB = tank.bounds
 	# under the bonnet: the front is towards -z
@@ -360,7 +306,7 @@ func refresh() -> void:
 			_scuff()
 			_break_glass(bonnet, 2)
 
-func _add_fx(p: GPUParticles3D, at: Vector3) -> void:
+func _add_fx(p: Puffs, at: Vector3) -> void:
 	p.emitting = true
 	p.position = at
 	tank.add_child(p)

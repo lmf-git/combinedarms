@@ -16,8 +16,7 @@ extends RefCounted
 ## their joint's -Y, the face to -Z. The joints, the animation, the hit tests
 ## and the ragdoll are the stick figure's, unchanged; only what is hung on
 ## them is new. Each mesh is made once per shape and shared, with levels of
-## detail generated for it, so a crowd far off is a few hundred triangles a
-## man.
+## detail for it, so a crowd far off is a few hundred triangles a man.
 
 ## Around each section; along each part comes from its sections.
 const AROUND := 18
@@ -38,21 +37,63 @@ static func _ring(y: float, rx: float, f: float, b: float, p := 2.4, x := 0.0, z
 static func part(name: String, bulk := 1.0, female := false, fit := 0.0, fat := 0.3, mus := 0.4) -> Mesh:
 	fat = snappedf(clampf(fat, 0.0, 1.0), 0.25)
 	mus = snappedf(clampf(mus, 0.0, 1.0), 0.25)
-	var key := "%s|%.2f|%s|%.3f|%.2f|%.2f" % [name, snappedf(bulk, 0.04), str(female), fit, fat, mus]
-	if _cache.has(key):
-		return _cache[key]
-	var rings: Array = _sections(name, female)
+	var key: String = _key(name, bulk, female, fit, fat, mus)
+	if not _cache.has(key):
+		_take_ahead()
+		if not _cache.has(key):
+			_cache[key] = _make(name, bulk, female, fit, fat, mus)
+	return _cache[key]
+
+static func _key(name: String, bulk: float, female: bool, fit: float, fat: float, mus: float) -> String:
+	return "%s|%.2f|%s|%.3f|%.2f|%.2f" % [name, snappedf(bulk, 0.04), str(female), fit, fat, mus]
+
+static func _make(name: String, bulk: float, female: bool, fit: float, fat: float, mus: float) -> Mesh:
 	var out: Array = []
-	for r in rings:
-		var q: Array = (r as Array).duplicate()
+	for r: Array in _sections(name, female):
+		var q: Array = r.duplicate()
 		var k: Vector3 = _build_k(name, float(q[0]), fat, mus)
 		q[1] = float(q[1]) * bulk * k.x + fit
 		q[2] = float(q[2]) * bulk * k.y + fit
 		q[3] = float(q[3]) * bulk * k.z + fit
 		out.append(q)
-	var m: Mesh = _lod(_loft(out))
-	_cache[key] = m
-	return m
+	return _lod(_loft(out))
+
+## A soldier's uniform, part by part: how much bigger than him it is.
+const UNIFORM := {"pelvis": 0.010, "torso": 0.012, "upper_arm": 0.010, "forearm": 0.010,
+	"thigh": 0.012, "shin": 0.014}
+const BOOTS := 0.012
+
+## Everything a soldier can be put together from, on its way from a worker.
+static var _ahead: Errand = null
+
+## Make all of it ahead. There are a hundred and forty shapes for every build a
+## soldier comes in, and each was made with the first man to need it, a good half
+## a millisecond a time: somebody new coming back into a fight was up to ten.
+static func get_ahead() -> void:
+	if _ahead == null:
+		_ahead = Errand.send(_make_all, &"shapes")
+
+static func _make_all(out: Array, off: Semaphore) -> void:
+	var make := func(name: String, bulk: float, female: bool, fit: float, fat: float, mus: float) -> void:
+		if not Errand.given_up(off):
+			out.append([_key(name, bulk, female, fit, fat, mus), _make(name, bulk, female, fit, fat, mus)])
+		else:
+			off.post()
+	make.call("shoe", 1.0, false, BOOTS, 0.25, 0.5)
+	for female: bool in [false, true]:
+		for fat: float in [0.0, 0.25, 0.5, 0.75]:
+			for mus: float in ([0.25, 0.5] if female else [0.25, 0.5, 0.75]):
+				for name: String in UNIFORM:
+					make.call(name, 1.0, female, UNIFORM[name], fat, mus)
+				make.call("neck", 0.95 if female else 1.0, false, 0.0, fat, mus)
+
+static func _take_ahead() -> void:
+	if _ahead == null or not _ahead.done():
+		return
+	for e: Array in _ahead.out:
+		if not _cache.has(e[0]):
+			_cache[e[0]] = e[1]
+	_ahead.out.clear()
 
 ## How far the surface of part `name` stands out at height `y`, for that
 ## build: (half its width, its depth in front, its depth behind). For
@@ -232,7 +273,7 @@ static func _lod(arrays: Array) -> Mesh:
 	var im := ImporterMesh.new()
 	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	im.generate_lods(25.0, 60.0, [])
-	return im.get_mesh()
+	return MeshKit.keep(im.get_mesh(), [arrays])
 
 # ------------------------------------------------------------------- the head
 ## The cast of a face, each about 1: "nose" (its size), "jaw" (width),
@@ -253,111 +294,24 @@ static func _face_key(f: Dictionary) -> String:
 		float(f.get("brow", 1.0)), float(f.get("cheek", 1.0)), float(f.get("lips", 1.0)),
 		float(f.get("chin", 1.0)), str(f.get("female", false)), str(f.get("gape", false))]
 
-const HEAD_LAT := 56
-const HEAD_LON := 72
+## How many different faces of each sex there are across a street. Each man's
+## own is on him nearer than that (`BodySculpt`); from there out a head is five
+## pixels high, and one of these stands for his. A face of his own at every
+## distance was three meshes nobody else could use every time a man came back
+## into a fight, and none of them ever let go of.
+const STOCK := 8
+
+static func stock(f: Dictionary) -> Dictionary:
+	var female: bool = f.get("female", false)
+	var out: Dictionary = face_of(4100 + absi(hash(_face_key(f))) % STOCK, female)
+	out["gape"] = f.get("gape", false)
+	return out
 
 ## A head with face `f` (`face_of`), in the head joint's frame, the face to
 ## -Z. Coloured per vertex (white where it is only skin) so the same mesh
 ## takes any skin it is given.
 static func head(f: Dictionary) -> Mesh:
-	var key := "head|" + _face_key(f)
-	if _cache.has(key):
-		return _cache[key]
-	var m: Mesh = _sphere_mesh(func(u: Vector3) -> Array: return _skull(u, f), HEAD_LAT, HEAD_LON)
-	_cache[key] = m
-	return m
-
-## The skull's surface in direction `u` from its middle: [point, colour].
-static func _skull(u: Vector3, f: Dictionary) -> Array:
-	var female: bool = bool(f.get("female", false))
-	var nose: float = float(f.get("nose", 1.0))
-	var jaw: float = float(f.get("jaw", 1.0))
-	var brow: float = float(f.get("brow", 1.0))
-	var cheek: float = float(f.get("cheek", 1.0))
-	var lips: float = float(f.get("lips", 1.0))
-	var chin: float = float(f.get("chin", 1.0))
-	var c := Vector3(0, 0.110, -0.005)
-	# a head about fifteen centimetres across, twenty front to back, the eyes
-	# halfway between the crown and the chin
-	var rad := Vector3(0.077, 0.116, 0.098) * (0.96 if female else 1.0)
-	var p := Vector3(u.x * rad.x, u.y * rad.y, u.z * rad.z)
-	# the crown lower and rounder than the jaw is long
-	if u.y > 0.0:
-		p.y *= 0.86
-		p.x *= 1.0 + 0.06 * sin(u.y * PI)
-	else:
-		# a face is longer below the eyes than a ball is: room for a jaw
-		# and a chin under the mouth
-		p.y *= 1.12
-	var y: float = p.y
-	var front: float = clampf(-u.z, 0.0, 1.0)
-	# the jaw: narrower below the cheekbones, and the back of the head under
-	# the skull pulls in to the neck
-	var low: float = smoothstep(-0.03, -0.11, y)
-	p.x *= lerpf(1.0, 0.86 * jaw, low)
-	if u.z > 0.0:
-		p.z *= lerpf(1.0, 0.62, smoothstep(-0.04, -0.11, y))
-	else:
-		p.z *= lerpf(1.0, 0.95, low)
-	# the forehead flatter than the back of the skull
-	if u.z < 0.0 and y > 0.02:
-		p.z *= lerpf(1.0, 0.93, smoothstep(0.02, 0.09, y))
-	var col := Color.WHITE
-	var bump := 0.0
-	bump += 0.010 * brow * _g2(p.x, y, 0.0, 0.016, 0.055, 0.011) * front
-	var socket: float = _g2(absf(p.x), y, 0.031, -0.003, 0.016, 0.012)
-	bump -= 0.018 * socket * front
-	col = col.lerp(Color(0.70, 0.58, 0.56), socket * front * 0.8)
-	bump += 0.005 * _g2(absf(p.x), y, 0.040, -0.048, 0.022, 0.022) * front
-	bump += 0.007 * cheek * _g2(absf(p.x), y, 0.046, -0.026, 0.018, 0.016) * front
-	var ridge: float = _g2(p.x, y, 0.0, -0.016, 0.0085 * (0.8 + nose * 0.2), 0.030)
-	var tip: float = smoothstep(0.010, -0.042, y) * (1.0 - smoothstep(-0.042, -0.054, y))
-	bump += 0.040 * nose * ridge * tip * pow(front, 3.0)
-	var wing: float = _g2(absf(p.x), y, 0.012 + 0.003 * nose, -0.046, 0.008, 0.007)
-	bump += 0.010 * nose * wing * front
-	col = col.lerp(Color(0.72, 0.60, 0.58), _g2(p.x, y, 0.0, -0.054, 0.012, 0.004) * front)
-	col = col.lerp(Color(0.80, 0.68, 0.66), _g2(absf(p.x), y + absf(p.x) * 0.4, 0.026, -0.050, 0.004, 0.014) * front * 0.8)
-	var lip: float = _g2(p.x, y, 0.0, -0.067, 0.021, 0.009)
-	bump += 0.009 * lips * lip * pow(front, 2.0)
-	var line: float = _g2(p.x, y, 0.0, -0.068, 0.021, 0.0022)
-	bump -= 0.005 * line * front
-	col = col.lerp(Color(0.86, 0.55, 0.53), clampf(lip * 1.3, 0.0, 1.0) * front)
-	col = col.lerp(Color(0.45, 0.30, 0.30), line * front * 0.7)
-	if bool(f.get("gape", false)):
-		var hole: float = _g2(p.x, y, 0.0, -0.071, 0.016, 0.009)
-		bump -= 0.012 * hole * front
-		col = col.lerp(Color(0.10, 0.03, 0.03), clampf(hole * 1.6, 0.0, 1.0) * front)
-	# the chin: a point of bone under the lip, standing forward of it
-	bump += 0.018 * chin * _g2(p.x, y, 0.0, -0.108, 0.024, 0.016) * front
-	bump -= 0.004 * _g2(p.x, y, 0.0, -0.084, 0.020, 0.006) * front
-	# the jaw's angle, under each ear, and the line of it to the chin
-	bump += 0.007 * jaw * _g2(absf(p.x), y, 0.056, -0.092, 0.012, 0.018)
-	bump += 0.003 * jaw * _g2(absf(p.x) * 0.5 + y, 0.0, -0.095 + 0.028, 0.0, 0.012, 1.0) * (1.0 - front * 0.5)
-	col = col.lerp(Color(0.80, 0.70, 0.68), smoothstep(-0.112, -0.130, y) * 0.8)
-	p += u * bump
-	return [c + p, col]
-
-## A closed surface over the sphere of directions: `at` gives each its
-## [point, colour].
-static func _sphere_mesh(at: Callable, lat: int, lon: int) -> Mesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for j in lat + 1:
-		var phi: float = PI * float(j) / float(lat)
-		for i in lon:
-			var th: float = TAU * float(i) / float(lon)
-			var u := Vector3(sin(phi) * sin(th), cos(phi), -sin(phi) * cos(th))
-			var pc: Array = at.call(u)
-			st.set_color(pc[1])
-			st.set_uv(Vector2(float(i) / float(lon), float(j) / float(lat)))
-			st.add_vertex(pc[0])
-	for j in lat:
-		for i in lon:
-			var i2: int = (i + 1) % lon
-			_tri(st, j * lon + i, j * lon + i2, (j + 1) * lon + i, true)
-			_tri(st, j * lon + i2, (j + 1) * lon + i2, (j + 1) * lon + i, true)
-	st.generate_normals()
-	return _lod(st.commit_to_arrays())
+	return _shell("skin", "", 1.0, f)
 
 # --------------------------------------------------------- hair and the like
 ## Hair, a beard or eyebrows: the skull's own surface lifted off it where
@@ -368,113 +322,75 @@ const HAIRSTYLES := ["bald", "buzz", "short", "side_part", "bob", "long", "ponyt
 const BEARDS := ["none", "stubble", "moustache", "goatee", "full", "chinstrap", "handlebar"]
 
 static func hair(style: String, f: Dictionary) -> Mesh:
-	return _shell("hair|" + style, f, func(q: Vector3, u: Vector3) -> float: return _hair_t(style, q, u))
+	return _shell("hair", style, 1.0, f)
 
 static func beard(style: String, f: Dictionary) -> Mesh:
-	return _shell("beard|" + style, f, func(q: Vector3, u: Vector3) -> float: return _beard_t(style, q, u))
+	return _shell("beard", style, 1.0, f)
 
 ## Eyebrows, `thick` about 1.
 static func brows(thick: float, f: Dictionary) -> Mesh:
-	var t: float = snappedf(thick, 0.25)
-	return _shell("brows|%.2f" % t, f, func(q: Vector3, u: Vector3) -> float:
-		if u.z > -0.3:
-			return 0.0
-		# an arch over each eye, heavier at the inner end
-		var ax: float = absf(q.x)
-		var arch: float = 0.020 + 0.006 * sin(clampf((ax - 0.012) / 0.040, 0.0, 1.0) * PI)
-		var on: float = _g2(ax, q.y, 0.032, arch, 0.022, 0.0035 * t)
-		return 0.0024 * t * on * (1.2 - 0.4 * clampf((ax - 0.012) / 0.04, 0.0, 1.0)))
+	return _shell("brows", "", snappedf(thick, 0.25), f)
 
-static func _shell(kind: String, f: Dictionary, thick: Callable) -> Mesh:
-	var key := kind + "|" + _face_key(f)
-	if _cache.has(key):
-		return _cache[key]
-	var m: Mesh = _sphere_mesh(func(u: Vector3) -> Array:
-		var pc: Array = _skull(u, f)
-		var q: Vector3 = (pc[0] as Vector3) - Vector3(0, 0.110, -0.005)
-		var t: float = thick.call(q, u)
-		# where nothing grows it is sunk well under the skin, so the skull
-		# (finer than this) never shows it between its own vertices
-		var off: float = lerpf(-0.012, t + 0.0008, smoothstep(0.0, 0.0012, t))
-		return [(pc[0] as Vector3) + u * off, Color.WHITE], HEAD_LAT, HEAD_LON)
-	_cache[key] = m
+## Heads and what grows on them, by what they are of: the last so many made.
+static var _heads: Dictionary = {}
+const HEADS := 160
+## What every one of them has the same of: the triangles, all of them and by
+## every second, fourth and eighth line of the grid it is made on, and where
+## each vertex is on a picture laid round it.
+static var _grids: Array = []
+static var _uvs := PackedVector2Array()
+## The points every fourth line of it goes through, and the triangles between
+## those: kept with each shell as "few" ([where they are, which way they face,
+## their colours, what beard it is]), for him as he is from far off (`FarMan`).
+static var _few := PackedInt32Array()
+static var _few_grid := PackedInt32Array()
+## The middle of the skull, that the shells are lifted off away from.
+const SKULL_AT := Vector3(0.0, 0.110, -0.005)
+
+static func few_grid() -> PackedInt32Array:
+	return _few_grid
+
+## One of them, made (`face.rs`), or the one made before.
+static func _shell(layer: String, style: String, thick: float, f: Dictionary) -> Mesh:
+	var key := "%s|%s|%.2f|%s" % [layer, style, thick, _face_key(f)]
+	if _heads.has(key):
+		return _heads[key]
+	if _grids.is_empty():
+		for step in [1, 2, 4, 8]:
+			_grids.append(Sim.native.face_grid(step))
+		_uvs = Sim.native.face_uvs()
+		var at := {}
+		for i: int in _grids[2]:
+			if not at.has(i):
+				at[i] = _few.size()
+				_few.append(i)
+			_few_grid.append(at[i])
+	var got: Array = Sim.native.face_shell(layer, style, thick, PackedFloat64Array([
+		f.get("nose", 1.0), f.get("jaw", 1.0), f.get("brow", 1.0), f.get("cheek", 1.0), f.get("lips", 1.0),
+		f.get("chin", 1.0), 1.0 if f.get("female", false) else 0.0, 1.0 if f.get("gape", false) else 0.0]))
+	var a: Array = []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = got[0]
+	a[Mesh.ARRAY_NORMAL] = got[1]
+	a[Mesh.ARRAY_COLOR] = got[2]
+	a[Mesh.ARRAY_TEX_UV] = _uvs
+	a[Mesh.ARRAY_INDEX] = _grids[0]
+	# Further off it is drawn with fewer: each where that is a pixel out, and
+	# half as far again, for the lips and the sockets are in the colours.
+	var levels := {}
+	var least := 0.0001
+	for k in 3:
+		least = maxf(least * 1.1, float(got[3][k]) * 1.5)
+		levels[least] = _grids[k + 1]
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], levels)
+	var few: Array = [PackedVector3Array(), PackedVector3Array(), PackedColorArray()]
+	for w in 3:
+		for i in _few:
+			few[w].append(got[w][i])
+	few.append(style if layer == "beard" else "")
+	m.set_meta(&"few", few)
+	if _heads.size() >= HEADS:
+		_heads.erase(_heads.keys()[0])
+	_heads[key] = m
 	return m
-
-## Where the scalp is: 1 over the crown and back, falling off at the
-## hairline over the forehead, above the ears, and at the nape.
-static func _scalp(q: Vector3, u: Vector3, nape := -0.055) -> float:
-	var front: float = clampf(-u.z, 0.0, 1.0)
-	# over the forehead high; down the temples to the top of the ear; down
-	# the back to the nape
-	var line: float = lerpf(0.020, 0.052, pow(front, 0.8)) if u.z <= 0.0 else lerpf(0.020, nape, clampf(u.z * 1.6, 0.0, 1.0))
-	# round the ears
-	var ear: float = _g2(absf(q.x), q.y, 0.075, -0.005, 0.02, 0.03)
-	# a soft edge, wider than the gap between two vertices, so the line is
-	# not a staircase
-	return smoothstep(line - 0.014, line + 0.010, q.y) * (1.0 - ear * 0.9)
-
-static func _hair_t(style: String, q: Vector3, u: Vector3) -> float:
-	var front: float = clampf(-u.z, 0.0, 1.0)
-	match style:
-		"bald":
-			return 0.0
-		"buzz":
-			return 0.0018 * _scalp(q, u)
-		"short":
-			return (0.004 + 0.006 * smoothstep(0.0, 0.09, q.y)) * _scalp(q, u)
-		"side_part":
-			var lift: float = 0.010 + 0.008 * smoothstep(0.02, 0.10, q.y) + 0.004 * clampf(q.x / 0.07, -1.0, 1.0)
-			return lift * _scalp(q, u)
-		"curly":
-			return (0.012 + 0.004 * sin(u.x * 60.0) * sin(u.y * 55.0) * sin(u.z * 50.0)) * _scalp(q, u)
-		"afro":
-			return (0.035 + 0.004 * sin(u.x * 40.0) * sin(u.y * 44.0)) * _scalp(q, u, -0.07)
-		"mohawk":
-			return 0.045 * smoothstep(0.018, 0.010, absf(q.x)) * smoothstep(0.0, 0.03, q.y) + 0.0012 * _scalp(q, u)
-		"balding":
-			# round the sides and the back only
-			return 0.005 * _scalp(q, u) * (1.0 - smoothstep(0.045, 0.075, q.y + front * 0.03))
-		"bob", "long", "ponytail", "bun":
-			var down: float = {"bob": -0.085, "long": -0.14, "ponytail": -0.06, "bun": -0.06}[style]
-			# falls down the back and the sides to `down`, standing off the
-			# neck as it goes; the face left clear
-			var back: float = 1.0 - front
-			# down the back and the sides only: the face stays clear
-			var reach: float = smoothstep(down - 0.01, down + 0.02, q.y) * (1.0 - smoothstep(0.12, 0.30, front))
-			var sc: float = maxf(_scalp(q, u), reach * smoothstep(0.15, 0.4, back))
-			var hang: float = 0.010 + 0.025 * smoothstep(-0.02, down, q.y) * back
-			if style == "ponytail" or style == "bun":
-				hang = 0.006
-			return hang * sc
-	return 0.0
-
-static func _beard_t(style: String, q: Vector3, u: Vector3) -> float:
-	var front: float = clampf(-u.z, 0.0, 1.0)
-	var side: float = clampf(1.0 - absf(u.z) * 0.2, 0.0, 1.0)
-	var lip_gap: float = 1.0 - _g2(q.x, q.y, 0.0, -0.068, 0.020, 0.010)
-	var jaw_zone: float = smoothstep(-0.035, -0.055, q.y) * smoothstep(-0.135, -0.11, q.y)
-	var moust: float = _g2(q.x, q.y, 0.0, -0.058, 0.026, 0.005) * front
-	var goat: float = _g2(q.x, q.y, 0.0, -0.092, 0.020, 0.018) * front
-	var full: float = jaw_zone * lip_gap * clampf(front * 2.5 + (1.0 - absf(u.z)) * 0.8, 0.0, 1.0) \
-		* (1.0 - smoothstep(0.6, 0.9, -u.z) * smoothstep(-0.05, -0.035, q.y))
-	var burns: float = smoothstep(0.050, 0.070, absf(q.x)) * smoothstep(0.01, -0.03, q.y) * smoothstep(-0.12, -0.08, q.y) * side
-	match style:
-		"stubble":
-			return 0.0012 * maxf(full, maxf(moust, burns))
-		"moustache":
-			return 0.006 * moust
-		"handlebar":
-			return 0.007 * maxf(moust, _g2(absf(q.x), q.y, 0.030, -0.060, 0.010, 0.006) * front)
-		"goatee":
-			return 0.008 * maxf(goat * lip_gap, moust * 0.8)
-		"full":
-			return 0.012 * maxf(maxf(full, moust * 0.7), burns)
-		"chinstrap":
-			return 0.006 * _g2(absf(u.x) * 0.0 + q.y + absf(q.x) * 0.25, 0.0, -0.108, 0.0, 0.012, 1.0) * maxf(burns, jaw_zone)
-	return 0.0
-
-## A soft bump: 1 at (x0, y0), falling off over sx across and sy up and down.
-static func _g2(x: float, y: float, x0: float, y0: float, sx: float, sy: float) -> float:
-	var dx: float = (x - x0) / sx
-	var dy: float = (y - y0) / sy
-	return exp(-(dx * dx + dy * dy))

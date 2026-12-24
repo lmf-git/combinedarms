@@ -26,7 +26,6 @@ const TILE := 160.0
 ## Laid out and drawn this far from the eye; solid this near.
 const VIEW := 1500.0
 const SOLID := 320.0
-const PER_TICK := 6
 const VARIANTS := 4
 
 ## Mass name -> the health it has left (absent: whole). Below zero: gone.
@@ -37,8 +36,11 @@ static var _plans: Dictionary = {}
 ## rocks would go.
 static var _ours: Dictionary = {}
 
-## Tile key -> {"node", "mms", "boxes": {mass name -> id}}
+## Tile key -> {"node", "mms": {variant -> its MultiMeshInstance3D}, "boxes":
+## {mass name -> id}}
 var _tiles: Dictionary = {}
+## The tiles in view not laid out yet, the nearest last.
+var _due: Array = []
 var _rubble: FallenRubble = null
 var _t := 0.0
 var _gen := -1
@@ -95,6 +97,9 @@ static func plan(tx: int, tz: int) -> Array:
 	for si in wps.size():
 		var w: Vector3 = wps[si]
 		var roll: float = rolls[si][0]
+		# most of it is nothing, and is not asked anything more about
+		if roll >= 0.14:
+			continue
 		var sz_r: float = rolls[si][1]
 		var yaw_r: float = rolls[si][2]
 		var v: int = rolls[si][3]
@@ -105,49 +110,47 @@ static func plan(tx: int, tz: int) -> Array:
 		for k in 6:
 			ring += hs[si * 7 + 1 + k]
 		var prom: float = y - ring / 6.0
-		# most of it is nothing: only what stands up, or is rough, goes on
+		# only what stands up, or is rough, goes on
 		if prom < 1.5 and roll > 0.04:
 			continue
 		var nrm: Vector3 = Sim.normal_at(w.x, w.z)
 		var slope: float = 1.0 - nrm.y
-		var kind: String = Sim.biomes.kind(w.x, w.z, y, slope)
-		if true:
-			var mname := "%d:%d:%d" % [tx, tz, out.size()]
-			var down := Vector3(nrm.x, 0.0, nrm.z)
-			var yaw: float = atan2(down.x, down.z) if down.length() > 0.01 else yaw_r * TAU
-			var size := Vector3.ZERO
-			var stack := 0
-			if (slope > 0.05 or prom > 4.0) and roll < 0.14:
-				# a cliff band: broad across the slope, and steeper, stacked
-				size = Vector3(lerpf(10.0, 22.0, sz_r), lerpf(7.0, 16.0, rng.randf()), lerpf(6.0, 11.0, rng.randf()))
-				stack = 2 if (slope > 0.12 or prom > 8.0) else 1
-			elif (slope > 0.012 or prom > 2.0 or kind == "rock" or kind == "snow") and roll < 0.06:
+		var size := Vector3.ZERO
+		var stack := 0
+		if slope > 0.05 or prom > 4.0:
+			# a cliff band: broad across the slope, and steeper, stacked
+			size = Vector3(lerpf(10.0, 22.0, sz_r), lerpf(7.0, 16.0, rng.randf()), lerpf(6.0, 11.0, rng.randf()))
+			stack = 2 if (slope > 0.12 or prom > 8.0) else 1
+		elif roll < 0.06:
+			var kind: String = Sim.biomes.kind(w.x, w.z, y, slope)
+			if slope > 0.012 or prom > 2.0 or kind == "rock" or kind == "snow":
 				size = Vector3(lerpf(4.0, 10.0, sz_r), lerpf(3.0, 8.0, rng.randf()), lerpf(4.0, 9.0, rng.randf()))
-			elif (kind == "rock" or kind == "steppe" or kind == "grass" or kind == "snow") and roll < 0.035:
+			elif (kind == "steppe" or kind == "grass") and roll < 0.035:
 				size = Vector3.ONE * lerpf(1.6, 4.2, sz_r) * Vector3(1.0, 0.7, 0.9)
-			else:
-				continue
-			if not _clear_at(w, maxf(size.x, size.z) * 0.6 + 6.0):
-				continue
-			# sunk into the slope: its foot at the low side of where it stands
-			var foot_y: float = _low_ground(w, size, yaw) - 0.6
-			var foot := Sim.world_to_boot(Vector3(w.x, foot_y, w.z))
-			out.append([mname, foot, size, yaw + (yaw_r - 0.5) * 0.4, v, _full(size), ""])
-			# the next up the slope, standing on this one's top
-			var under: String = mname
-			var at: Vector3 = foot
-			var sz: Vector3 = size
-			for k in stack:
-				var up_slope := Vector3(-down.x, 0.0, -down.z).normalized()
-				var nsz := Vector3(sz.x * rng.randf_range(0.6, 0.9), sz.y * rng.randf_range(0.6, 0.9),
-					sz.z * rng.randf_range(0.7, 1.0))
-				# down into the top of the one under it: no daylight between
-				var nat: Vector3 = at + up_slope * sz.z * 0.3 + Vector3(0, sz.y * 0.62, 0)
-				var nm := "%d:%d:%d" % [tx, tz, out.size()]
-				out.append([nm, nat, nsz, yaw + rng.randf_range(-0.25, 0.25), (v + k + 1) % VARIANTS, _full(nsz), under])
-				under = nm
-				at = nat
-				sz = nsz
+		if size == Vector3.ZERO or not _clear_at(w, maxf(size.x, size.z) * 0.6 + 6.0):
+			continue
+		var down := Vector3(nrm.x, 0.0, nrm.z)
+		var yaw: float = atan2(down.x, down.z) if down.length() > 0.01 else yaw_r * TAU
+		# sunk into the slope: its foot at the low side of where it stands
+		var foot_y: float = _low_ground(w, size, yaw) - 0.6
+		var foot := Sim.world_to_boot(Vector3(w.x, foot_y, w.z))
+		var mname := "%d:%d:%d" % [tx, tz, out.size()]
+		out.append([mname, foot, size, yaw + (yaw_r - 0.5) * 0.4, v, _full(size), ""])
+		# the next up the slope, standing on this one's top
+		var under: String = mname
+		var at: Vector3 = foot
+		var sz: Vector3 = size
+		for k in stack:
+			var up_slope := Vector3(-down.x, 0.0, -down.z).normalized()
+			var nsz := Vector3(sz.x * rng.randf_range(0.6, 0.9), sz.y * rng.randf_range(0.6, 0.9),
+				sz.z * rng.randf_range(0.7, 1.0))
+			# down into the top of the one under it: no daylight between
+			var nat: Vector3 = at + up_slope * sz.z * 0.3 + Vector3(0, sz.y * 0.62, 0)
+			var nm := "%d:%d:%d" % [tx, tz, out.size()]
+			out.append([nm, nat, nsz, yaw + rng.randf_range(-0.25, 0.25), (v + k + 1) % VARIANTS, _full(nsz), under])
+			under = nm
+			at = nat
+			sz = nsz
 	_plans[key] = out
 	return out
 
@@ -200,18 +203,54 @@ static func _clear_at(w: Vector3, r: float) -> bool:
 		if Obstacles.height_of(id) > 1.0 and not NearScatter.owns(id) and not _ours.has(id) \
 				and not FallenRubble.owns(id):
 			return false
-	if Sim.roads != null and Sim.roads.has_method("road_distances"):
-		var d: PackedFloat32Array = Sim.roads.road_distances(PackedVector2Array([Vector2(w.x, w.z)]))
-		if d.size() > 0 and d[0] < r + 8.0:
-			return false
+	return Sim.roads.road_distance(w.x, w.z, r + 9.0) >= r + 8.0
+
+## Whether none of the country's rock stands in the way from `a` to `b`. A mass has its box only
+## while somebody is near it (`SOLID`), so whoever looks further than that finds nothing there in
+## the obstacle field and has to ask the country itself: the firing range laid its boards out
+## over open ground, the rocks came up round it as he walked to the line, and the board at four
+## hundred metres stood behind one of them.
+static func clear(a: Vector3, b: Vector3) -> bool:
+	var p: Vector3 = Sim.world_to_boot(a)
+	var q: Vector3 = Sim.world_to_boot(b)
+	# (a mass stands out over the edge of the tile it is counted in)
+	const OVER := 24.0
+	for tz in range(floori((minf(p.z, q.z) - OVER) / TILE), floori((maxf(p.z, q.z) + OVER) / TILE) + 1):
+		for tx in range(floori((minf(p.x, q.x) - OVER) / TILE), floori((maxf(p.x, q.x) + OVER) / TILE) + 1):
+			var mid := Vector2((float(tx) + 0.5) * TILE, (float(tz) + 0.5) * TILE)
+			var near: Vector2 = Geometry2D.get_closest_point_to_segment(mid, Vector2(p.x, p.z), Vector2(q.x, q.z))
+			if near.distance_to(mid) > TILE * 0.71 + OVER:
+				continue
+			for m: Array in plan(tx, tz):
+				if float(_hp.get(m[0], float(m[5]))) <= 0.0:
+					continue
+				var sz: Vector3 = m[2]
+				var foot: Vector3 = m[1]
+				# as it is made solid (`_solid`), and a little over for the rough of it
+				var box := AABB(Vector3(-sz.x * 0.45, 0.0, -sz.z * 0.45), Vector3(sz.x * 0.9, sz.y, sz.z * 0.9))
+				var into := Basis(Vector3.UP, -float(m[3]))
+				if box.intersects_segment(into * (p - foot), into * (q - foot)) != null:
+					return false
 	return true
 
 # ------------------------------------------------------------ drawing
 func _physics_process(delta: float) -> void:
 	_t -= delta
-	if _t > 0.0:
-		return
-	_t = 0.2
+	if _t <= 0.0:
+		_t = 0.2
+		_look_round()
+	# One a step. Six at once, five times a second, was fifty milliseconds of
+	# one frame and nothing of the twenty-three after it.
+	if not _due.is_empty():
+		var key: Vector2i = _due.pop_back()
+		_tiles[key] = {"node": null, "mms": {}, "boxes": {}}
+		_draw(key)
+
+## Which tiles there should be, from where the eye is now: what is out of view
+## let go, what has come into it put down to be laid out, and what is near
+## made solid.
+func _look_round() -> void:
+	_due.clear()
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null:
 		return
@@ -239,11 +278,9 @@ func _physics_process(delta: float) -> void:
 			if not _tiles.has(key):
 				todo.append([dd, key])
 	# the nearest first: what is in front of him before what is on the skyline
-	todo.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
-	for e in todo.slice(0, PER_TICK):
-		var key2: Vector2i = e[1]
-		_tiles[key2] = {"node": null, "mms": [], "boxes": {}}
-		_draw(key2)
+	todo.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) > float(b[0]))
+	for e in todo:
+		_due.append(e[1])
 	for k in _tiles.keys():
 		if not want.has(k):
 			_drop(k)
@@ -255,20 +292,7 @@ func _physics_process(delta: float) -> void:
 
 func _draw(key: Vector2i) -> void:
 	var t: Dictionary = _tiles[key]
-	if t["node"] == null:
-		var n := Node3D.new()
-		n.name = "Crag%d_%d" % [key.x, key.y]
-		add_child(n)
-		t["node"] = n
-		for v in VARIANTS:
-			var mm := MultiMesh.new()
-			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.use_colors = true
-			mm.mesh = NatureMeshes.crag_mesh(v)
-			var mmi := MultiMeshInstance3D.new()
-			mmi.multimesh = mm
-			n.add_child(mmi)
-			(t["mms"] as Array).append(mmi)
+	var mms: Dictionary = t["mms"]
 	var lists: Array = []
 	for v in VARIANTS:
 		lists.append([])
@@ -278,9 +302,14 @@ func _draw(key: Vector2i) -> void:
 			continue
 		(lists[int(m[4])] as Array).append([m, hp / float(m[5])])
 	for v in VARIANTS:
-		var mmi: MultiMeshInstance3D = t["mms"][v]
-		var mm: MultiMesh = mmi.multimesh
 		var l: Array = lists[v]
+		# most tiles are bare, and few have one of every shape
+		if not mms.has(v):
+			if l.is_empty():
+				continue
+			mms[v] = _instances(t, key, v)
+		var mmi: MultiMeshInstance3D = mms[v]
+		var mm: MultiMesh = mmi.multimesh
 		MeshKit.set_count(mm, l.size())
 		var lo := Vector3(INF, INF, INF)
 		var hi := -lo
@@ -296,6 +325,21 @@ func _draw(key: Vector2i) -> void:
 			hi = hi.max(foot + sz)
 		if l.size() > 0:
 			mmi.custom_aabb = AABB(lo, hi - lo)
+
+func _instances(t: Dictionary, key: Vector2i, v: int) -> MultiMeshInstance3D:
+	if t["node"] == null:
+		var n := Node3D.new()
+		n.name = "Crag%d_%d" % [key.x, key.y]
+		add_child(n)
+		t["node"] = n
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = NatureMeshes.crag_mesh(v)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	(t["node"] as Node).add_child(mmi)
+	return mmi
 
 func _solid(key: Vector2i, yes: bool) -> void:
 	var t: Dictionary = _tiles[key]

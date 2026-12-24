@@ -133,6 +133,30 @@ static func _gun(id: String) -> Array:
 	_norm[id] = entry
 	return entry
 
+## The same outlines as something to draw, by id: cut into triangles once. Cut
+## up again for each line of the feed every frame, and a point at a time, a gun
+## was a fifth of a millisecond.
+static var _drawn := {}
+
+static func _gun_mesh(id: String) -> ArrayMesh:
+	if _drawn.has(id):
+		return _drawn[id]
+	var a: Array = []
+	a.resize(Mesh.ARRAY_MAX)
+	var v := PackedVector2Array()
+	var idx := PackedInt32Array()
+	for p in (_gun(id)[1] as Array):
+		for k in Geometry2D.triangulate_polygon(p):
+			idx.append(v.size() + k)
+		v.append_array(p)
+	a[Mesh.ARRAY_VERTEX] = v
+	a[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	if not idx.is_empty():
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	_drawn[id] = m
+	return m
+
 static func _gun_of(id: String) -> Array:
 	return _gun(id) if Firearm.index_of(id) > 0 or id == "carbine" else []
 
@@ -150,19 +174,14 @@ static func icon_width(id: String, h: float) -> float:
 static func draw_icon(ci: CanvasItem, id: String, at: Vector2, h: float, col: Color) -> float:
 	var shade := Color(0, 0, 0, col.a * 0.7)
 	var gun: Array = _gun_of(id)
-	if not gun.is_empty():
+	if not gun.is_empty() and not (gun[1] as Array).is_empty():
 		var aspect: float = gun[0]
 		var w: float = icon_width(id, h)
 		var s: float = w / aspect
 		var top := Vector2(at.x, at.y - s * 0.5)
-		for pass_i in 2:
-			var c: Color = shade if pass_i == 0 else col
-			var off := Vector2(1.2, 1.2) if pass_i == 0 else Vector2.ZERO
-			for p in (gun[1] as Array):
-				var q := PackedVector2Array()
-				for v in (p as PackedVector2Array):
-					q.append(top + off + v * s)
-				ci.draw_colored_polygon(q, c)
+		var m := _gun_mesh(id)
+		ci.draw_mesh(m, null, Transform2D(0.0, Vector2(s, s), 0.0, top + Vector2(1.2, 1.2)), shade)
+		ci.draw_mesh(m, null, Transform2D(0.0, Vector2(s, s), 0.0, top), col)
 		return w
 	var w2: float = icon_width(id, h)
 	var c0 := at + Vector2(w2 * 0.5, 0)
@@ -197,6 +216,10 @@ static func _shape(ci: CanvasItem, id: String, o: Vector2, h: float, c: Color) -
 			_poly(ci, o, s, [-0.22, -0.55, 0.22, -0.55, 0.22, -0.30, -0.22, -0.30], c)
 			_poly(ci, o, s, [0.22, -0.55, 0.62, -0.30, 0.70, 0.30, 0.58, 0.30, 0.50, -0.22, 0.18, -0.42], c)
 			ci.draw_arc(o + Vector2(-0.42, -0.62) * s, 0.20 * s, 0.0, TAU, 12, c, maxf(1.0, s * 0.12))
+		"fire":
+			# a flame, and the lighter one inside it
+			_poly(ci, o, s, [0.05, -1.0, 0.45, -0.35, 0.62, 0.15, 0.40, 0.75, 0.0, 0.92,
+				-0.42, 0.72, -0.60, 0.20, -0.35, -0.15, -0.22, 0.10, -0.12, -0.45], c)
 		"claymore":
 			# the curved box on its legs, and the fan it throws
 			_poly(ci, o, s, [-0.9, -0.55, 0.0, -0.75, 0.9, -0.55, 0.9, 0.15, 0.0, -0.05, -0.9, 0.15], c)

@@ -27,9 +27,9 @@ var style := "saloon"
 var parts: Array = []
 var _v_prev := Vector3.ZERO
 var _think := 0.0
-var _fumes: GPUParticles3D = null
+var _fumes: Puffs = null
 var _fume_on := false
-var _sparks: GPUParticles3D = null
+var _sparks: Puffs = null
 var _scrape_t := 0.0
 
 const CLIP_HP := 70.0
@@ -251,6 +251,7 @@ func _off(p: Dictionary, push: Vector3) -> void:
 	var world := get_tree().current_scene
 	var xf: Transform3D = mi.global_transform
 	var deb := Effects.Debris.new()
+	FarModel.part(mi)
 	mi.reparent(deb, false)
 	mi.transform = Transform3D.IDENTITY
 	var ab: AABB = mi.mesh.get_aabb()
@@ -426,9 +427,8 @@ func _process(delta: float) -> void:
 		# a knocked-about engine burns oil
 		var full: float = tank.damage_fx.max_hp if tank.damage_fx != null else tank.health
 		var hurt: float = 1.0 - clampf(tank.health / maxf(full, 0.01), 0.0, 1.0)
-		var pm := _fumes.process_material as ParticleProcessMaterial
-		pm.color = Color(0.78, 0.79, 0.80, 0.30).lerp(Color(0.16, 0.16, 0.18, 0.7), hurt)
-		pm.initial_velocity_max = 1.2 + thr * 2.0
+		_fumes.tint = Color(0.78, 0.79, 0.80, 0.30).lerp(Color(0.16, 0.16, 0.18, 0.7), hurt)
+		_fumes.speed.y = 1.2 + thr * 2.0
 	if _sparks != null and not _sparks.emitting and not is_physics_processing():
 		_sparks.queue_free()
 		_sparks = null
@@ -444,10 +444,8 @@ func _set_fumes(on: bool) -> void:
 			_fumes = Effects.trail_particles(Color(0.78, 0.79, 0.80, 0.30), 0.30, 16)
 			_fumes.name = "Fumes"
 			_fumes.lifetime = 1.6
-			var pm := _fumes.process_material as ParticleProcessMaterial
-			pm.initial_velocity_min = 0.4
-			pm.initial_velocity_max = 1.4
-			pm.spread = 18.0
+			_fumes.speed = Vector2(0.4, 1.4)
+			_fumes.spread = 18.0
 			(ex["mesh"] as Node3D).add_child(_fumes)
 			_fumes.position = ex["mouth"]
 		_fumes.emitting = true

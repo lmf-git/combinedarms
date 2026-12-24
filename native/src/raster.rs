@@ -8,7 +8,7 @@
 
 use crate::field::{climate, lerp, smoothstep, WATER_LEVEL};
 use crate::index::SegGrid;
-use crate::world::{base, carve_built, corridor, ground_at, world, Corridor, G_ALL};
+use crate::world::{corridor, ground_at, lifted, world, Corridor, G_ALL};
 use rayon::prelude::*;
 
 // ------------------------------------------------------------- ground mask
@@ -471,8 +471,7 @@ fn street_spans(c: &Corridor, ax: f32, az: f32, bx: f32, bz: f32, half: f32,
         [-wide, -1.0f32, -0.5, 0.0, 0.5, 1.0, wide].iter().any(|o| {
             let qx = px + nx * half * o;
             let qz = pz + nz * half * o;
-            let made = carve_built(w, base(qx, qz), qx, qz, G_ALL).0;
-            (ground_at(w, c, qx, qz, G_ALL) - made).abs() > STREET_RAISED
+            lifted(w, c, qx, qz).abs() > STREET_RAISED
         })
     };
     let steps = ((len / 4.0).ceil() as i32).max(1);

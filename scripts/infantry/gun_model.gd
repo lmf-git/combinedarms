@@ -354,6 +354,7 @@ const MODELS := {
 	"law": preload("res://scripts/infantry/guns/law.gd"),
 	"rpg": preload("res://scripts/infantry/guns/rpg.gd"),
 	"stinger": preload("res://scripts/infantry/guns/stinger.gd"),
+	"javelin": preload("res://scripts/infantry/guns/javelin.gd"),
 	"gl": preload("res://scripts/infantry/guns/gl.gd"),
 	"mortar": preload("res://scripts/infantry/guns/mortar.gd"),
 	"flamer": preload("res://scripts/infantry/guns/flamer.gd"),
@@ -373,7 +374,82 @@ const MODELS := {
 }
 
 # ------------------------------------------------------------------- the guns
+## A weapon as `g` has it, `quiet` with a suppressor on it. Each is put together
+## once, and every one after that is another of the same meshes: a man coming
+## back into the fight had his made for him from nothing, a dozen meshes sent to
+## the card and then asked for back, and sixty-four men with a rifle were sixty-four
+## different rifles to draw.
 static func build(g: Dictionary, quiet := false) -> Node3D:
+	if _rec_on:
+		return _put_together(g, quiet)
+	var key: String = key_of(g, quiet)
+	if not _made.has(key):
+		var outer: bool = MeshKit.noting()
+		if not outer:
+			MeshKit.note(true)
+		var root: Node3D = _put_together(g, quiet)
+		root.set_meta(&"rear", _rear_at_eye(root, float(g.get("sight", 0.08))))
+		FarMan.keep_gun(key, root)
+		if not outer:
+			MeshKit.note(false)
+		var loose: Array = []
+		for c in root.find_children("*", "", true, false):
+			c.owner = root
+			if c is MultiMeshInstance3D:
+				var mm: MultiMesh = (c as MultiMeshInstance3D).multimesh
+				var at: Array[Transform3D] = []
+				for i in mm.instance_count:
+					at.append(mm.get_instance_transform(i))
+				loose.append([root.get_path_to(c), mm, at])
+		var kept := PackedScene.new()
+		kept.pack(root)
+		root.free()
+		_made[key] = [kept, loose]
+	var gun: Node3D = (_made[key][0] as PackedScene).instantiate()
+	# how many rounds are left in it, and where they are, is each man's own
+	for l: Array in _made[key][1]:
+		(gun.get_node(l[0]) as MultiMeshInstance3D).multimesh = MeshKit.own_batch(l[1], l[2])
+	return gun
+
+## What `g` is kept as, with all that is on it.
+static func key_of(g: Dictionary, quiet := false) -> String:
+	return "%s|%s|%d" % [g["id"], quiet, g.hash()]
+
+## Those put together so far: [the weapon, its loose rounds] for each.
+static var _made := {}
+
+## How far back, in the weapon's own frame, the rearmost part of it reaches
+## that is up at the height of the sight line and close to it side to side --
+## what would be in the eye if the weapon came back far enough. A rifle's stock
+## runs back under the cheek, well below the line, and does not count; an SMG's
+## receiver is up level with its sight, and when the butt went into the
+## shoulder that receiver went past the eye: the camera was inside it, its sides
+## faced away and were not drawn, and what was left was a sight on a mount with
+## nothing under it. -INF for a weapon with nothing up there. Kept with it, as
+## "rear".
+static func _rear_at_eye(root: Node3D, sight: float) -> float:
+	var rear := -INF
+	var stack: Array = [[root, Transform3D()]]
+	while not stack.is_empty():
+		var it: Array = stack.pop_back()
+		var n: Node = it[0]
+		var xf: Transform3D = it[1]
+		for c in n.get_children():
+			if not (c is Node3D):
+				continue
+			var cx: Transform3D = xf * (c as Node3D).transform
+			stack.append([c, cx])
+			if c is MeshInstance3D and (c as MeshInstance3D).mesh != null:
+				var m: Mesh = (c as MeshInstance3D).mesh
+				for si in m.get_surface_count():
+					var vs: PackedVector3Array = MeshKit.arrays_of(m, si)[Mesh.ARRAY_VERTEX]
+					for v in vs:
+						var q: Vector3 = cx * v
+						if q.y > sight - 0.045 and absf(q.x) < 0.05:
+							rear = maxf(rear, q.z)
+	return rear
+
+static func _put_together(g: Dictionary, quiet: bool) -> Node3D:
 	var root := Node3D.new()
 	root.name = String(g["id"])
 	var k := Kit.new()
@@ -406,7 +482,7 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	(MODELS.get(id, MODELS["carbine"]) as GDScript).call("build", k, g)
 	# a long gun drawn with no trigger of its own: one where a hand closes
 	if not _rec_on and not _touched.has(k.at("trigger")) and not g.get("hand", false) \
-			and not (id in ["minigun", "mortar", "law", "rpg", "stinger", "bow"]):
+			and not (id in ["minigun", "mortar", "law", "rpg", "stinger", "javelin", "bow"]):
 		var ty := -0.050
 		k.pivots["trigger"] = Vector3(0, ty + 0.002, -0.004)
 		slab(k.at("trigger"), _p([-0.010, ty + 0.004, -0.003, ty + 0.004, -0.004, ty - 0.006, -0.002, ty - 0.016,
@@ -530,12 +606,15 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		mag.add_child(mm)
 		_rounds_in(mag, mm, g)
 	_touched.clear()
-	for c in root.find_children("*", "MeshInstance3D", true, false):
-		(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for c in root.find_children("*", "GeometryInstance3D", true, false):
+		(c as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if c is MultiMeshInstance3D:
+			(c as MultiMeshInstance3D).visibility_range_end = 60.0      # the rounds in it
+	MeshKit.thin(root)
 	var mz := Node3D.new()
 	mz.name = "Muzzle"
 	mz.position = Vector3(0.0, bore_y, Firearm.muzzle_z(g) - (Firearm.CAN_LEN if can else 0.0)
-		- dev_len)
+		- dev_len) + (g.get("bore", Vector3.ZERO) as Vector3)
 	root.add_child(mz)
 	return root
 

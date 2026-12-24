@@ -733,6 +733,73 @@ fn deck_height(decks: &[Deck], x: f32, z: f32) -> Option<f32> {
 
 // ------------------------------------------------------------- the ground
 
+/// Which world this is: whether it is round, the chart, and everything built
+/// on it. Two that are the same are of the same ground, for whoever keeps
+/// heights he has worked out. Each part is only ever published afresh, and the
+/// one before is never changed or freed, so where they are says which they are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Edition {
+    globe: bool,
+    chart: usize,
+    world: usize,
+    corr: usize,
+}
+
+impl Edition {
+    /// No world yet.
+    pub const NONE: Edition = Edition { globe: false, chart: 0, world: 0, corr: 0 };
+}
+
+/// What the land has been made into, as a number: the platforms, the
+/// aerodromes, the roads and the streets, on whichever world, laid out from
+/// wherever the chart stands. The same number is the same ground, to a picture
+/// of it kept on disk (`FlightNative::ground_print`); and unlike an `Edition`
+/// it is the same one the next time the game is run.
+pub fn print() -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut all = |vs: &[f32]| {
+        for v in vs {
+            h = (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    let c = sphere::chart();
+    all(&[is_globe() as u32 as f32, c.radius]);
+    all(&c.origin);
+    all(&c.east);
+    all(&c.south);
+    let w = world();
+    all(&[w.pads.len() as f32, w.fields.len() as f32]);
+    for p in &w.pads {
+        all(&[p.x, p.z, p.r, p.y]);
+    }
+    for a in &w.fields {
+        all(&[a.x, a.z, a.yaw, a.elev]);
+    }
+    let k = corridor();
+    all(&[k.legs.len() as f32, k.abuts.len() as f32]);
+    for l in &k.legs {
+        all(&[l.ax, l.az, l.bx, l.bz, l.ya, l.yb, l.na, l.nb, l.ends as f32, l.half]);
+    }
+    for a in &k.abuts {
+        all(&[a.x, a.z, a.ux, a.uz, a.y, a.grade]);
+    }
+    if let Some(g) = crate::index::segments() {
+        for s in &g.segs {
+            all(s);
+        }
+    }
+    h
+}
+
+pub fn edition() -> Edition {
+    Edition {
+        globe: is_globe(),
+        chart: sphere::chart_address(),
+        world: WORLD_P.load(Ordering::Acquire) as usize,
+        corr: CORR_P.load(Ordering::Acquire) as usize,
+    }
+}
+
 /// The ground as the game measures it, with the answer's ingredients gathered
 /// once.
 ///
@@ -832,7 +899,12 @@ impl Ground {
     /// against what the game says the ground is wants it.
     #[inline]
     pub fn world_y(&self, x: f32, z: f32) -> f32 {
-        let h = self.at(x, z);
+        self.to_world(self.at(x, z), x, z)
+    }
+
+    /// A height `at` gave for (x, z), in the frame `world_y` answers in.
+    #[inline]
+    pub fn to_world(&self, h: f32, x: f32, z: f32) -> f32 {
         if self.globe {
             h
         } else {
@@ -1206,6 +1278,22 @@ pub fn carve(w: &World, c: &Corridor, base: f32, x: f32, z: f32, flags: u32)
     h
 }
 
+
+/// How far the roads' earthworks lift or drop the ground here from what was
+/// built before them: `carve` less `carve_built`, to the bit. Where no bank or
+/// cutting reaches -- nearly everywhere -- that is nothing, whatever the
+/// ground is, and the ground is most of what either of them costs: laying the
+/// streets clear of the banks asked for it fourteen times every four metres,
+/// three seconds of every start.
+pub fn lifted(w: &World, c: &Corridor, x: f32, z: f32) -> f32 {
+    let pad_w = carve_built(w, 0.0, x, z, G_ALL).1;
+    let m = road_made(c, x, z, pad_w);
+    if m.w <= 0.0 && m.ceil_w <= 0.0 {
+        return 0.0;
+    }
+    let made = carve_built(w, base(x, z), x, z, G_ALL).0;
+    road_over_with(&m, made, pad_w) - made
+}
 
 /// What has been built here, before any road: the town platforms and the
 /// aerodromes, and how much town platform applies -- which the road needs,

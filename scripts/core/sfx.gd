@@ -1,6 +1,7 @@
 class_name Sfx
-## Procedurally baked audio. Nothing is loaded from disk: every clip is
-## synthesised into a 16-bit PCM buffer once, then cached and shared.
+## Procedurally baked audio. No clip is a recording: every one is synthesised
+## into a 16-bit PCM buffer, shared by whoever plays it, and kept on disk so
+## that it is synthesised once and not once a run.
 
 const RATE := 22050
 
@@ -9,20 +10,102 @@ static var _cache := {}
 static func get_clip(id: String) -> AudioStreamWAV:
 	if _cache.has(id):
 		return _cache[id]
-	var s: AudioStreamWAV = _bake(id)
+	var s: AudioStreamWAV = _stream(_kept[id][0], _kept[id][1]) if _kept.has(id) else _bake(id)
 	_cache[id] = s
 	return s
+
+# --------------------------------------------------------------------- kept
+#
+# A clip is thirty milliseconds of arithmetic a second of sound, and it was
+# done the first time each was wanted: the guns' on the loading screen, a
+# second and three quarters of every start, and the rest -- the first bomb's,
+# the first pane's, the first tick of a hit -- on the frame that wanted it.
+# They come out the same every time, so they are all made at once, on every
+# core, the first time the game is run, and read back in a few milliseconds
+# after that.
+
+const KEPT := "user://sounds.dat"
+## Every clip but the guns' own reports (`GunVoices.all_clips`). One left out
+## still sounds: it is made on the frame that first asks, as they all were.
+const ALL: Array[String] = ["autocannon", "beep", "bolt", "boom", "buffet", "carbine", "clink",
+	"cloth", "dmr", "dry", "engine", "frag", "glass", "gun", "hiss", "hit_body", "hitmark", "hurt",
+	"impact_hard", "impact_soft", "incoming_rocket", "incoming_shell", "incoming_warhead",
+	"killmark", "land", "launch", "mag_in", "mag_out", "mg", "motor_diesel", "motor_petrol",
+	"pin", "pip", "pistol", "pump", "ricochet", "rifle", "roar", "rotor", "servo", "shell",
+	"shot_far", "shotgun", "siren", "smg", "snap", "step_a", "step_b", "step_c", "suppressed",
+	"thump", "tyre_squeal", "tyres", "whiz", "wind"]
+## What a clip is made by, and so what makes a kept one out of date. In an
+## exported build the scripts cannot be read, and VERSION stands for them.
+const MADE_BY: Array[String] = ["res://scripts/core/sfx.gd", "res://scripts/core/gun_voices.gd"]
+const VERSION := 1
+
+static var _kept := {}          # id -> [samples, whether it loops]
+static var _making := -1
+static var _ids: Array = []
+static var _made: Array = []
+
+static func _signature() -> String:
+	var said := "v%d" % VERSION
+	for f in MADE_BY:
+		said += FileAccess.get_file_as_string(f)
+	return said.sha256_text()
+
+## Have every clip: off the disk, or else being made while the caller gets on
+## with something else (`made` says when, `have_all` waits for it).
+static func begin() -> void:
+	if _making >= 0 or not _kept.is_empty():
+		return
+	var f := FileAccess.open_compressed(KEPT, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
+	if f != null and f.get_pascal_string() == _signature():
+		var got: Variant = f.get_var()
+		if got is Dictionary:
+			_kept = got
+			return
+	_ids = ALL + GunVoices.all_clips()
+	_made.clear()
+	_made.resize(_ids.size())
+	_making = WorkerThreadPool.add_group_task(func(i: int) -> void: _made[i] = _bake(_ids[i]),
+		_ids.size(), -1, false, "sounds")
+
+static func made() -> bool:
+	if _making >= 0 and WorkerThreadPool.is_group_task_completed(_making):
+		have_all()
+	return _making < 0
+
+static func have_all() -> void:
+	begin()
+	if _making < 0:
+		return
+	WorkerThreadPool.wait_for_group_task_completion(_making)
+	_making = -1
+	var keep := {}
+	for i in _ids.size():
+		var s: AudioStreamWAV = _made[i]
+		if not _cache.has(_ids[i]):
+			_cache[_ids[i]] = s
+		keep[_ids[i]] = [s.data, s.loop_mode != AudioStreamWAV.LOOP_DISABLED]
+	_kept = keep
+	_made.clear()
+	# Written beside and moved into place: two copies of the game started
+	# together would otherwise read each other's half.
+	WorkerThreadPool.add_task(func() -> void:
+		var w := FileAccess.open_compressed(KEPT + ".part", FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
+		if w == null:
+			return
+		w.store_pascal_string(_signature())
+		w.store_var(keep)
+		w.close()
+		DirAccess.rename_absolute(KEPT + ".part", KEPT), false, "sounds kept")
 
 # ---------------------------------------------------------------- synthesis
 static func _wav(buf: PackedFloat32Array, loop: bool) -> AudioStreamWAV:
 	var bytes := PackedByteArray()
 	bytes.resize(buf.size() * 2)
 	for i in buf.size():
-		var v := int(clampf(buf[i], -1.0, 1.0) * 32000.0)
-		if v < 0:
-			v += 65536
-		bytes[i * 2] = v & 0xFF
-		bytes[i * 2 + 1] = (v >> 8) & 0xFF
+		bytes.encode_s16(i * 2, int(clampf(buf[i], -1.0, 1.0) * 32000.0))
+	return _stream(bytes, loop)
+
+static func _stream(bytes: PackedByteArray, loop: bool) -> AudioStreamWAV:
 	var w := AudioStreamWAV.new()
 	w.format = AudioStreamWAV.FORMAT_16_BITS
 	w.mix_rate = RATE
@@ -31,7 +114,7 @@ static func _wav(buf: PackedFloat32Array, loop: bool) -> AudioStreamWAV:
 	if loop:
 		w.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		w.loop_begin = 0
-		w.loop_end = buf.size()
+		w.loop_end = bytes.size() >> 1
 	return w
 
 ## White noise run through a one-pole low pass, with the tail cross-faded into
@@ -68,12 +151,14 @@ static func _norm(buf: PackedFloat32Array, peak := 0.9) -> PackedFloat32Array:
 
 ## Sum of harmonics with an exact whole number of cycles, so the loop is seamless.
 static func _harmonics(n: int, cycles: Array, amps: Array) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(cycles)
 	var out := PackedFloat32Array()
 	out.resize(n)
 	for h in cycles.size():
 		var c: float = cycles[h]
 		var a: float = amps[h]
-		var ph := randf() * TAU
+		var ph := rng.randf() * TAU
 		for i in n:
 			out[i] += sin(TAU * c * float(i) / float(n) + ph) * a
 	return out
@@ -265,6 +350,14 @@ static func _bake(id: String) -> AudioStreamWAV:
 				var thud: float = pow(1.0 - t, 26.0)
 				b[i] = b[i] * env * 0.8 + body[i] * thud * 1.1
 			return _wav(_norm(b, 0.95), false)
+		"hiss":
+			# a can of smoke emptying itself, and running down
+			var n := int(RATE * 4.2)
+			var b := _noise(n, 0.85, 409, 0.45)
+			for i in n:
+				var t := float(i) / float(n)
+				b[i] *= clampf(t / 0.008, 0.0, 1.0) * pow(1.0 - t, 1.2) * (0.86 + 0.14 * sin(t * 61.0))
+			return _wav(_norm(b, 0.5), false)
 		"launch":
 			var n := int(RATE * 1.4)
 			var b := _noise(n, 0.30, 53)
@@ -612,13 +705,6 @@ static func _clicks(hits: Array, dur: float, seed_v: int) -> PackedFloat32Array:
 			out[i] += (grit[i] * 0.7 + sin(TAU * hz * secs) * 0.5
 				+ sin(TAU * hz * 2.37 * secs) * 0.25) * env * amp
 	return _norm(out, 0.6)
-
-## Bake a set of clips ahead of time. Each is synthesised the first time it is
-## asked for, which for a gunshot is the moment the trigger is pulled -- and a
-## frame spent building a waveform is a frame the first shot of a fight hitches.
-static func warm(ids: Array) -> void:
-	for id in ids:
-		get_clip(String(id))
 
 ## Straight into the ears, with no position: the tick of a hit, a dry trigger,
 ## your own magazine going home.

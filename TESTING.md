@@ -36,6 +36,29 @@ Most checks print lines tagged with their name (`[tower] ...`) and end with
 a `RESULT: PASS` / `FAIL` line, then quit. Flags marked *windowed* take
 pictures and need a window; `DIR` is where the pictures go.
 
+A check starts with the sound off, whatever the volume is set to; add `--loud`
+to hear one. (`--audio-driver Dummy` before the bare `--` keeps any run silent,
+a scene to watch as well.)
+
+### Keeping checks away from your own game
+
+They use the same settings, saves and caches as the game itself. On a Mac only a
+different `HOME` gives them their own:
+
+```
+HOME=/tmp/ca_checks /Applications/Godot.app/Contents/MacOS/Godot --headless --path . -- --preset=cqb --covertest
+```
+
+(The first run there builds its caches again, which takes a minute or two.) A windowed
+one comes to the front and takes the keyboard; started like this it does neither, and
+still draws its pictures:
+
+```
+open -g -j -n -W -a /Applications/Godot.app --env HOME=/tmp/ca_checks --args --audio-driver Dummy --path "$PWD" -- <options>
+```
+
+Run no more than two at a time, and one alone if it measures frame times.
+
 ---
 
 ## Scenes to watch
@@ -62,6 +85,7 @@ Useful with any of them:
 | `--weather=NAME` | weather preset |
 | `--cqbtown=N` | which town a street fight is in (1 is the big city with the towers) |
 | `--teams=8v12` | how many a side in a street fight |
+| `--points[=N]` | a street fight for three points to hold instead of for kills, and to how many (200 if not said) |
 | `--cqbkit=GUN,GUN` / `--cqbclass=N` | loadout / class, skipping the deploy screen |
 | `--jet=ID` | the vehicle, for modes that take one |
 | `--fixed-fps 60` | run as fast as the machine can (Godot option, before `--`) |
@@ -94,6 +118,7 @@ Useful with any of them:
 | The pilot's own view, controls worked with the real keys, a picture of each and how far his hands and feet miss (windowed) | `--preset=free:ANY --cockpitfly=DIR` |
 | Hands on a weapon at the hip, aimed, firing and let go, from his eyes and from the side (windowed) | `--preset=cqb:foot --handshot=DIR[,GUN…]` |
 | Walking aboard an airliner and into the seat | `--preset=takeoff:a320 --boardwalk` |
+| Sat in the seat and not through the skin | `--preset=takeoff:f16 --seattest` |
 | The orbit autopilot holding its height for 50 s, fly-by-wire switched off | `--preset=free:ANY --orbittest` |
 | Every cockpit: the view from the seat and the nose from outside, photographed (windowed; `,ID,ID` for some) | `--preset=cqb:foot --cockpitshots=DIR` |
 | Boarding each of these aircraft by its own way in, photographed to the seat (windowed; `ID+` starts aboard) | `--preset=takeoff:f16 --boardshots=DIR,ID,ID` |
@@ -107,7 +132,8 @@ Useful with any of them:
 | Craters under buildings | `--preset=cqb:foot --cqbtown=1 --cratertest` (`--cratershot=DIR`) |
 | Towns mended between matches | `--preset=cqb:foot --cqbtown=1 --mendtest` |
 | Furniture, photographed | `--preset=cqb:foot --cqbtown=1 --furnishshot=DIR` (windowed) |
-| Windows shot out (cars, lorries, upstairs), and none upstairs with a wall or furniture across it | `--preset=cqb:foot --cqbtown=1 --glasstest` |
+| Rounds through a room's furniture, by what it is made of | `--preset=cqb:foot --cqbtown=1 --furntest` |
+| Windows shot out (cars, lorries, upstairs), or gone with the wall they were set in, and none upstairs with a wall or furniture across it | `--preset=cqb:foot --cqbtown=1 --glasstest` |
 | What opening a building up costs as someone walks to it, step by step; `=whole`: built in one go instead -- each building's `[openb]` line must be the same | `--preset=cqb:foot --cqbtown=1 --openbench[=whole]` |
 | Doors in the town's buildings | `--preset=cqb --doortest` |
 | Ladders left against nothing | `--preset=cqb:foot --ladderfall` |
@@ -122,6 +148,11 @@ Useful with any of them:
 | Check | Command |
 |---|---|
 | Cover | `--preset=cqb --covertest` |
+| How the men fight: somebody behind something, three in plain view, an empty rifle, an empty pistol, a rifle on the ground, a sentry, a dog | `--preset=cqb:foot --cqbtown=1 --aitest` |
+| Pointing out a place and a man, sending the fire team and calling it back | `--preset=cqb:foot --cqbtown=1 --marktest` |
+| A street fight for points: where the three are, how one changes hands, both sides taking them, the match ending on them | `--preset=cqb:foot --cqbtown=1 --points=6 --pointstest` |
+| Smoke and fire, one of the AI throwing over a wall, one running from a grenade | `--preset=cqb:foot --cqbtown=1 --lobtest` (and `--cqbtown=2`) |
+| The Javelin over the top and straight in, smoke against both, a vehicle's two panels, its radar, an older survival kit (the straight shot at 520 m still fails) | `--preset=free:f16 --javelintest` |
 | Benches in the street | `--preset=cqb --benchtest` |
 | Rifle rested on something | `--preset=cqb:foot --resttest` |
 | Arms rig on every gun | `--preset=cqb:foot --rigtest` |
@@ -171,6 +202,7 @@ Useful with any of them:
 | Shooting from a car | `--preset=race --cargunstest` |
 | Police chase / stop | `--preset=police --policetest` · `--busttest` |
 | Tank vs aircraft | `--preset=ground:veh:m1a2 --tankair[=kind]` |
+| The keys and the trigger from a tank's seat | `--jet=veh:m1a2 --preset=free --keytest=mbt` |
 | Wheels after cars are blown up | `--preset=cqb --wheeltest` |
 | Roads: driving, junctions, bridges | `--preset=free:f16 --navdrive` · `--junctions` · `--bridgedrive` · `--bridgeprobe` · `--bridgefall` |
 | Road clearance | `--preset=free:f16 --roadclear` · `--propclear` · `--rampground` |

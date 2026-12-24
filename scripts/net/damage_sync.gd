@@ -71,40 +71,44 @@ static func where(sh: BuildingShell) -> Array:
 static func apply(events: Array) -> void:
 	applying = true
 	for ev in events:
-		if not (ev is Array) or (ev as Array).is_empty():
-			continue
-		var e: Array = ev
-		match String(e[0]):
-			"w":
-				var sh: BuildingShell = find_building(String(e[1]), e[2])
-				if sh != null:
-					sh.chip_remote(int(e[3]), int(e[4]), e[5], e[6], float(e[7]))
-			"x":
-				var sh3: BuildingShell = find_building(String(e[1]), e[2])
-				if sh3 != null:
-					sh3.extend_to(int(e[3]))
-			"p":
-				TownSet.prop_remote(String(e[1]), e[2], e[3], e[4], float(e[5]))
-			"f":
-				if Scenery.current != null and is_instance_valid(Scenery.current):
-					Scenery.current.furniture_remote(int(e[1]), e[2], float(e[3]))
-			"d":
-				Door.shot_remote(String(e[1]), e[2], e[3], e[4], e[5], float(e[6]))
-			"v":
-				CarWreck.remote(String(e[1]), e[2], int(e[3]))
-			"h":
-				CarWreck.shot_remote(String(e[1]), e[2], int(e[3]), e[4])
-			"s":
-				TownSet.crush_remote(String(e[1]), e[2], e[3])
-			"t", "c":
-				Gathering.remote(e)
-			"l":
-				for s in StreetLamps.all:
-					if is_instance_valid(s) and String((s as Node).get_parent().name) == String(e[1]):
-						(s as StreetLamps).break_remote(int(e[2]))
-			"i":
-				var sh2: BuildingShell = find_building(String(e[1]), e[2])
-				if sh2 != null and int(e[3]) < sh2.lamps.size() and is_instance_valid(sh2.lamps[int(e[3])]) \
-						and not (sh2.lamps[int(e[3])] as Node).has_meta("out"):
-					Furnish.lamp_out(sh2.lamps[int(e[3])])
+		if ev is Array and not (ev as Array).is_empty():
+			_play(ev)
 	applying = false
+
+## One of them. (By itself: one that goes wrong ends only this, and neither the rest
+## of them nor `applying`, which held on would keep everything done here from being
+## sent until the next lot that goes right.)
+static func _play(e: Array) -> void:
+	match String(e[0]):
+		"w":
+			var sh: BuildingShell = find_building(String(e[1]), e[2])
+			if sh != null:
+				sh.chip_remote(int(e[3]), int(e[4]), e[5], e[6], float(e[7]))
+		"x":
+			var sh3: BuildingShell = find_building(String(e[1]), e[2])
+			if sh3 != null:
+				sh3.extend_to(int(e[3]))
+		"p":
+			TownSet.prop_remote(String(e[1]), e[2], e[3], e[4], float(e[5]))
+		"f":
+			if Scenery.current != null and is_instance_valid(Scenery.current):
+				Scenery.current.furniture_remote(int(e[1]), e[2], float(e[3]))
+		"d":
+			Door.shot_remote(String(e[1]), e[2], e[3], e[4], e[5], float(e[6]))
+		"v":
+			CarWreck.remote(String(e[1]), e[2], int(e[3]))
+		"h":
+			CarWreck.shot_remote(String(e[1]), e[2], int(e[3]), e[4])
+		"s":
+			TownSet.crush_remote(String(e[1]), e[2], e[3])
+		"t", "c":
+			Gathering.remote(e)
+		"l":
+			for s in StreetLamps.all:
+				if is_instance_valid(s) and String((s as Node).get_parent().name) == String(e[1]):
+					(s as StreetLamps).break_remote(int(e[2]))
+		"i":
+			var sh2: BuildingShell = find_building(String(e[1]), e[2])
+			if sh2 != null and int(e[3]) < sh2.lamps.size() and is_instance_valid(sh2.lamps[int(e[3])]) \
+					and not (sh2.lamps[int(e[3])] as Node).has_meta("out"):
+				Furnish.lamp_out(sh2.lamps[int(e[3])])

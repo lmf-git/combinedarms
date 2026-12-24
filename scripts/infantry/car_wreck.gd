@@ -19,6 +19,7 @@ const TYRE := StreetCars.TYRE
 const SOOT := Color(0.06, 0.055, 0.05)
 const RUST := Color(0.30, 0.14, 0.07)
 const ASH := Color(0.33, 0.32, 0.30)
+const RIM := Color(0.16, 0.15, 0.14)       # with the rubber gone
 
 static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 	if not is_instance_valid(mi) or mi.mesh == null:
@@ -62,62 +63,31 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 	var lpush: Vector3 = mi.global_transform.basis.inverse() * push
 	var shove := Vector2(lpush.x, lpush.z).normalized() * 0.18 if Vector2(lpush.x, lpush.z).length() > 0.5 \
 		else Vector2.ZERO
+	# dents, by how it went
+	var dent: float = 0.09 if how == "crushed" else 0.04
+	if how == "dented":
+		dent = 0.035
+	elif how == "crippled":
+		dent = 0.06
+	# a corner at a time, all of it, in native/src/panels.rs
+	var sums := PackedFloat64Array([seed_v, y0, h, belt, roof_k, low_k, 0.5 if how == "burnt" else 1.0,
+		shove.x, shove.y, mid.x, mid.y, mid.z, half.x, half.y, drop, lean, corner.x, corner.y, dent,
+		1.0 if burnt else 0.0])
+	var paint := PackedColorArray([TYRE, StreetCars.HUB, SOOT, RUST, ASH, RIM])
 	var out := ArrayMesh.new()
 	for s in src.get_surface_count():
-		var arr: Array = src.surface_get_arrays(s)
+		var arr: Array = MeshKit.arrays_of(src, s).duplicate()
 		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var cols: Variant = arr[Mesh.ARRAY_COLOR]
-		var has_col: bool = cols is PackedColorArray and (cols as PackedColorArray).size() == verts.size()
-		var col: PackedColorArray = cols if has_col else PackedColorArray()
-		for i in verts.size():
-			var v: Vector3 = verts[i]
-			var n1: float = _hash(v, seed_v)
-			var n2: float = _hash(v * 1.7 + Vector3(3.1, 0.0, 7.7), seed_v)
-			var tyre: bool = has_col and (_near(col[i], TYRE) or _near(col[i], StreetCars.HUB))
-			# the top folded down onto the waist, most in the middle of the roof
-			if v.y > belt:
-				var mid_z: float = 1.0 - absf(v.z - mid.z) / half.y
-				var k: float = roof_k - 0.12 * mid_z * (1.0 if how != "burnt" else 0.5)
-				var up: float = (v.y - belt) * clampf(k, 0.08, 1.0)
-				var t: float = (v.y - belt) / maxf(y0 + h - belt, 0.01)
-				v.x += shove.x * t
-				v.z += shove.y * t
-				v.y = belt + up
-			else:
-				v.y = y0 + (v.y - y0) * low_k
-			# dents: the same at the same place, so the panels stay joined
-			if not tyre:
-				var dent: float = 0.09 if how == "crushed" else 0.04
-				if how == "dented":
-					dent = 0.035
-				elif how == "crippled":
-					dent = 0.06
-				# the roof crumpled more than the doors
-				if v.y > belt:
-					dent *= 1.6
-				v.x += (n1 - 0.5) * dent
-				v.y += (n2 - 0.5) * dent * 0.8
-			# sat down, and lower at one corner
-			var cx: float = clampf((v.x - mid.x) / half.x * corner.x, -1.0, 1.0)
-			var cz: float = clampf((v.z - mid.z) / half.y * corner.y, -1.0, 1.0)
-			v.y -= drop + lean * maxf(cx + cz, 0.0) * 0.5
-			verts[i] = v
-			if has_col and burnt:
-				var c: Color = col[i]
-				var scorch: Color
-				if tyre:
-					scorch = Color(0.16, 0.15, 0.14)       # the rim, the rubber gone
-				elif n1 < 0.45:
-					scorch = SOOT
-				elif n1 < 0.8:
-					scorch = RUST.lerp(SOOT, n2 * 0.6)
-				else:
-					scorch = ASH.lerp(c, 0.12)
-				col[i] = scorch
-		arr[Mesh.ARRAY_VERTEX] = verts
-		if has_col:
-			arr[Mesh.ARRAY_COLOR] = col
-		arr[Mesh.ARRAY_NORMAL] = _normals(arr)
+		var col := PackedColorArray()
+		if arr[Mesh.ARRAY_COLOR] is PackedColorArray and (arr[Mesh.ARRAY_COLOR] as PackedColorArray).size() == verts.size():
+			col = arr[Mesh.ARRAY_COLOR]
+		var got: Array = Sim.native.wreck_panels(verts,
+			arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array(), col,
+			arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] is PackedInt32Array else PackedInt32Array(), sums, paint)
+		arr[Mesh.ARRAY_VERTEX] = got[0]
+		arr[Mesh.ARRAY_NORMAL] = got[1]
+		if not col.is_empty():
+			arr[Mesh.ARRAY_COLOR] = got[2]
 		# tangents, if it had any, no longer match: let the renderer do without
 		arr[Mesh.ARRAY_TANGENT] = null
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
@@ -127,8 +97,13 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 		# scorched round where it was hit, and the engine smoking
 		_smoke(mi)
 	if burnt:
-		# burnt paint has no shine left: the street's car material is all
-		# gloss and chrome, and a burnt-out shell in it glared white
+		mi.material_override = burnt_paint()
+		_burn(mi)
+
+## Burnt paint has no shine left: the street's car material is all gloss and
+## chrome, and a burnt-out shell in it glared white.
+static func burnt_paint() -> Material:
+	return MeshKit.once(&"burnt paint", func() -> Material:
 		var m := StandardMaterial3D.new()
 		m.vertex_color_use_as_albedo = true
 		# the street's colours are written as they look, not as light
@@ -136,8 +111,7 @@ static func make(mi: MeshInstance3D, how: String, push := Vector3.ZERO) -> void:
 		m.roughness = 0.97
 		m.metallic = 0.0
 		m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-		mi.material_override = m
-		_burn(mi)
+		return m)
 
 ## Smoke out from under the bonnet of a car knocked about but not yet alight.
 static func _smoke(mi: MeshInstance3D) -> void:
@@ -275,7 +249,7 @@ static func _play_shots(mi: MeshInstance3D, l: Array) -> void:
 		if what.size() == 1:
 			for g in mi.get_children():
 				if int(g.get_meta("pane", -1)) == int(what[0]) and not g.is_queued_for_deletion():
-					TownSet.pane_gone(g)
+					Glass.break_pane(g)
 					break
 			continue
 		var lids: Node = mi.get_node_or_null("Lids")
@@ -394,7 +368,7 @@ static func _catch_up(mi: MeshInstance3D, stage: int) -> void:
 			heap = false
 			Obstacles._leave_rubble(int(c[1]), 0.35)
 	if worse and stage < 3:
-		TownSet.shatter_on(mi, false)
+		Glass.shatter_on(mi, false)
 		make(mi, "crippled" if stage == 2 else "dented", Vector3.ZERO)
 
 ## A blast at `at` of reach `r` (as `Scenery.damage_area` is given it).
@@ -403,38 +377,55 @@ static func blast(at: Vector3, r: float) -> void:
 		return
 	var big: float = pow(maxf(r, 1.0) / 7.0, 1.5)
 	var reach: float = r + 3.0
+	var by: PackedInt32Array = Obstacles.ids_by(at, reach)
 	for i in range(cars.size() - 1, -1, -1):
 		var c: Array = cars[i]
 		if not is_instance_valid(c[0]) or Obstacles.gone(int(c[1])):
 			cars.remove_at(i)
 			continue
 		var id: int = c[1]
+		if not by.has(id):
+			continue
 		var d: float = _box_dist(id, at)
 		if d > reach:
 			continue
-		var hp: float = float(c[2]) - 48.0 * big * (1.0 - d / reach)
-		c[2] = hp
-		var mi: MeshInstance3D = c[0]
-		var push: Vector3 = mi.global_position - at
-		if hp <= 0.0:
-			# its box out of the field: the town takes it from there, burnt
-			# out on its rims (`TownSet._fall_props`)
-			if TankerLoad.parked.has(id):
-				cars.remove_at(i)
-				TankerLoad.parked_caught(mi.get_tree().current_scene, id, at)
-				continue
-			_tell(mi, 3)
+		_worn(i, 48.0 * big * (1.0 - d / reach), at)
+
+## `hurt` off what is left of `cars[i]`, by something at `at`, and what comes of it. (It may
+## be off the list after.)
+static func _worn(i: int, hurt: float, at: Vector3) -> void:
+	var c: Array = cars[i]
+	var id: int = c[1]
+	var hp: float = float(c[2]) - hurt
+	c[2] = hp
+	var mi: MeshInstance3D = c[0]
+	var push: Vector3 = mi.global_position - at
+	if hp <= 0.0:
+		# its box out of the field: the town takes it from there, burnt
+		# out on its rims (`TownSet._fall_props`)
+		if TankerLoad.parked.has(id):
 			cars.remove_at(i)
-			Obstacles.untough(id)
-			Obstacles.break_box(id)
-			Obstacles._leave_rubble(id, 0.35)
-			continue
-		var stage: int = 2 if hp < CRIPPLED_AT else (1 if hp < DENTED_AT else 0)
-		if stage > int(c[3]):
-			c[3] = stage
-			_tell(mi, stage)
-			TownSet.shatter_on(mi, false)
-			make(mi, "crippled" if stage == 2 else "dented", push)
+			TankerLoad.parked_caught(mi.get_tree().current_scene, id, at)
+			return
+		_tell(mi, 3)
+		cars.remove_at(i)
+		Obstacles.untough(id)
+		Obstacles.break_box(id)
+		Obstacles._leave_rubble(id, 0.35)
+		return
+	var stage: int = 2 if hp < CRIPPLED_AT else (1 if hp < DENTED_AT else 0)
+	if stage > int(c[3]):
+		c[3] = stage
+		_tell(mi, stage)
+		Glass.shatter_on(mi, false)
+		make(mi, "crippled" if stage == 2 else "dented", push)
+
+## A cannon round has gone off on parked car `mi`, for `hurt` of its hundred: on all of it, the
+## cab and what is behind that being boxes of their own here.
+static func gunned(mi: MeshInstance3D, at: Vector3, hurt: float) -> void:
+	for i in range(cars.size() - 1, -1, -1):
+		if i < cars.size() and is_instance_valid(cars[i][0]) and cars[i][0] == mi:
+			_worn(i, hurt, at)
 
 ## How far `p` is from box `id`, flat and up.
 static func _box_dist(id: int, p: Vector3) -> float:
@@ -467,46 +458,3 @@ static func _burn(mi: MeshInstance3D) -> void:
 		var f: Object = fire_w.get_ref()
 		if f != null:
 			f.queue_free())
-
-static func _near(a: Color, b: Color) -> bool:
-	return absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) < 0.04
-
-static func _hash(p: Vector3, s: float) -> float:
-	var q: float = sin(p.x * 12.9898 + p.y * 78.233 + p.z * 37.719 + s * 0.731) * 43758.5453
-	return q - floorf(q)
-
-## Flat normals, a face at a time, for an array of triangles indexed or not.
-static func _normals(arr: Array) -> PackedVector3Array:
-	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	var idx: Variant = arr[Mesh.ARRAY_INDEX]
-	# facing as the car was built: a face bent is still the same side out
-	var was: Variant = arr[Mesh.ARRAY_NORMAL]
-	var orig: PackedVector3Array = was if was is PackedVector3Array \
-		and (was as PackedVector3Array).size() == verts.size() else PackedVector3Array()
-	var nrm := PackedVector3Array()
-	nrm.resize(verts.size())
-	if idx is PackedInt32Array and (idx as PackedInt32Array).size() >= 3:
-		var ix: PackedInt32Array = idx
-		for t in range(0, ix.size() - 2, 3):
-			var fn: Vector3 = _face(verts[ix[t]], verts[ix[t + 1]], verts[ix[t + 2]])
-			if not orig.is_empty() and fn.dot(orig[ix[t]] + orig[ix[t + 1]] + orig[ix[t + 2]]) < 0.0:
-				fn = -fn
-			for k in 3:
-				nrm[ix[t + k]] += fn
-		for i in nrm.size():
-			nrm[i] = nrm[i].normalized() if nrm[i].length_squared() > 1e-12 else Vector3.UP
-		return nrm
-	for t in range(0, verts.size() - 2, 3):
-		var fn2: Vector3 = _face(verts[t], verts[t + 1], verts[t + 2]).normalized()
-		if fn2 == Vector3.ZERO:
-			fn2 = orig[t] if not orig.is_empty() else Vector3.UP
-		elif not orig.is_empty() and fn2.dot(orig[t] + orig[t + 1] + orig[t + 2]) < 0.0:
-			fn2 = -fn2
-		nrm[t] = fn2
-		nrm[t + 1] = fn2
-		nrm[t + 2] = fn2
-	return nrm
-
-## Godot winds a front face clockwise: its normal is (c - a) x (b - a).
-static func _face(a: Vector3, b: Vector3, c: Vector3) -> Vector3:
-	return (c - a).cross(b - a)

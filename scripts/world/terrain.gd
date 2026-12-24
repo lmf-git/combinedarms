@@ -83,6 +83,8 @@ const SEABED_DETAIL := 0.12
 ## Every ground material, so the season can be pushed to all of them. The
 ## chunks are built as the tree splits, so there is no single material to hold.
 var _ground_mats: Array = []
+## How much of the ground is drawn (`set_ground_fade`).
+var _fade := 1.0
 
 static func span_at(depth: int) -> float:
 	return ROOT_SPAN / float(1 << depth)
@@ -133,11 +135,13 @@ static func _node_key(depth: int, ix: int, iz: int) -> int:
 	return (depth << 54) | ((ix & 0x7FFFFFF) << 27) | (iz & 0x7FFFFFF)
 
 var _mat: ShaderMaterial
+## The second coat: the same ground drawn over again where a crater's hole
+## comes into it, by the shader that can cut (`_coat`).
+var _holed: ShaderMaterial
 var mask_img: Image = null
 var stats := {"chunks": 0, "tris": 0, "seam": 0.0}
 
 const GROUND_SHADER := """
-shader_type spatial;
 // Radius of the planet the ground is drawn as a piece of. Zero draws it flat.
 uniform float curve_radius = 6371000.0;
 // Drawn from underneath as well. Terrain faces up, so with back faces culled
@@ -225,11 +229,22 @@ uniform vec3 planet_north = vec3(0.0, 0.0, -1.0);
 uniform float water_level = -35.0;
 
 // Craters (`Craters`): each is drawn as a patch of its own, finer than any
-// chunk, and the chunks leave a hole for it -- x, z and the hole's radius
+// chunk, and the ground leaves a hole for it -- x, z and the hole's radius
 // squared, nearest the eye first. `crater_box` bounds them all, so ground
 // nowhere near one asks nothing. A patch is this same material with
 // `crater_patch` set: it is not cut, and it is turned earth (COLOR.r of it)
 // with no road or made ground painted on it.
+//
+// The hole is made in two steps, because a shader that can drop a pixel is
+// dear: the card cannot tell what hides what until it has run it, for all the
+// ground in view, and again for every texel of the sun's shadow map that has
+// ground in it. That was a quarter of the frame in a town with forty craters.
+// So the ground cuts nothing. Its vertices leave out, whole, each cell a hole
+// comes into (`holes_in`), and a chunk with such a cell is drawn again in a
+// second coat (`Terrain._coat`): this shader with CUTS defined, which is those
+// cells and nothing else, with the holes cut to the pixel. The second coat
+// throws no shadow -- it is a few metres of ground lying flush with the rest,
+// and the patch in it throws its own.
 uniform vec4 craters[48];
 uniform int crater_n = 0;
 uniform vec4 crater_box = vec4(0.0);
@@ -240,6 +255,13 @@ const vec3 C_SCORCH = vec3(0.17, 0.15, 0.13);
 
 varying vec3 wpos;
 varying vec3 wnrm;
+#ifdef CUTS
+// only the cells with holes in them: the second coat, not the whole ground
+uniform bool second_coat = false;
+// how many holes come into this cell, and the last four of them
+varying flat int holes;
+varying flat ivec4 which;
+#endif
 
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -364,8 +386,59 @@ vec3 biome_at(vec2 xz, float y_in, float upness, vec2 cl) {
 // no second channel to get out of step with it.
 const float SPLIT_K = 2.0;
 
+// How many holes come into the cell this vertex's triangle is half of, the last
+// four of them, and the middle of it. A chunk is its cells, sixteen by sixteen
+// and six vertices each, row by row, and after them the lengths of its skirt,
+// four for each step along an edge (`chunk.rs`); so a vertex's number says
+// which corner of what it is. Every vertex of a cell has to come to the same
+// answer, and does: cells are multiples of 7.5 m, which a float holds exactly.
+int holes_in(vec2 at, int id, float cell, out vec2 mid, out ivec4 last) {
+	vec2 half_c = vec2(cell * 0.5);
+	int k = id % 6;
+	bool b = k == 1 || k == 2 || k == 4;
+	if (id < 1536) {
+		mid = at + half_c - cell * vec2(b ? 1.0 : 0.0, k == 2 || k > 3 ? 1.0 : 0.0);
+	} else {
+		int side = (id / 6) % 4;
+		float to_mid = (b ? -0.5 : 0.5) * (side == 0 || side == 3 ? cell : -cell);
+		if (side < 2) {
+			mid = at + vec2(to_mid, 0.0);
+			half_c.y = 0.0;
+		} else {
+			mid = at + vec2(0.0, to_mid);
+			half_c.x = 0.0;
+		}
+	}
+	last = ivec4(0);
+	int n = 0;
+	for (int i = 0; i < crater_n; i++) {
+		vec2 q = max(abs(craters[i].xy - mid) - half_c, vec2(0.0));
+		if (dot(q, q) < craters[i].z) {
+			last = ivec4(i, last.xyz);
+			n++;
+		}
+	}
+	return n;
+}
+
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	int in_it = 0;
+	vec2 mid = wp.xz;
+	ivec4 last = ivec4(0);
+	float cell = UV2.y * 0.0625;
+	if (crater_patch < 0.5 && crater_n > 0
+			&& wp.x > crater_box.x - cell && wp.z > crater_box.y - cell
+			&& wp.x < crater_box.z + cell && wp.z < crater_box.w + cell) {
+		in_it = holes_in(wp.xz, VERTEX_ID, cell, mid, last);
+	}
+#ifdef CUTS
+	holes = in_it;
+	which = last;
+	bool left_out = second_coat && (in_it == 0 || IN_SHADOW_PASS);
+#else
+	bool left_out = in_it > 0;
+#endif
 	float lo = SPLIT_K * UV2.y;
 	float hi = 2.0 * lo;
 	// In three dimensions, matching the test that decides which level draws
@@ -416,6 +489,10 @@ void vertex() {
 	// there is nothing left to step.
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	// all its corners at the one point, far down: a triangle of no size
+	if (left_out) {
+		VERTEX = vec3(mid.x, -30000.0, mid.y);
+	}
 }
 
 // How much of a painted square to take at `ruv`: all of it in the middle,
@@ -437,6 +514,7 @@ vec4 road_cut(vec4 r) {
 }
 
 void fragment() {
+#ifdef CUTS
 	if (ground_fade < 0.999) {
 		float ign = fract(52.9829189 * fract(dot(FRAGCOORD.xy,
 			vec2(0.06711056, 0.00583715))));
@@ -444,16 +522,16 @@ void fragment() {
 			discard;
 		}
 	}
-	if (crater_patch < 0.5 && crater_n > 0
-			&& wpos.x > crater_box.x && wpos.z > crater_box.y
-			&& wpos.x < crater_box.z && wpos.z < crater_box.w) {
-		for (int i = 0; i < crater_n; i++) {
-			vec2 dd = wpos.xz - craters[i].xy;
-			if (dot(dd, dd) < craters[i].z) {
-				discard;
-			}
+	// more than four in the one cell, and it is every one there is
+	int n = holes > 4 ? crater_n : holes;
+	for (int i = 0; i < n; i++) {
+		vec4 c = craters[holes > 4 ? i : which[i]];
+		vec2 dd = wpos.xz - c.xy;
+		if (dot(dd, dd) < c.z) {
+			discard;
 		}
 	}
+#endif
 	// underside: the surface faces up, so light it with the normal turned round
 	// rather than as though the sun were shining up through it
 	if (!FRONT_FACING) {
@@ -622,10 +700,8 @@ void fragment() {
 ## octaves of value noise in world space. Flat vertex colour reads as a painted
 ## backdrop at low level, and gives a fast jet nothing to sweep past.
 func _ground_material() -> ShaderMaterial:
-	var sh := Shader.new()
-	sh.code = GROUND_SHADER
 	var m := ShaderMaterial.new()
-	m.shader = sh
+	m.shader = _ground_shader(false)
 	m.set_shader_parameter("mask_half", MASK_HALF)
 	m.set_shader_parameter("mask_centre", mask_centre)
 	m.set_shader_parameter("ground_mask", _bake_ground_mask())
@@ -643,6 +719,63 @@ func _ground_material() -> ShaderMaterial:
 	_climate_frame(m)
 	return m
 
+## The ground's shader: without the means to drop a pixel, which is what all of
+## it is drawn with, or with them (`CUTS`, and see the note on `craters` there).
+static var _ground_sh: Array[Shader] = []
+
+static func _ground_shader(cuts: bool) -> Shader:
+	if _ground_sh.is_empty():
+		for def in ["", "#define CUTS\n"]:
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\n" + def + GROUND_SHADER
+			_ground_sh.append(sh)
+	return _ground_sh[1 if cuts else 0]
+
+## Tell the ground something, and its second coat with it.
+func _tell(what: String, v: Variant) -> void:
+	_mat.set_shader_parameter(what, v)
+	_holed.set_shader_parameter(what, v)
+
+# ------------------------------------------------------- holes for the craters
+
+## The holes there are to cut: x, z and radius squared of each; and the ground
+## they all lie in.
+var _holes: Array = []
+var _holes_in := Rect2()
+
+## Cut these and no others, from this frame on (`Craters`).
+func set_holes(holes: Array, over: Rect2) -> void:
+	_holes = holes
+	_holes_in = over
+	var all: Array = holes.duplicate()
+	all.resize(Craters.SHADER_N)
+	for i in range(holes.size(), Craters.SHADER_N):
+		all[i] = Vector4.ZERO
+	_tell("craters", all)
+	_tell("crater_n", holes.size())
+	_tell("crater_box", Vector4(over.position.x, over.position.y, over.end.x, over.end.y))
+	for d: Dictionary in [_live, _retire]:
+		for n: Variant in d.values():
+			if is_instance_valid(n):
+				_coat(n)
+
+## Whether a chunk has a hole in it and needs its second coat, put on or taken
+## off to suit. It must have it the moment it is shown: the ground leaves out
+## every cell a hole comes into, whether or not anything else draws it.
+func _coat(mi: MeshInstance3D) -> void:
+	var want: Material = null
+	if not _holes.is_empty():
+		var on: Rect2 = mi.get_meta(&"on")
+		if on.intersects(_holes_in, true):
+			for h: Vector4 in _holes:
+				var by := Vector2(h.x - clampf(h.x, on.position.x, on.end.x),
+					h.y - clampf(h.y, on.position.y, on.end.y))
+				if by.length_squared() <= h.z:
+					want = _holed
+					break
+	if mi.material_overlay != want:
+		mi.material_overlay = want
+
 ## Tell the ground where it is on the planet, so its climate can be a fact about
 ## the place rather than about the chart. Called again whenever the chart moves.
 func _climate_frame(m: ShaderMaterial) -> void:
@@ -651,7 +784,8 @@ func _climate_frame(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("climate_squeeze", Sim.CLIMATE_SQUEEZE)
 	m.set_shader_parameter("season_amp", Sim.SEASON_AMP)
 	m.set_shader_parameter("season", Sim.season)
-	_ground_mats.append(m)
+	if not _ground_mats.has(m):
+		_ground_mats.append(m)
 	m.set_shader_parameter("chart_origin", Sim.chart_origin)
 	m.set_shader_parameter("chart_east", Sim.chart_east)
 	m.set_shader_parameter("chart_south", Sim.chart_south)
@@ -666,6 +800,7 @@ func rechart() -> void:
 	if _mat == null:
 		return
 	_climate_frame(_mat)
+	_climate_frame(_holed)
 	# and the climate picture itself, which is drawn over the ground the chart
 	# is on rather than over a fixed square of world
 	#
@@ -692,10 +827,9 @@ func pump_climate() -> void:
 		if buf.size() == CLIMATE_N * CLIMATE_N * 4 and _mat != null:
 			var img := Image.create_from_data(CLIMATE_N, CLIMATE_N, false,
 				Image.FORMAT_RGH, buf)
-			if OS.has_feature("headless") or OS.is_debug_build():
+			if _measured():
 				climate_img = img.duplicate()   # for the harness to sample
-			_mat.set_shader_parameter("climate",
-				ImageTexture.create_from_image(img))
+			_tell("climate", ImageTexture.create_from_image(img))
 		_clim_want = false
 	if _clim_again and not _clim_want:
 		_ask_climate()
@@ -703,8 +837,13 @@ func pump_climate() -> void:
 ## How much of the ground to draw, against the planet body fading in behind it.
 ## Both surfaces are told, or the sea stays behind after the land has gone.
 func set_ground_fade(f: float) -> void:
-	if _mat != null:
-		_mat.set_shader_parameter("ground_fade", f)
+	if _mat != null and f != _fade:
+		_fade = f
+		# thinning out, it has to be able to drop a pixel
+		var sh: Shader = _ground_shader(f < 0.999)
+		if _mat.shader != sh:
+			_mat.shader = sh
+		_tell("ground_fade", f)
 	if _sea_mat != null:
 		_sea_mat.set_shader_parameter("ground_fade", f)
 	# Gone means not drawn. Faded to nothing the disc still wrote its depth,
@@ -740,12 +879,22 @@ func _bake_climate() -> ImageTexture:
 			WorldBake.put("climate_%d" % n, buf)
 	stats["climate_ms"] = Time.get_ticks_msec() - t0
 	var img := Image.create_from_data(n, n, false, Image.FORMAT_RGH, buf)
-	if OS.has_feature("headless") or OS.is_debug_build():
+	if _measured():
 		climate_img = img.duplicate()   # for the harness to sample
 	return ImageTexture.create_from_image(img)
 
 ## The climate texture as an image, kept only where something will measure it.
 var climate_img: Image = null
+
+## Whether something will: one of the harness's tests. It was "in any debug
+## build", which is every run of the game that is not an exported one, and
+## fifty megabytes of pictures nobody looked at were carried through all of
+## them.
+static func _measured() -> bool:
+	for a in OS.get_cmdline_user_args():
+		if a.contains("test") or a.contains("shot"):
+			return true
+	return false
 
 const MASK_N := 4096                  # texels across the inhabited box
 const MASK_HALF := 18000.0            # and how far that box reaches
@@ -798,16 +947,21 @@ func _mask_shapes(c: Vector2) -> Array:
 ## per centre rather than in the world bake, which is read whole into memory:
 ## every region's thirty-odd megabytes were being carried for the session.
 const MASK_CACHE := "user://mask_cache"
-static var _mask_sig := ""
 
-static func mask_path(c: Vector2) -> String:
-	if _mask_sig == "":
-		_mask_sig = WorldBake.signature().substr(0, 16)
-	return "%s/%s_%d_%d_%d.bin" % [MASK_CACHE, _mask_sig, MASK_N, int(c.x), int(c.y)]
+## Named by what is drawn in it: these shapes, by this painter. The same towns
+## and roads are the same picture however much else has been changed.
+static func mask_path(c: Vector2, shapes: Array) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(("%s|%f" % [String(Sim.native.makers()) if Sim.native.has_method("makers")
+		else WorldBake.signature(), MASK_HALF]).to_utf8_buffer())
+	for s: PackedFloat32Array in shapes:
+		ctx.update(var_to_bytes(s))
+	return "%s/%s_%d_%d_%d.bin" % [MASK_CACHE, ctx.finish().hex_encode().substr(0, 16), MASK_N, int(c.x), int(c.y)]
 
 func _mask_image(c: Vector2, shapes: Array) -> Image:
 	var n := MASK_N
-	var path := mask_path(c)
+	var path := mask_path(c, shapes)
 	var buf := PackedByteArray()
 	if FileAccess.file_exists(path):
 		var f := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
@@ -835,16 +989,17 @@ func _mask_image(c: Vector2, shapes: Array) -> Image:
 ## Made (or read back) ahead of time, for the loading screen: the box round
 ## `c` is on disk afterwards, so moving the painted ground there is a read.
 func mask_on_disk(c: Vector2) -> bool:
-	return FileAccess.file_exists(mask_path(c))
+	return FileAccess.file_exists(mask_path(c, _mask_shapes(c)))
 
 func prepare_mask(c: Vector2) -> void:
-	if not mask_on_disk(c):
-		_mask_image(c, _mask_shapes(c))
+	var shapes: Array = _mask_shapes(c)
+	if not FileAccess.file_exists(mask_path(c, shapes)):
+		_mask_image(c, shapes)
 
 func _mask_texture(img: Image, t0: int) -> ImageTexture:
 	# A second 33 MB copy is only worth carrying when something is going to
 	# measure it; in a normal session the GPU has the only copy it needs.
-	if OS.has_feature("headless") or OS.is_debug_build():
+	if _measured():
 		mask_img = img.duplicate()      # un-mipmapped, for the harness
 	if not img.has_mipmaps():
 		img.generate_mipmaps()
@@ -888,8 +1043,8 @@ func pump_mask() -> void:
 	if img == null or _mat == null:
 		return
 	mask_centre = _mask_want
-	_mat.set_shader_parameter("mask_centre", mask_centre)
-	_mat.set_shader_parameter("ground_mask", _mask_texture(img, _mask_t0))
+	_tell("mask_centre", mask_centre)
+	_tell("ground_mask", _mask_texture(img, _mask_t0))
 	print("[mask] the painted ground moved to %s: %d ms, off the main thread" % [
 		str(mask_centre.round()), Time.get_ticks_msec() - _mask_t0])
 
@@ -988,6 +1143,10 @@ func prepare() -> void:
 	if cached is PackedByteArray and not (cached as PackedByteArray).is_empty():
 		Sim.native.terrain_stats_put(cached)
 	_mat = _ground_material()
+	_holed = _mat.duplicate()
+	_holed.shader = _ground_shader(true)
+	_holed.set_shader_parameter("second_coat", true)
+	_ground_mats.append(_holed)
 	recentre(Vector3.ZERO)
 	_water()
 
@@ -1077,8 +1236,6 @@ var _road_lv: Array = []
 ## Painted at least once since the roads were last handed over -- for the
 ## harness, and to know the near square is worth sampling.
 var roads_painted := 0
-## The last near square painted, un-mipmapped, for the harness.
-var road_near_img: Image = null
 
 func roads_changed() -> void:
 	for lv in _road_lv:
@@ -1134,7 +1291,7 @@ func _set_road_on(lv: Dictionary) -> void:
 	if absf(on - float(lv.get("on", -1.0))) < 0.002:
 		return
 	lv["on"] = on
-	_mat.set_shader_parameter(String(lv["u"]) + "_on", on)
+	_tell(String(lv["u"]) + "_on", on)
 
 ## Paint one square on a worker.
 func _paint_roads(lv: Dictionary, c: Vector2) -> void:
@@ -1146,10 +1303,13 @@ func _paint_roads(lv: Dictionary, c: Vector2) -> void:
 	lv["task"] = WorkerThreadPool.add_task(func() -> void:
 		var buf: PackedByteArray = nat.road_paint(n, half, c, lines)
 		var img := Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, buf)
-		var raw: Image = img.duplicate() if lines else null
+		# asphalt and kerb, and nothing in the other two channels where there
+		# are no markings (three to a texel is no smaller than four: the card
+		# has no such format, and the engine makes it four again)
+		if not lines:
+			img.convert(Image.FORMAT_RG8)
 		img.generate_mipmaps()
-		lv["img"] = img
-		lv["raw"] = raw, true, "road paint")
+		lv["img"] = img, true, "road paint")
 
 ## Swap a finished square in.
 func _collect_paint(lv: Dictionary) -> void:
@@ -1178,12 +1338,11 @@ func _finish_paint(lv: Dictionary) -> void:
 		lv["ramp"] = 0.0
 	lv["centre"] = lv["want"]
 	var u: String = lv["u"]
-	_mat.set_shader_parameter(u, lv["tex"])
-	_mat.set_shader_parameter(u + "_centre", lv["centre"])
-	_mat.set_shader_parameter(u + "_half", lv["half"])
+	_tell(u, lv["tex"])
+	_tell(u + "_centre", lv["centre"])
+	_tell(u + "_half", lv["half"])
 	_set_road_on(lv)
 	if lv["lines"]:
-		road_near_img = lv.get("raw")
 		roads_painted += 1
 	Sim.prof_end(&"roads.upload", _pp)
 
@@ -1639,6 +1798,7 @@ func _revive(k: String) -> MeshInstance3D:
 		return null
 	var bits := k.split(":")
 	(mi as MeshInstance3D).name = "C%s_%s_%s" % [bits[0], bits[1], bits[2]]
+	_coat(mi)
 	(mi as MeshInstance3D).visible = true
 	return mi as MeshInstance3D
 
@@ -1662,6 +1822,9 @@ func _commit(job: Array, built: Variant) -> MeshInstance3D:
 	# and once two of them could want the same corner Godot quietly renamed the
 	# second one out from under the harness that was counting them.
 	var mi := MeshKit.mi(am, "C%d_%d_%d" % [depth, int(a[1]), int(a[2])])
+	var wide: float = span_at(depth)
+	mi.set_meta(&"on", Rect2(float(a[1]) * wide, float(a[2]) * wide, wide, wide))
+	_coat(mi)
 	if debug_count:
 		var bk := "%d:%d:%d" % [depth, int(a[1]), int(a[2])]
 		var times: int = int(debug_builds.get(bk, 0)) + 1

@@ -98,14 +98,17 @@ func _build(paint: Color) -> void:
 	var front: float = -float(d["len"]) * 0.5
 	for sx in [-1.0, 1.0]:
 		var at := Vector3(sx * (_hw - 0.26), float(d.get("lamp_y", belt - 0.27)), front + 0.005)
-		var st := MeshKit.begin()
-		MeshKit.box(st, Vector3(0.34, 0.10, 0.012), Vector3.ZERO)
-		var lens := MeshKit.mi(MeshKit.finish(st, _lens_mat(false, false)), "Lamp")
+		if _lens == null:
+			var st := MeshKit.begin()
+			MeshKit.box(st, Vector3(0.34, 0.10, 0.012), Vector3.ZERO)
+			_lens = MeshKit.finish(st, _lens_mat(false, false))
+		var lens := MeshKit.mi(_lens, "Lamp")
 		lens.position = at
 		lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(lens)
 		lamps.append({"lens": lens, "spot": null, "at": at, "broken": false})
 
+static var _lens: ArrayMesh = null
 static var _lens_cache := {}
 
 static func _lens_mat(lit: bool, broken: bool) -> Material:
@@ -338,6 +341,7 @@ func _door_off(i: int, push: Vector3) -> void:
 	var world := get_tree().current_scene
 	var xf: Transform3D = piv.global_transform
 	var deb := Effects.Debris.new()
+	FarModel.part(piv)
 	for c in piv.get_children():
 		(c as Node).reparent(deb, false)
 	var out: Vector3 = global_basis.x * float(dr["side"])
@@ -384,17 +388,10 @@ func _break_lamp(l: Dictionary) -> void:
 	var c: Vector3 = to_global(l["at"])
 	Sfx.play_at(world, "glass", c, -6.0, randf_range(1.2, 1.4), 50.0)
 	for k in 4:
-		var st := MeshKit.begin()
-		MeshKit.box(st, Vector3(randf_range(0.03, 0.08), randf_range(0.02, 0.05), 0.006), Vector3.ZERO)
-		var d := Effects.Debris.new()
-		d.add_child(MeshKit.mi(MeshKit.finish(st, TownSet.glass_material()), "Shard"))
-		d.vel = -global_basis.z * randf_range(0.5, 2.0) + Vector3(randf_range(-1, 1), randf_range(0.3, 1.5),
-			randf_range(-1, 1))
-		d.spin = Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9))
+		var d := Glass.shard(world, c, Vector3(randf_range(0.03, 0.08), randf_range(0.02, 0.05), 0.006),
+			-global_basis.z * randf_range(0.5, 2.0) + Vector3(randf_range(-1, 1), randf_range(0.3, 1.5),
+			randf_range(-1, 1)))
 		d.rest_offset = 0.01
-		d.life = 20.0
-		world.add_child(d)
-		d.global_position = c
 
 ## A blast at `at`, `r` across: doors and lamps of every car near it.
 static func blast(at: Vector3, r: float) -> void:

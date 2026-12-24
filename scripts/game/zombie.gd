@@ -290,7 +290,7 @@ func _shoot(delta: float) -> void:
 			var v: Node3D = Melee.victim(self, team, Vector3(-sin(yaw), 0.0, -cos(yaw)))
 			# The man he went for, if he is still in reach: the player on
 			# foot is not in "infantry" (`Melee.victim` looks there).
-			if v == null and _in_reach(target):
+			if v == null and is_instance_valid(target) and _in_reach(target):
 				v = target
 			if v != null:
 				_bite(v)

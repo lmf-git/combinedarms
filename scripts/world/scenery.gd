@@ -535,7 +535,7 @@ func _town_detail() -> void:
 		# wider beside it or across it: a main road through the middle of
 		# town, a highway, the next street at a junction. Asked for the whole
 		# town at once, as the heights are.
-		var near_any: PackedFloat32Array = Sim.roads.road_distances(at) \
+		var near_any: PackedFloat32Array = Sim.roads.road_distances(at, STREET_CLEAR + 1.0) \
 			if at.size() > 0 else PackedFloat32Array()
 		var trunk := PackedFloat32Array()
 		var seen: Dictionary = {}
@@ -680,6 +680,26 @@ func furniture_remote(code: int, dir: Vector3, dmg: float) -> void:
 		return
 	var at: Vector3 = ((_furniture[bi][1] as Array)[ii] as Transform3D).origin + Vector3(0, 0.6, 0)
 	_furn_hit(code, int(_furn_obs[code]), at, dir, dmg)
+
+## A small burst among them (`TownSet.props_blast`): `near`, the boxes that may be in it.
+func furniture_blast(near: PackedInt32Array, at: Vector3, reach: float, power: float) -> void:
+	if _furn_obs.is_empty():
+		return
+	if _obs_furn.is_empty():
+		for code in _furn_obs:
+			_obs_furn[int(_furn_obs[code])] = code
+	for id in near:
+		if not _obs_furn.has(id) or _furn_down.has(_obs_furn[id]):
+			continue
+		var d: float = CarWreck._box_dist(id, at)
+		if d >= reach:
+			continue
+		var code: int = _obs_furn[id]
+		var out: Vector3 = Obstacles.centre_of(id) - at
+		out = out.normalized() if out.length() > 0.05 else Vector3.FORWARD
+		_furn_hit(code, id, at, out, power * (1.0 - d / reach))
+		if _furn_down.has(code) and DamageSync.live():
+			get_tree().create_timer(0.6, true, true).timeout.connect(DamageSync.push.bind(["f", code, out, 1e4]))
 
 func _furn_hit(code: int, id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 	var bi: int = code >> 16
@@ -1590,6 +1610,9 @@ const SCAT_TASKS := 24
 ## one: the meshes below.
 const SCAT_TALL := {"tree": 8.3, "pine": 12.0, "rock": 3.0, "bush": 2.2}
 const SCAT_CROWN := {"tree": 3.6, "pine": 2.7, "rock": 2.6, "bush": 1.5}
+## How far off a road is looked for: the carriageway and kerbs, and the widest
+## crown there is clear of them.
+const SCAT_ROAD := 20.0
 
 ## Per slice, so the total is a round 150,000 without an integer division that
 ## quietly loses the remainder.
@@ -1637,9 +1660,10 @@ func _scatter_nature() -> void:
 		# and how far each is from a road, everywhere: this was asked only
 		# within six kilometres of home, and every highway past that had
 		# trees standing in it
-		_scat_road = Sim.roads.road_distances(_scat_pts)
+		_scat_road = Sim.roads.road_distances(_scat_pts, SCAT_ROAD)
 		# read by every worker, so built here first
 		Sim.roads.index_bridges()
+		Obstacles.tell()
 		_scat_out = []
 		_scat_out.resize(SCAT_TASKS)
 		var gid := WorkerThreadPool.add_group_task(_scat_slice, SCAT_TASKS, -1, true,
@@ -1674,6 +1698,7 @@ func _scatter_nature() -> void:
 		# country filling with trees at once. It is drawn until the furthest
 		# of it could still show.
 		mmi.visibility_range_end = float(SCAT_RANGE.get(kind, 3000.0)) + SCAT_CELL * 0.75
+		mmi.lod_bias = NatureMeshes.DETAIL
 		add_child(mmi)
 		_stats[kind] = int(_stats.get(kind, 0)) + list.size()
 		_stats["scatter_cells"] = int(_stats.get("scatter_cells", 0)) + 1
@@ -2068,6 +2093,13 @@ const DECK_HALF := 8.5
 ## and how thick.
 const PARAPET_TALL := 1.0
 const PARAPET_THICK := 0.35
+## How far its solid top may stand off the slope it is drawn along, and the
+## longest length of it in one box.
+const PARAPET_OFF := 0.05
+const PARAPET_LONG := 12.0
+## The boxes each length of parapet is solid with: Vector2i(bridge, segment) ->
+## their numbers in the field, both sides together.
+var _parapet_boxes: Dictionary = {}
 ## How far under the deck a walled ramp's abutment block reaches: `SHELF` in
 ## world.rs, which is the ground it stands for.
 const ABUT_LEN := 4.5
@@ -2210,6 +2242,7 @@ func _build_structures() -> void:
 	_deck_uv = PackedVector2Array()
 	_bridge_spans = []
 	_bridge_supports = []
+	_parapet_boxes = {}
 	Sim.roads.clear_cuts()
 	_deck_mat = MeshKit.mat(Color(0.58, 0.57, 0.55), 0.92, 0.0)
 	_deck_road_mat = _road_shader(Color(0.135, 0.133, 0.140), 0.94, true)
@@ -2306,6 +2339,7 @@ func _build_structures() -> void:
 				MeshKit.quad_n(span_st, in0, in1, in1 + up, in0 + up, -side3)
 				# the cap
 				MeshKit.quad_n(span_st, o0 + up, o1 + up, in1 + up, in0 + up, Vector3.UP)
+				_solid_parapet(Vector2i(bi, i), (o0 + in0) * 0.5, (o1 + in1) * 0.5)
 				# and its ends, where a span starts or finishes
 				if i == 0:
 					MeshKit.quad_n(span_st, o0, in0, in0 + up, o0 + up, Vector3(-dir.x, 0.0, -dir.y))
@@ -2363,8 +2397,9 @@ func _build_structures() -> void:
 				var g: float = Sim.height_at(b2.x, b2.y)
 				var clear: float = yb - 1.9 - g
 				var pw0: float = clampf(4.4 + clear * 0.035, 4.4, 14.0)
+				var room: float = pw0 * 0.5 + STREET_REACH + 1.0
 				var in_road: bool = Sim.roads.segments_indexed > 0 \
-					and Sim.roads.road_distance(b2.x, b2.y) < pw0 * 0.5 + STREET_REACH + 1.0
+					and Sim.roads.road_distance(b2.x, b2.y, room + 1.0) < room
 				# Not in a channel either: the river is spanned, bank to bank,
 				# so what floats on it can pass. A crossing wider than one span
 				# can carry stands its piers far apart in the water instead.
@@ -2436,6 +2471,28 @@ var _bridge_spans: Array = []
 var _bridge_supports: Array = []
 var _deck_mat: Material = null
 var _deck_road_mat: Material = null
+
+## The parapet drawn from `a` to `b`, the foot of its middle at each end, as
+## something to run into (`Obstacles.RAIL`). Only a vehicle was ever stopped by
+## one: men walked out through it, saw through it and were shot through it.
+## A box is level, so on a slope it goes in as short lengths, a step at a time.
+func _solid_parapet(seg: Vector2i, a: Vector3, b: Vector3) -> void:
+	var run := Vector2(b.x - a.x, b.z - a.z)
+	if run.length() < 0.05:
+		return
+	var n: int = maxi(ceili(run.length() / PARAPET_LONG), ceili(absf(b.y - a.y) / (PARAPET_OFF * 2.0)))
+	# (each a little into the next, or a line laid exactly on the joint between
+	# two of them goes through)
+	var half: float = run.length() * 0.5 / float(maxi(n, 1)) + 0.04
+	var ids: PackedInt32Array = _parapet_boxes.get(seg, PackedInt32Array())
+	for k in maxi(n, 1):
+		var m: Vector3 = a.lerp(b, (float(k) + 0.5) / float(maxi(n, 1)))
+		# down over the edge of the girder, as it is drawn
+		var id: int = Obstacles.add_box(m - Vector3(0.0, 0.3, 0.0), PARAPET_THICK * 0.5,
+			PARAPET_TALL + 0.3, half, atan2(run.x, run.y))
+		Obstacles.set_rail(id)
+		ids.append(id)
+	_parapet_boxes[seg] = ids
 
 ## One span's deck drawn as its own node, with the road along it (from where
 ## `_deck_v` stood at `v0`) under it as a child.
@@ -2515,6 +2572,10 @@ func drop_span(sp: Dictionary, fail_a: bool, fail_b: bool, shooter: Node = null)
 	var i0: int = sp["i0"]
 	var i1: int = sp["i1"]
 	Sim.roads.cut_deck(bi, i0, i1)
+	# (put back with everything else that was broken: `Obstacles.mend`)
+	for i in range(i0, i1 + 1):
+		for id in (_parapet_boxes.get(Vector2i(bi, i), PackedInt32Array()) as PackedInt32Array):
+			Obstacles.break_box(id)
 	var node: Node3D = sp["node"]
 	if not is_instance_valid(node):
 		return
@@ -2830,13 +2891,15 @@ func _windfarm() -> void:
 
 func _utility_props() -> void:
 	var tank := MeshKit.begin()
-	MeshKit.cone(tank, 4.5, 4.5, 0.0, 9.0, Vector3.ZERO, 10)
+	# (and on down into the ground, which is not level under it)
+	MeshKit.rod(tank, Vector3(0, -1.5, 0), Vector3(0, 9.0, 0), 4.5, 4.5, 14)
 	var tank_mesh := MeshKit.finish(tank, MeshKit.mat(Color(0.66, 0.66, 0.62), 0.7, 0.4))
 	var tower := MeshKit.begin()
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
-			MeshKit.box(tower, Vector3(0.4, 16.0, 0.4), Vector3(sx * 2.2, 8.0, sz * 2.2))
-	MeshKit.cone(tower, 5.0, 3.2, 0.0, 7.0, Vector3(0, 16.0, 0), 9)
+			MeshKit.box(tower, Vector3(0.4, 17.0, 0.4), Vector3(sx * 2.2, 7.5, sz * 2.2))
+	MeshKit.rod(tower, Vector3(0, 16.0, 0), Vector3(0, 21.4, 0), 4.6, 4.6, 12)
+	MeshKit.rod(tower, Vector3(0, 21.4, 0), Vector3(0, 23.0, 0), 4.8, 0.5, 12)
 	var tower_mesh := MeshKit.finish(tower, MeshKit.mat(Color(0.62, 0.63, 0.60), 0.85, 0.2))
 	var tx := []
 	var wx := []

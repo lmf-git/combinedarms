@@ -10,7 +10,7 @@ class Chaff extends Node3D:
 	var vel := Vector3.ZERO
 	var life := 7.0
 	var _age := 0.0
-	var _puff: GPUParticles3D
+	var _puff: Puffs
 
 	func _ready() -> void:
 		top_level = true
@@ -36,28 +36,31 @@ class Chaff extends Node3D:
 ## Decoy flare: a hot billboard that flickers and tumbles away trailing embers
 ## and smoke, rather than the plain white ball it used to be.
 class Flare extends Node3D:
+	static func look() -> Mesh:
+		return MeshKit.once(&"flare", func() -> Mesh:
+			var qm := QuadMesh.new()
+			qm.size = Vector2(1.5, 1.5)
+			var m := StandardMaterial3D.new()
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+			m.albedo_texture = Effects.glow_texture()
+			m.albedo_color = Color(1.0, 0.86, 0.55, 0.95)
+			m.render_priority = 6
+			qm.material = m
+			return qm)
+
 	var vel := Vector3.ZERO
 	var life := 5.0
 	var _burn := 0.0
 	var _core: MeshInstance3D
-	var _mat: StandardMaterial3D
 	var _spin := Vector3.ZERO
 
 	func _ready() -> void:
 		top_level = true
 		_core = MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		qm.size = Vector2(1.5, 1.5)
-		_mat = StandardMaterial3D.new()
-		_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		_mat.albedo_texture = Effects.glow_texture()
-		_mat.albedo_color = Color(1.0, 0.86, 0.55, 0.95)
-		_mat.render_priority = 6
-		qm.material = _mat
-		_core.mesh = qm
+		_core.mesh = Flare.look()
 		_core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(_core)
 		var embers := Effects.ember_particles(Color(1.0, 0.7, 0.25), 0.55, 20)
@@ -79,6 +82,6 @@ class Flare extends Node3D:
 		var fade: float = clampf(life / 2.2, 0.0, 1.0)
 		var flick := 0.72 + 0.28 * sin(_burn * 47.0) * randf_range(0.6, 1.0)
 		_core.scale = Vector3.ONE * (0.7 + 0.7 * fade) * flick
-		_mat.albedo_color = Color(1.0, 0.86, 0.55, 0.95 * fade)
+		_core.transparency = 1.0 - fade
 		if life <= 0.0:
 			queue_free()

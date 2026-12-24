@@ -1636,9 +1636,9 @@ func _cn_shoot_car(m: MeshInstance3D) -> void:
 		TownSet.prop_shot(_cn_box(m), nose, m.global_transform.basis.z, 30.0)
 	for g in m.get_children():
 		if g.has_meta("pane"):
-			for p in TownSet.panes.duplicate():
+			for p in Glass.all():
 				if is_same(p[0], g):
-					TownSet.glass_hit((p[1] as Vector3) - (p[2] as Vector3) * 0.2, (p[1] as Vector3) + (p[2] as Vector3) * 0.2)
+					Glass.hit((p[1] as Vector3) - (p[2] as Vector3) * 0.2, (p[1] as Vector3) + (p[2] as Vector3) * 0.2)
 			break
 
 func _cn_crush(kinds: Array) -> void:
@@ -1934,9 +1934,9 @@ func tick_mptest(delta: float) -> void:
 		var w: Walker = world.walker
 		if _mp_act == 0 and _mp_cqb_t > 2.0:
 			_mp_act = 1
-			w.arms._throw_flash = false
+			w.arms._throwing = "frag"
 			w.arms._throw()
-			w.arms._throw_flash = true
+			w.arms._throwing = "flash"
 			w.arms._throw()
 			Firearm.rocket(world, w, w.side, Firearm.spec("law"), w.global_position + Vector3(0, 1.6, 0),
 				Vector3(0, 0.05, -1).normalized())

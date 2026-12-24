@@ -329,7 +329,7 @@ func _draw_lamps() -> void:
 	_lamps_at = at
 	for r in 2:
 		for i in 5:
-			(rows[r][i] as StandardMaterial3D).emission_energy_multiplier = 5.0 if i == at[r] else 0.0
+			(rows[r][i] as MeshInstance3D).material_override = RefuelGear.director(i, true) if i == at[r] else null
 
 # ---------------------------------------------------- taking it, by hand
 ## Every tick, by whoever is flying. True while fuel is going in.

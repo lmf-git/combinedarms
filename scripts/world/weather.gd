@@ -732,8 +732,6 @@ func thin_air(env: Environment, alt: float, psm: ShaderMaterial = null) -> void:
 	# steps in it. The gradient is a dim constant backdrop; the shell decides
 	# what the sky looks like at any height.
 	if psm != null:
-		psm.set_shader_parameter("top_colour", sky_top)
-		psm.set_shader_parameter("horizon_colour", sky_horizon)
 		# where the planet's edge is from this height, so the sky starts there
 		# From a spacecraft a long way out the planet is drawn small rather
 		# than the eye being drawn far, so the edge is where the *shrunken*
@@ -744,18 +742,16 @@ func thin_air(env: Environment, alt: float, psm: ShaderMaterial = null) -> void:
 		if Sim.space_frame:
 			# the height is the real one there, and so is the edge
 			rr = Sim.PLANET_R / (Sim.PLANET_R + maxf(alt, 0.0))
-		psm.set_shader_parameter("horizon_dip", -sqrt(maxf(1.0 - rr * rr, 0.0)))
-		psm.set_shader_parameter("space_k", smoothstep(80000.0, 600000.0, alt))
 		# Out at another planet (`Sim.away`): only space, all the way round.
 		# The home planet's horizon is not there to start a ground at, and
 		# the dim backdrop is the colour of home's air.
-		psm.set_shader_parameter("sun_big", 1.0 / SolarSystem.SUN_ORBIT_AU
+		var out: bool = Sim.away != ""
+		tell_sky(psm, &"top_colour", Color.BLACK if out else sky_top)
+		tell_sky(psm, &"horizon_colour", Color.BLACK if out else sky_horizon)
+		tell_sky(psm, &"horizon_dip", -1.0 if out else -sqrt(maxf(1.0 - rr * rr, 0.0)))
+		tell_sky(psm, &"space_k", 1.0 if out else smoothstep(80000.0, 600000.0, alt))
+		tell_sky(psm, &"sun_big", 1.0 / SolarSystem.SUN_ORBIT_AU
 			if Sim.away == CapitalShip.SUN_AWAY else 1.0)
-		if Sim.away != "":
-			psm.set_shader_parameter("top_colour", Color.BLACK)
-			psm.set_shader_parameter("horizon_colour", Color.BLACK)
-			psm.set_shader_parameter("horizon_dip", -1.0)
-			psm.set_shader_parameter("space_k", 1.0)
 	if env == null:
 		return
 	# The usual exponential atmosphere: about eight and a half kilometres to an
@@ -791,6 +787,32 @@ func thin_air(env: Environment, alt: float, psm: ShaderMaterial = null) -> void:
 	env.fog_depth_begin = fog_near * stretch
 	env.fog_depth_end = fog_far * stretch
 
+## Tell the sky something, unless it is what it was last told, or so near it that
+## nobody could see the difference.
+##
+## The engine draws the sky's reflection -- the picture of it, all the way round,
+## that lights and shows in whatever is shiny -- again whenever any of the sky's
+## numbers is set, changed or not. Two dozen of them were set every frame, most of
+## them for the cloud the sky no longer draws, and so it was drawn afresh every
+## frame of the game: a millisecond and a quarter of the card's time, two and a
+## half when it was busy.
+var _told := {}
+
+func tell_sky(psm: ShaderMaterial, what: StringName, v: Variant) -> void:
+	var was: Variant = _told.get(what)
+	if was != null:
+		if v is Color:
+			var d: Color = (v as Color) - (was as Color)
+			if maxf(absf(d.r), maxf(absf(d.g), absf(d.b))) < 0.0002:
+				return
+		elif v is Vector3:
+			if (v as Vector3).distance_squared_to(was) < 4e-8:
+				return
+		elif absf(float(v) - float(was)) <= maxf(absf(float(v)), absf(float(was))) * 0.002 + 5e-5:
+			return
+	_told[what] = v
+	psm.set_shader_parameter(what, v)
+
 func apply(id: String, env: Environment, sun: DirectionalLight3D,
 		fill: DirectionalLight3D, psm: ShaderMaterial) -> void:
 	current = id if PRESETS.has(id) else "scattered"
@@ -820,6 +842,24 @@ func apply(id: String, env: Environment, sun: DirectionalLight3D,
 	_sun_node = sun
 	_fill_node = fill
 	_psm = psm
+	_told.clear()
+	if psm != null:
+		# what the cloud is like: the weather's, and the same until it changes
+		psm.set_shader_parameter("coverage", float(p["cover_frac"]))
+		psm.set_shader_parameter("density_mul", float(p["density"]))
+		psm.set_shader_parameter("base_alt", float(p["base_alt"]))
+		psm.set_shader_parameter("top_alt", float(p["top_alt"]))
+		psm.set_shader_parameter("cirrus", float(p["cirrus"]))
+		psm.set_shader_parameter("steps", int(p["steps"]))
+		# set explicitly rather than left on the shader's own default: an unset
+		# uniform reads back as null, which is a trap for anything inspecting it
+		# Everything past the froxel grid is this shader's job now, so it has to
+		# reach far enough to be the horizon rather than an edge in the middle
+		# distance.
+		psm.set_shader_parameter("march_far", 30000.0)
+		psm.set_shader_parameter("light_steps", 5)
+		psm.set_shader_parameter("wind", Vector3(1.0, 0.0, 0.35))
+		psm.set_shader_parameter("cirrus_alt", 9400.0)
 	_ensure_fog(env)
 	# what falls from it: one for the world, kept, and set from each preset
 	if not is_instance_valid(precip):
@@ -921,9 +961,12 @@ func has_volume() -> bool:
 func volume_size() -> Vector3:
 	return _fog.size if is_instance_valid(_fog) else Vector3.ZERO
 
+## Whether the sky draws cloud itself (its `sky_clouds`, off: `CloudShell`
+## does). Where it is seen from matters to nothing else in it.
+const SKY_CLOUDS := false
+
 func follow(eye: Vector3) -> void:
-	if _psm != null:
-		# the sky needs to know where it is being looked at from
+	if _psm != null and SKY_CLOUDS:
 		_psm.set_shader_parameter("cam_pos", eye)
 	if is_instance_valid(_fog):
 		var p: Dictionary = PRESETS[current]
@@ -1035,40 +1078,27 @@ func _apply_sun(force: bool) -> void:
 		sky_top = top.lerp(night_top, night) * SKY_BEHIND
 		sky_horizon = horizon.lerp(dusk_horizon, dusk * 0.8) \
 			.lerp(night_horizon, night * 0.9) * SKY_BEHIND
-		_psm.set_shader_parameter("top_colour", sky_top)
-		_psm.set_shader_parameter("horizon_colour", sky_horizon)
-		_psm.set_shader_parameter("ground_colour",
+		if force:
+			# (every frame after, at the height of the eye: `thin_air`)
+			tell_sky(_psm, &"top_colour", sky_top)
+			tell_sky(_psm, &"horizon_colour", sky_horizon)
+		tell_sky(_psm, &"ground_colour",
 			Color(0.30, 0.32, 0.30).lerp(Color(0.03, 0.04, 0.06), night))
-		_psm.set_shader_parameter("night", night)
-		_psm.set_shader_parameter("dusk", dusk)
+		tell_sky(_psm, &"night", night)
+		tell_sky(_psm, &"dusk", dusk)
 		# The cloud drifts on a distance derived from the clock, not from the
 		# frame timer: every peer given the same time of day marches the same
 		# sky, so the weather needs no replication of its own beyond the clock
 		# that is already synchronised.
 		# Slow. The clock runs a day in four hours, so anything scaled off it
 		# directly moves six times faster than it looks like it should.
-		_psm.set_shader_parameter("wind_time", time_of_day * 3600.0 * 0.22)
-		_psm.set_shader_parameter("coverage", float(p["cover_frac"]))
-		_psm.set_shader_parameter("density_mul", float(p["density"]))
-		_psm.set_shader_parameter("base_alt", float(p["base_alt"]))
-		_psm.set_shader_parameter("top_alt", float(p["top_alt"]))
-		_psm.set_shader_parameter("cirrus", float(p["cirrus"]))
-		_psm.set_shader_parameter("cloud_lit",
+		tell_sky(_psm, &"wind_time", time_of_day * 3600.0 * 0.22)
+		tell_sky(_psm, &"cloud_lit",
 			Color(1.0, 0.98, 0.95).lerp(Color(1.0, 0.62, 0.36), dusk * 0.85)
 				.lerp(Color(0.20, 0.24, 0.36), night * 0.9))
-		_psm.set_shader_parameter("cloud_dark",
+		tell_sky(_psm, &"cloud_dark",
 			Color(0.42, 0.46, 0.55).lerp(Color(0.40, 0.24, 0.24), dusk * 0.7)
 				.lerp(Color(0.05, 0.06, 0.11), night * 0.9))
-		_psm.set_shader_parameter("steps", int(p["steps"]))
-		# set explicitly rather than left on the shader's own default: an unset
-		# uniform reads back as null, which is a trap for anything inspecting it
-		# Everything past the froxel grid is this shader's job now, so it has to
-		# reach far enough to be the horizon rather than an edge in the middle
-		# distance.
-		_psm.set_shader_parameter("march_far", 30000.0)
-		_psm.set_shader_parameter("light_steps", 5)
-		_psm.set_shader_parameter("wind", Vector3(1.0, 0.0, 0.35))
-		_psm.set_shader_parameter("cirrus_alt", 9400.0)
 	if _fog_mat != null:
 		for k in ["coverage", "base_alt", "top_alt", "density_mul", "wind_time"]:
 			_fog_mat.set_shader_parameter(k, _psm.get_shader_parameter(k))
@@ -1092,6 +1122,27 @@ func _apply_sun(force: bool) -> void:
 		_env.fog_light_color = Color(p["fog_col"]) \
 			.lerp(Color(0.55, 0.30, 0.22), dusk * 0.7) \
 			.lerp(Color(0.05, 0.06, 0.11), night * 0.9)
+		_tell_light()
+
+## The same light for what is drawn without the engine's (`CollapseDust`): which way
+## the sun and the sky's fill are and how strong, and what comes from all round, in the
+## card's own terms. Told when any of it changes.
+var _light_told := PackedVector3Array()
+
+func _tell_light() -> void:
+	var of := func(c: Color, strength: float) -> Vector3:
+		var l: Color = c.srgb_to_linear()
+		return Vector3(l.r, l.g, l.b) * strength
+	var now := PackedVector3Array([
+		_sun_node.global_basis.z, of.call(_sun_node.light_color, _sun_node.light_energy),
+		_fill_node.global_basis.z, of.call(_fill_node.light_color, _fill_node.light_energy),
+		of.call(_env.ambient_light_color, _env.ambient_light_energy)])
+	if now == _light_told:
+		return
+	_light_told = now
+	var names: Array[StringName] = [&"sun_way", &"sun_light", &"fill_way", &"fill_light", &"sky_light"]
+	for i in names.size():
+		RenderingServer.global_shader_parameter_set(names[i], now[i])
 
 
 

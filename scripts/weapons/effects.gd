@@ -67,59 +67,18 @@ static func streak_texture() -> GradientTexture2D:
 ## quad wearing a round puff texture, spun to a random angle and grown to two
 ## and a half times size — which is a ball, and a wingtip vortex is a line.
 ## This emits thin filaments laid along the flight path instead.
-static func vortex_particles(colour: Color, length := 3.0, amount := 48) -> GPUParticles3D:
-	var p := GPUParticles3D.new()
-	var pm := ParticleProcessMaterial.new()
-	# a little way aft, so the streak has a direction to lie along and holds it
-	pm.direction = Vector3(0, 0, 1)
-	pm.spread = 1.5
-	pm.initial_velocity_min = 5.0
-	pm.initial_velocity_max = 9.0
-	pm.gravity = Vector3.ZERO
-	pm.damping_min = 0.0
-	pm.damping_max = 0.3
-	pm.scale_min = 0.85
-	pm.scale_max = 1.15
-	# no tumbling: a filament that has been spun to a random angle is a smear
-	pm.angle_min = 0.0
-	pm.angle_max = 0.0
-	var curve := Curve.new()
-	curve.add_point(Vector2(0.0, 0.35))
-	curve.add_point(Vector2(0.30, 1.0))
-	curve.add_point(Vector2(1.0, 1.25))
-	var ct := CurveTexture.new()
-	ct.curve = curve
-	pm.scale_curve = ct
-	var grad := Gradient.new()
-	grad.set_color(0, Color(1, 1, 1, 0.0))
-	grad.set_color(1, Color(1, 1, 1, 0.0))
-	grad.add_point(0.16, Color(1, 1, 1, 0.72))
-	grad.add_point(0.62, Color(1, 1, 1, 0.34))
-	var gt := GradientTexture1D.new()
-	gt.gradient = grad
-	pm.color_ramp = gt
-	pm.color = colour
-	p.process_material = pm
-	var qm := QuadMesh.new()
-	qm.size = Vector2(length * 0.035, length)     # long and thin, not square
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
-	# aligns the quad's long axis with the particle's velocity: a streak
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	m.billboard_keep_scale = true
-	m.render_priority = 6
-	m.albedo_texture = streak_texture()
-	m.albedo_color = Color(1, 1, 1, 1)
-	m.vertex_color_use_as_albedo = true
-	m.disable_receive_shadows = true
-	qm.material = m
-	p.draw_pass_1 = qm
+static func vortex_particles(colour: Color, length := 3.0, amount := 48) -> Puffs:
+	var p := Puffs.new()
+	p.look = &"thread"
+	p.tint = colour
+	p.size = length
+	p.sizes = Vector2(0.85, 1.15)
 	p.amount = amount
 	p.lifetime = 1.1
-	p.local_coords = false
-	p.explosiveness = 0.0
+	# a little way aft, so the streak has a direction to lie along and holds it
+	p.spread = 1.5
+	p.speed = Vector2(5.0, 9.0)
+	p.damping = Vector2(0.0, 0.3)
 	return p
 
 ## `he` is the burst scale of an explosive shell, 0 for solid shot.
@@ -148,6 +107,8 @@ static func tracer(world: Node, pos: Vector3, vel: Vector3, owner: Node, dmg: fl
 	t.dmg = dmg
 	t.team = team
 	t.he = he
+	# (what does not burst bites as a machine gun's does)
+	t.chip = 0.8 if he <= 0.0 else 0.0
 	world.add_child(t)
 	t.global_position = pos
 	# A cannon round draws the line it flew, while there are ribbons to spare:
@@ -286,6 +247,22 @@ static func _in_walk(frame: Node3D, lp: Vector3) -> bool:
 			return true
 	return false
 
+static func emp_shell() -> Mesh:
+	return MeshKit.once(&"emp", func() -> Mesh:
+		var sm := SphereMesh.new()
+		sm.radius = 1.0
+		sm.height = 2.0
+		sm.radial_segments = 32
+		sm.rings = 16
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.albedo_color = Color(0.55, 0.75, 1.0, 0.85)
+		sm.material = mat
+		return sm)
+
 ## An EMP going off: a shell of blue-white light racing out across the town
 ## from overhead, the sky lit with it for a moment, the screen going to static
 ## and a crackle.
@@ -295,26 +272,14 @@ static func emp_flash(world: Node, at: Vector3) -> void:
 	var burst: Vector3 = at + Vector3(0, 120, 0)
 	# the shell: an unshaded sphere, added light, swelling and thinning out
 	var shell := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 1.0
-	sm.height = 2.0
-	sm.radial_segments = 32
-	sm.rings = 16
-	shell.mesh = sm
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.albedo_color = Color(0.55, 0.75, 1.0, 0.85)
-	shell.material_override = mat
+	shell.mesh = emp_shell()
 	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	world.add_child(shell)
 	shell.global_position = burst
 	shell.scale = Vector3.ONE * 5.0
 	var tw := shell.create_tween().set_parallel(true)
 	tw.tween_property(shell, "scale", Vector3.ONE * 900.0, 1.6).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
-	tw.tween_property(mat, "albedo_color:a", 0.0, 1.6)
+	tw.tween_property(shell, "transparency", 1.0, 1.6)
 	tw.chain().tween_callback(shell.queue_free)
 	# the sky lit with it
 	var light := OmniLight3D.new()
@@ -427,6 +392,21 @@ static func px(pos: Vector3, size: float) -> float:
 		best = maxf(best, size / maxf(c.global_position.distance_to(pos), 0.01) * k)
 	return best
 
+## How strong a glass the strongest of the views up is through, against a plain
+## one of seventy degrees: 1 for the bare eye, 10 through a sniper's sight.
+static func magnified() -> float:
+	var best := 0.0
+	var tree := Engine.get_main_loop() as SceneTree
+	var eye: Camera3D = tree.root.get_viewport().get_camera_3d() if tree != null else null
+	if eye != null:
+		best = 70.0 / maxf(eye.fov, 0.05)
+	for vp in zoom_views:
+		if is_instance_valid(vp) and (vp as SubViewport).render_target_update_mode != SubViewport.UPDATE_DISABLED:
+			var c: Camera3D = (vp as SubViewport).get_camera_3d()
+			if c != null:
+				best = maxf(best, 70.0 / maxf(c.fov, 0.05))
+	return best
+
 ## How far off `pos` looks in the closest of those views that is up, in metres
 ## at a plain view of seventy degrees; INF with none up.
 static func zoomed_off(pos: Vector3) -> float:
@@ -452,8 +432,33 @@ static var zoom_views: Array = []
 static func seen(pos: Vector3, size: float) -> bool:
 	return px(pos, size) >= 2.0
 
+## Something drawn that is over and done with: out of the picture now, and freed
+## in the clock's next step (`clear_up`) rather than at the end of this frame.
+##
+## To free anything that is drawn, the renderer first brings everything that has
+## moved up to date, there and then. At the end of a frame that is every part of
+## every man in the street, and it does the same again a moment later to draw
+## them; in a step of the clock nothing has moved, and it is nothing. A flash, a
+## chip of a wall or a spray of blood ends in nearly every frame of a fight, and
+## each such frame was a millisecond longer for it. The timers that take drawn
+## things away run with the clock for the same reason (`create_timer`'s third).
+static var _over: Array = []
+static func over(n: Node3D) -> void:
+	n.visible = false
+	n.set_process(false)
+	_over.append(n)
+
+static func clear_up() -> void:
+	for n: Variant in _over:
+		if is_instance_valid(n):
+			(n as Node).queue_free()
+	_over.clear()
+
+##
+## `stuff`: the colour of what it hit, where that is nothing a wall or the ground
+## is made of -- the boards and the books of a room's furniture.
 static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.ZERO,
-		normal := Vector3.ZERO, on: Node3D = null, heft := 1.0) -> void:
+		normal := Vector3.ZERO, on: Node3D = null, heft := 1.0, stuff := Color.TRANSPARENT) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	TownSet.scar_at(pos)
@@ -466,13 +471,16 @@ static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.
 	var g := Grit.new()
 	g.normal = n
 	g.dir = dir.normalized() if dir != Vector3.ZERO else -n
-	g.hard = hard
+	g.hard = hard and stuff.a == 0.0
 	g.heft = heft
+	g.stuff = stuff
 	world.add_child(g)
 	g.global_position = pos + n * 0.01
 	if dir != Vector3.ZERO or normal != Vector3.ZERO:
 		bullet_hole(world, pos, n, hard, on, heft)
-	if randf() < 0.6:
+	if stuff.a > 0.0:
+		Sfx.play_at(world, "impact_soft", pos, -8.0, randf_range(1.2, 1.5) / sqrt(heft), 60.0)
+	elif randf() < 0.6:
 		Sfx.play_at(world, "ricochet" if (hard and randf() < 0.3) else
 			("impact_hard" if hard else "impact_soft"), pos,
 			-9.0 + 4.0 * (heft - 1.0), randf_range(0.85, 1.25) / sqrt(heft), 90.0)
@@ -784,7 +792,7 @@ class Pool extends MeshInstance3D:
 		physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		# Spreads for a couple of seconds and then only waits: the wait is a
 		# timer, not fifty seconds of frames doing nothing.
-		get_tree().create_timer(LIFE, false).timeout.connect(queue_free)
+		get_tree().create_timer(LIFE, false, true).timeout.connect(queue_free)
 
 	func _exit_tree() -> void:
 		Effects._pools -= 1
@@ -926,7 +934,7 @@ class Spray extends Node3D:
 	func _process(delta: float) -> void:
 		_t += delta
 		if _t >= _life:
-			queue_free()
+			Effects.over(self)
 			return
 		var drag: float = 1.0 - minf(delta * 2.5, 0.9)
 		for i in _p.size():
@@ -1014,17 +1022,14 @@ static func splash(world: Node, pos: Vector3, size: float) -> void:
 		return
 	var col := Color(0.86, 0.92, 0.96)
 	var p := trail_particles(col, maxf(size * 0.5, 1.5), 46)
+	p.look = &"spray"
 	p.lifetime = 2.2
 	p.one_shot = true
 	p.emitting = true
 	p.position = pos
-	var pm := p.process_material as ParticleProcessMaterial
-	if pm != null:
-		pm.direction = Vector3(0, 1, 0)
-		pm.spread = 26.0
-		pm.initial_velocity_min = size * 1.8
-		pm.initial_velocity_max = size * 4.2
-		pm.gravity = Vector3(0, -16.0, 0)
+	p.direction = Vector3.UP
+	p.spread = 26.0
+	p.speed = Vector2(size * 1.8, size * 4.2)
 	_one_shot(world, p)
 	# and a ring of spray running outward from the entry point
 	for i in 8:
@@ -1036,7 +1041,11 @@ static func splash(world: Node, pos: Vector3, size: float) -> void:
 ## comes through one of two functions, so this is asked from both. `credit` is
 ## who called the fire in, `spare_team` the side it is not meant for, and
 ## `mute_blast` is for a caller that has already done its own sums.
-static var credit: Node = null
+## (Nobody, once whoever it was has gone: a match leaves its man's name here
+## when it is over, and the next blast handed him on to whatever it lit.)
+static var credit: Node = null:
+	get:
+		return credit if is_instance_valid(credit) else null
 static var spare_team := -1
 static var mute_blast := false
 ## A weapon that has its own sums for the player on foot, or a set piece he is
@@ -1048,6 +1057,7 @@ static var spare_player := false
 ## a tank, an aeroplane coming down -- went off round him and did nothing.
 static func on_foot(tree: SceneTree) -> Array:
 	var who: Array = tree.get_nodes_in_group("infantry")
+	who.append_array(tree.get_nodes_in_group("sentries"))
 	for n in tree.get_nodes_in_group("walkers"):
 		if is_instance_valid(n) and n.is_in_group("hittable") and not who.has(n):
 			who.append(n)
@@ -1079,9 +1089,9 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 		if d < r:
 			# scorched and torn on the side toward it (`Wounds`)
 			var fig_b: Variant = n.get("body")
-			if fig_b is Pilot and is_instance_valid(fig_b):
+			if is_instance_valid(fig_b) and fig_b is Pilot:
 				Wounds.blast(fig_b as Pilot, pos, 1.0 - d / r)
-			n.take_hit(280.0 * pow(1.0 - d / r, 1.2), credit if is_instance_valid(credit) else null)
+			n.take_hit(280.0 * pow(1.0 - d / r, 1.2), credit)
 	KillFeed.cause = was_cause
 
 ## `flatten` false: the blast hurts and is seen, but leaves buildings to
@@ -1098,7 +1108,7 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	# petrol, first: a tanker parked in it is a tanker, not a box to flatten
 	TANKER_LOAD.blast(world, pos, radius)
 	TownSet.scar_at(pos)
-	TownSet.glass_blast(pos, radius * 3.0)
+	Glass.blast(pos, radius * 3.0)
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
 	TownSet.facade_blast(pos, breach if shell else radius * 0.75, radius * 0.9 if shell else -1.0)
 	# and what is already down: the heaps, and the slabs lying in the street
@@ -1106,6 +1116,7 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	Scenery.heaps_blast(pos, radius * (0.6 if shell else 0.75))
 	if not flatten or radius <= 5.0:
 		FallenRubble.blast_all(pos, radius * 0.75, true)
+		TownSet.props_blast(pos, radius * 0.6, 25.0 * radius * radius)
 	CarLids.blast(pos, radius)
 	CarWreck.blast(pos, radius * 1.6)
 	Crags.blast_all(pos, radius * 1.6)
@@ -1158,10 +1169,11 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 		return
 	if not mute_blast:
 		TANKER_LOAD.blast(world, pos, 1.3 * scale)
-	TownSet.glass_blast(pos, 6.0 * scale)
+	Glass.blast(pos, 6.0 * scale)
 	TownSet.rig_blast(pos, 1.2 * scale)
 	TownSet.facade_blast(pos, 1.1 * scale)
 	Scenery.heaps_blast(pos, 1.3 * scale)
+	TownSet.props_blast(pos, 1.3 * scale, 130.0 * scale * scale)
 	CarLids.blast(pos, 1.5 * scale)
 	CarPanels.blast(pos, 1.0 * scale)
 	CarParts.blast(pos, 1.0 * scale)
@@ -1206,6 +1218,12 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	sm.life_max = 1.05
 	world.add_child(sm)
 	sm.global_position = pos + Vector3(0.0, 0.55 * scale, 0.0)
+
+## Is the eye close enough to be inside a ball of `r` about there?
+static func swallows(at: Vector3, r: float) -> bool:
+	var tree: SceneTree = Engine.get_main_loop()
+	var eye: Camera3D = tree.root.get_camera_3d() if tree != null else null
+	return eye != null and eye.global_position.distance_to(at) < r
 
 static func dust(world: Node, pos: Vector3, scale := 3.0) -> void:
 	if not seen(pos, scale):
@@ -1284,7 +1302,7 @@ static func leave_smoke(n: Node, life: float) -> void:
 		return
 	n.reparent(world, true)
 	n.set(&"emitting", false)
-	world.get_tree().create_timer(life + 0.5, false).timeout.connect(n.queue_free)
+	world.get_tree().create_timer(life + 0.5, false, true).timeout.connect(n.queue_free)
 
 static func smoke_slot() -> bool:
 	if _smoking >= SMOKE_BUDGET:
@@ -1300,12 +1318,12 @@ static func release_smoke_slot() -> void:
 ## the tree for the rest of the session with its process material live. Measured
 ## after one launcher round, 250 of them were parented straight to the world and
 ## walking around afterwards cost 182 ms a frame.
-static func _one_shot(world: Node, p: GPUParticles3D, extra := 2.0) -> void:
+static func _one_shot(world: Node, p: Puffs, extra := 2.0) -> void:
 	world.add_child(p)
 	var tree := world.get_tree()
 	if tree == null:
 		return
-	var t := tree.create_timer(p.lifetime + extra, false)
+	var t := tree.create_timer(p.lifetime + extra, false, true)
 	# Bound to the emitter itself, not a lambda holding it: a match sweep frees
 	# it first as often as not, and a freed capture is an engine error each
 	# time; a connection to a freed object is simply dropped.
@@ -1601,107 +1619,41 @@ void fragment() {
 		_light.light_energy = heat * 18.0
 		_light.omni_range = r * 40.0 + 60.0
 
-static func trail_particles(colour: Color, size := 0.6, amount := 48) -> GPUParticles3D:
-	# Rocket smoke: alpha-blended puffs that expand and fade. Additive smoke reads
-	# as a laser beam against a bright sky, which is what we do *not* want.
-	var p := GPUParticles3D.new()
-	var pm := ParticleProcessMaterial.new()
-	pm.direction = Vector3(0, 0, 1)
-	pm.spread = 12.0
-	pm.initial_velocity_min = 0.5
-	pm.initial_velocity_max = 3.0
-	pm.gravity = Vector3(0, 0.6, 0)
-	pm.damping_min = 0.4
-	pm.damping_max = 1.2
-	pm.scale_min = 0.7
-	pm.scale_max = 1.5
-	pm.angle_min = -180.0
-	pm.angle_max = 180.0
-	var curve := Curve.new()
-	curve.add_point(Vector2(0.0, 0.25))
-	curve.add_point(Vector2(0.25, 1.0))
-	curve.add_point(Vector2(1.0, 2.6))
-	var ct := CurveTexture.new()
-	ct.curve = curve
-	pm.scale_curve = ct
-	var grad := Gradient.new()
-	grad.set_color(0, Color(1.0, 0.95, 0.88, 0.85))
-	grad.set_color(1, Color(0.78, 0.79, 0.82, 0.0))
-	grad.add_point(0.18, Color(0.92, 0.92, 0.93, 0.55))
-	var gt := GradientTexture1D.new()
-	gt.gradient = grad
-	pm.color_ramp = gt
-	pm.color = colour
-	p.process_material = pm
-	var qm := QuadMesh.new()
-	qm.size = Vector2(size, size)
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	m.billboard_keep_scale = true
-	m.render_priority = 6      # over the sea; see Boom._ready
-	m.albedo_texture = puff_texture()
-	m.albedo_color = Color(1, 1, 1, 1)
-	m.vertex_color_use_as_albedo = true
-	m.disable_receive_shadows = true
-	qm.material = m
-	p.draw_pass_1 = qm
+## Rocket smoke: puffs that swell and fade, seen against the light and not adding
+## to it. Smoke that adds reads as a laser beam against a bright sky.
+static func trail_particles(colour: Color, size := 0.6, amount := 48) -> Puffs:
+	var p := Puffs.new()
+	p.tint = colour
+	p.size = size
 	p.amount = amount
-	p.lifetime = 2.4
-	p.local_coords = false
-	p.explosiveness = 0.0
 	return p
 
 ## Bright, short-lived embers — used for flare pyrotechnics and gun impacts.
-static func ember_particles(colour: Color, size := 0.5, amount := 24) -> GPUParticles3D:
-	var p := GPUParticles3D.new()
-	var pm := ParticleProcessMaterial.new()
-	pm.direction = Vector3(0, 0, 0)
-	pm.spread = 180.0
-	pm.initial_velocity_min = 1.0
-	pm.initial_velocity_max = 7.0
-	pm.gravity = Vector3(0, -4.0, 0)
-	pm.damping_min = 1.0
-	pm.damping_max = 4.0
-	pm.scale_min = 0.5
-	pm.scale_max = 1.2
-	var curve := Curve.new()
-	curve.add_point(Vector2(0.0, 1.0))
-	curve.add_point(Vector2(1.0, 0.0))
-	var ct := CurveTexture.new()
-	ct.curve = curve
-	pm.scale_curve = ct
-	var grad := Gradient.new()
-	grad.set_color(0, Color(1.0, 0.96, 0.80, 1.0))
-	grad.set_color(1, Color(1.0, 0.35, 0.05, 0.0))
-	var gt := GradientTexture1D.new()
-	gt.gradient = grad
-	pm.color_ramp = gt
-	p.process_material = pm
-	var qm := QuadMesh.new()
-	qm.size = Vector2(size, size)
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	m.albedo_texture = glow_texture()
-	m.albedo_color = colour
-	m.vertex_color_use_as_albedo = true
-	m.render_priority = 6      # over the sea; see Boom._ready
-	qm.material = m
-	p.draw_pass_1 = qm
+static func ember_particles(colour: Color, size := 0.5, amount := 24) -> Puffs:
+	var p := Puffs.new()
+	p.look = &"ember"
+	p.tint = colour
+	p.size = size
+	p.sizes = Vector2.ONE
 	p.amount = amount
 	p.lifetime = 0.9
-	p.local_coords = false
+	p.direction = Vector3.ZERO
+	p.spread = 180.0
+	p.speed = Vector2(1.0, 7.0)
+	p.damping = Vector2(1.0, 4.0)
 	return p
 
 ## Short bright flash at a gun muzzle, with a matching stab of light: `size`
 ## about the flash's reach in metres -- a rifle's 0.05, a helicopter's chain
 ## gun 1, a tank's cannon 1.7, the gunship's howitzer 2.6.
-static func muzzle_flash(world: Node, pos: Vector3, dir: Vector3, size := 1.0) -> void:
+##
+## `on` is what the barrel belongs to -- the end of the weapon in his hands, the
+## tank, the aeroplane -- and the flash goes with it for as long as it lasts.
+## Left hanging where it was made, it came away from the barrel: twenty metres
+## behind a jet firing its cannon, off to one side of a man turning, and in slow
+## motion a pace behind anybody walking.
+static func muzzle_flash(world: Node, pos: Vector3, dir: Vector3, size := 1.0,
+		on: Node3D = null) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	var f := Flash.new()
@@ -1712,11 +1664,12 @@ static func muzzle_flash(world: Node, pos: Vector3, dir: Vector3, size := 1.0) -
 	f.detail = px(pos, size * 2.0)
 	world.add_child(f)
 	f.global_position = pos
+	f.hold(on)
 
 ## A heavy rifle's muzzle brake venting: the gas turned out of its sides,
 ## two jets to left and right swept back off the line, and the grey of it
 ## blown out after them and left hanging.
-static func brake_vent(world: Node, pos: Vector3, dir: Vector3) -> void:
+static func brake_vent(world: Node, pos: Vector3, dir: Vector3, on: Node3D = null) -> void:
 	if world == null or not world.is_inside_tree() or dir.length_squared() < 1e-6:
 		return
 	var seen_px: float = px(pos, 0.8)
@@ -1733,6 +1686,7 @@ static func brake_vent(world: Node, pos: Vector3, dir: Vector3) -> void:
 		f.detail = seen_px
 		world.add_child(f)
 		f.global_position = pos + side * float(s) * 0.035
+		f.hold(on)
 		if seen_px < 12.0:
 			continue
 		for k in 2:
@@ -1855,6 +1809,9 @@ class Flash extends Node3D:
 	## One jet out of the side of a muzzle brake: a tongue and no star, and
 	## the flash at the muzzle beside it lights for it.
 	var vent := false
+	## What it goes with (`muzzle_flash`), and where it is on it.
+	var _on: Node3D = null
+	var _held := Transform3D.IDENTITY
 	var life := 0.06
 	var _life0 := 0.06
 	## [node, its full scale]
@@ -1901,8 +1858,11 @@ class Flash extends Node3D:
 			_ring = _mesh(res["ring"], res["ring_m"])
 			_ring.position = Vector3(0, 0, -size * 0.4)
 			_ring.scale = Vector3.ONE * size
-			# and the smoke, after: dirty grey, slow, hanging where it was
-			if detail >= 12.0:
+			# and the smoke, after: dirty grey, slow, hanging where it was -- unless it
+			# would hang round the lens. A gunner looks out five metres behind the end of
+			# his own barrel, and had a grey film over the sight for three seconds after
+			# every shot, with the edge of it crossing the glass.
+			if detail >= 12.0 and not Effects.swallows(global_position + dir.normalized() * size * 1.2, size * 1.6):
 				var sm := Boom.new()
 				sm.radius = size * 0.9
 				sm.tint = Color(0.52, 0.50, 0.47)
@@ -1935,7 +1895,18 @@ class Flash extends Node3D:
 		add_child(mi)
 		return mi
 
+	## From here on it goes with `on`. Said in the tick it is put in its place:
+	## a tick later a jet is two metres further on.
+	func hold(on: Node3D) -> void:
+		if on != null and on.is_inside_tree():
+			_on = on
+			_held = on.global_transform.affine_inverse() * global_transform
+
 	func _process(delta: float) -> void:
+		# where the barrel is drawn, which on a vehicle is somewhere between its
+		# last two ticks; if it has gone -- dropped, or blown up -- it dies here
+		if is_instance_valid(_on) and _on.is_inside_tree():
+			global_transform = _on.get_global_transform_interpolated() * _held
 		life -= delta
 		var t: float = clampf(life / _life0, 0.0, 1.0)
 		# out fast, then dying back: the flame in, the core last
@@ -1949,7 +1920,7 @@ class Flash extends Node3D:
 		if _light != null:
 			_light.light_energy = _energy * t
 		if life <= 0.0:
-			queue_free()
+			Effects.over(self)
 
 # ---------------------------------------------------------------------------
 ## Streaks, one per shape, and their materials, one per colour. Every round
@@ -2031,7 +2002,7 @@ class Boom extends Node3D:
 		life += delta
 		var t := life / life_max
 		if t >= 1.0:
-			queue_free()
+			Effects.over(self)
 			return
 		# and it fades with the fireball rather than switching off with it
 		if is_instance_valid(_light):
@@ -2061,29 +2032,36 @@ class Boom extends Node3D:
 ## again what is under it and falls if there is nothing. Left, it hung in the
 ## air over the hole where the ground had been.
 static func wake_near(at: Vector3, r: float) -> void:
-	var tree := Engine.get_main_loop() as SceneTree
-	if tree == null:
-		return
+	var flat := Vector2(at.x, at.z)
 	var r2: float = r * r
-	for n in tree.get_nodes_in_group("wreckage"):
-		if n is Debris:
-			var p: Vector3 = (n as Node3D).global_position
-			if Vector2(p.x - at.x, p.z - at.z).length_squared() <= r2:
-				(n as Debris).wake()
+	var woken: Array = []
+	for d: Debris in Debris.lying:
+		var p: Vector3 = Debris.lying[d]
+		if flat.distance_squared_to(Vector2(p.x, p.z)) <= r2:
+			woken.append(d)
+	for d: Debris in woken:
+		d.wake()
 
 static func wake_debris(xf: Transform3D, half: Vector2, above: float) -> void:
-	var tree := Engine.get_main_loop() as SceneTree
-	if tree == null:
-		return
+	# (the ball round it first: most of what lies about lies nowhere near)
+	var far2: float = (half + Vector2(1.5, 1.5)).length_squared()
+	var mid := Vector2(xf.origin.x, xf.origin.z)
 	var inv: Transform3D = xf.affine_inverse()
-	for n in tree.get_nodes_in_group("wreckage"):
-		if not (n is Debris):
+	var woken: Array = []
+	for d: Debris in Debris.lying:
+		var p: Vector3 = Debris.lying[d]
+		if mid.distance_squared_to(Vector2(p.x, p.z)) > far2:
 			continue
-		var lp: Vector3 = inv * (n as Node3D).global_position
+		var lp: Vector3 = inv * p
 		if absf(lp.x) <= half.x + 1.5 and absf(lp.z) <= half.y + 1.5 and lp.y >= above:
-			(n as Debris).wake()
+			woken.append(d)
+	for d: Debris in woken:
+		d.wake()
 
 class Debris extends Node3D:
+	## Those lying still, and where each of them lies: all that has to be gone
+	## through to find the ones that have lost what they lay on.
+	static var lying := {}
 	var vel := Vector3.ZERO
 	var spin := Vector3.ZERO
 	var bounce := 0.28
@@ -2113,10 +2091,14 @@ class Debris extends Node3D:
 	func at_rest() -> bool:
 		return _still > 0.4
 
+	func _exit_tree() -> void:
+		lying.erase(self)
+
 	## What it was lying on has gone: it falls again from where it lay.
 	func wake() -> void:
 		if not at_rest():
 			return
+		lying.erase(self)
 		_still = 0.0
 		_floor_n = 0
 		vel = Vector3(randf_range(-0.3, 0.3), 0.0, randf_range(-0.3, 0.3))
@@ -2250,11 +2232,12 @@ class Debris extends Node3D:
 		_still = 1.0
 		if lie != Vector3.ZERO:
 			_lie_down(floor_y - rest_offset)
+		lying[self] = position
 		# Nothing moves it again once it is down, so stop asking. It
 		# was a call a tick for every piece on the ground for as long
 		# as it lay there -- forty seconds for what a shell leaves.
 		set_physics_process(false)
-		get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+		get_tree().create_timer(maxf(life, 0.05), false, true).timeout.connect(queue_free)
 
 # ---------------------------------------------------------------------------
 ## A spent case (`Effects.casing`): thrown, a bounce or two, then lies until
@@ -2327,7 +2310,7 @@ class Case extends Node3D:
 					along = Vector3.FORWARD
 				transform.basis = Basis.looking_at(along.normalized(), Vector3.UP)
 				set_physics_process(false)
-				get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+				get_tree().create_timer(maxf(life, 0.05), false, true).timeout.connect(queue_free)
 				return
 		position = p
 		rotation += spin * delta
@@ -2341,25 +2324,28 @@ class Grit extends Node3D:
 	var hard := true
 	## How big a round it was, against a 5.56 (`Firearm.heft`).
 	var heft := 1.0
+	## See `Effects.bullet_impact`.
+	var stuff := Color.TRANSPARENT
 	var _t := 0.0
 	var _chips: Array = []
 	var _vel: Array = []
 	var _puff: Sprite3D
 	const LIFE := 0.45
-	static var _mats := {}
 
 	func _ready() -> void:
 		top_level = true
 		var col: Color = Color(0.62, 0.60, 0.56) if hard else Color(0.36, 0.30, 0.22)
-		if not _mats.has(hard):
-			_mats[hard] = Effects.bit_mat(col)
+		if stuff.a > 0.0:
+			# (near enough: books are every colour there is, and each is a paint)
+			col = Color(snappedf(stuff.r, 0.125), snappedf(stuff.g, 0.125), snappedf(stuff.b, 0.125))
+		var paint: Material = Effects.bit_mat(col)
 		# off the face the way the round glanced, spread about it
 		var out: Vector3 = (dir - 2.0 * dir.dot(normal) * normal).normalized()
 		out = (out + normal * 0.8).normalized()
 		for i in mini(roundi((4.0 if hard else 5.0) * heft), 11):
 			var mi := MeshInstance3D.new()
 			mi.mesh = Effects.unit_box()
-			mi.material_override = _mats[hard]
+			mi.material_override = paint
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var sz: float = randf_range(0.008, 0.02) if hard else randf_range(0.012, 0.03)
 			sz *= sqrt(heft)
@@ -2384,7 +2370,7 @@ class Grit extends Node3D:
 	func _process(delta: float) -> void:
 		_t += delta
 		if _t >= LIFE:
-			queue_free()
+			Effects.over(self)
 			return
 		var k: float = _t / LIFE
 		for i in _chips.size():

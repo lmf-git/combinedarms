@@ -92,8 +92,8 @@ func tick_boarding(delta: float) -> void:
 	if _boarding.done:
 		end_boarding()
 
-## `thrown` puts the man in the air with that velocity and a canopy over him,
-## which is what an ejection is. Left at zero he is simply stood on the ground.
+## `thrown` puts the man in the air with that velocity, which is what an
+## ejection is. Left at zero he is simply stood on the ground.
 func spawn_walker(at: Vector3, thrown := Vector3.ZERO) -> void:
 	# A man put on his feet does not fire until the trigger has been let go.
 	# The left button and K fire his rifle, and they are the cockpit's fire
@@ -119,7 +119,6 @@ func spawn_walker(at: Vector3, thrown := Vector3.ZERO) -> void:
 		world.walker.global_position = at
 		world.walker.vel = thrown
 		world.walker.on_floor = false
-		world.walker.set_chute(true)
 	world.walker.yaw = deg_to_rad(90.0)
 	world.walker.board_requested.connect(board)
 	world.walker.seat_requested.connect(take_seat)
@@ -240,20 +239,33 @@ func sensor_input() -> void:
 			if res != "":
 				Sim.report(res, Sim.Ev.INFO)
 
+## How fast the seat goes up its rails, m/s.
+const RAILS := 30.0
+
 ## Leaving the aeroplane. You go with the seat: the pilot is the player from
-## here, under canopy, and lands as a man on foot rather than as a ragdoll
-## somebody else watches fall.
+## here, up clear of the fin, then under canopy, and lands as a man on foot
+## rather than as a ragdoll somebody else watches fall.
+##
+## The aeroplane loses its canopy and the seat (`Aircraft.abandon`) and flies
+## on without you. It was blown up, whatever state it was in.
 func eject() -> void:
-	if not is_instance_valid(world.player) or not world.player.alive:
+	var jet: Aircraft = world.player
+	if not is_instance_valid(jet) or not jet.alive or world.on_foot:
 		return
+	if world.gunning:
+		toggle_gunner()
 	Sim.report("EJECT — canopy out", Sim.Ev.BAD)
-	var seat: Vector3 = world.player.global_transform * world.player.cockpit_offset()
-	# up the rails first, and carrying half of what the aeroplane had
-	var thrown: Vector3 = world.player.linear_velocity * 0.5 + Vector3(0, 24.0, 0)
-	world.player.break_part("canopy")
-	# The pilot is leaving in the seat, so the wreck does not throw one as well.
-	world.player.explode(false)
-	spawn_walker(seat, thrown)
+	var xf: Transform3D = jet.global_transform
+	# his feet, sat in it: the seat takes his hips out from where they were
+	var at: Vector3 = xf * jet.seat_offset() - Vector3.UP * Pilot.SEAT_HIP * Pilot.STATURE
+	# up its rails, and as fast along as the aeroplane was going
+	var thrown: Vector3 = jet.linear_velocity + xf.basis.y.lerp(Vector3.UP, 0.6).normalized() * RAILS
+	var ahead: Vector3 = -xf.basis.z
+	var hips: Vector3 = jet.seat_offset()
+	var seat: Node3D = jet.abandon()
+	spawn_walker(at, thrown)
+	world.walker.yaw = atan2(-ahead.x, -ahead.z)
+	world.walker.ride_seat(seat, hips)
 
 ## Take command of a ship. The helm is the same stick as a tank's, the mount is
 ## laid with the mouse, and U puts you back where you came from.
@@ -426,28 +438,58 @@ func enter_tank(t: Tank) -> void:
 	# A light 4x4 has no main gun and no coaxial: it has the thing on the roof.
 	if t.is_civil():
 		Sim.report("in the driver's seat — W/S drive and brake, A/D steer, %s handbrake, U to get out" % Sim.keys.label(&"brakes"), Sim.Ev.INFO)
-	elif t.vclass() == "lav":
-		Sim.report("SPACE roof gun, C sight, U to get out", Sim.Ev.INFO)
 	else:
-		Sim.report("SPACE main gun, V coax, C gunner sight, U to get out", Sim.Ev.INFO)
+		# (by the keys as they are: these said C for the sight and V for the coaxial
+		# long after both had moved)
+		var say := PackedStringArray(["SPACE %s" % t.weapon_label().to_lower()])
+		if t.has_coax():
+			say.append("%s coaxial" % Sim.keys.label(&"gun"))
+		say.append("%s sight" % Sim.keys.label(&"camera"))
+		if t.smoke.fitted:
+			say.append("%s smoke" % Sim.keys.label(&"smoke_screen"))
+		if t.radar.reach > 0.0:
+			say.append("%s next on the radar" % Sim.keys.label(&"cycle_target"))
+		say.append("U to get out")
+		Sim.report(", ".join(say), Sim.Ev.INFO)
+
+## Where a man stands who has got out of `t` at `local`, in its own frame: on
+## the road, or the deck of a bridge or a ship it is on. INF if something is in
+## the way there, or it is over the side: put at the ground's height, a driver
+## who got out on a bridge was in the valley under it.
+static func room_beside(t: Node3D, local: Vector3) -> Vector3:
+	var p: Vector3 = t.global_transform * local
+	p.y = maxf(Sim.height_under(p.x, p.y, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
+	if p.y < t.global_position.y - 2.0 or Obstacles.blocks(p, 0.3) >= 0:
+		return Vector3.INF
+	return p
 
 func leave_tank() -> void:
 	if not is_instance_valid(world.tank):
 		return
 	var out: Vector3 = world.tank.global_transform * Vector3(-3.4, 0.5, 0.0)
-	if world.tank.is_civil():
+	if not world.tank.is_civil():
+		# (over the side of a bridge, off the edge of a deck: another side)
+		for lp: Vector3 in [Vector3(-3.4, 0.5, 0.0), Vector3(3.4, 0.5, 0.0), Vector3(0.0, 0.5, 5.5)]:
+			if room_beside(world.tank, lp) != Vector3.INF:
+				out = world.tank.global_transform * lp
+				break
+	else:
 		# out of the driver's door, beside it -- or the other side's, if
-		# the car is up against a wall or another car on this one
+		# the car is up against a wall or another car on this one, or behind
+		# it with both sides shut in
 		var bb: AABB = world.tank.bounds
 		var out_sx := 1.0
+		out = Vector3.INF
 		for sx in [-1.0, 1.0]:
 			var x: float = (bb.position.x - 0.55) if sx < 0.0 else (bb.end.x + 0.55)
-			var p: Vector3 = world.tank.global_transform * Vector3(x, 0.3, -0.3)
-			p.y = Sim.height_at(p.x, p.z)
-			out = p
+			out = room_beside(world.tank, Vector3(x, 0.3, -0.3))
 			out_sx = sx
-			if Obstacles.blocks(p, 0.3) < 0:
+			if out != Vector3.INF:
 				break
+		if out == Vector3.INF:
+			out = room_beside(world.tank, Vector3(0.0, 0.3, bb.end.z + 0.55))
+		if out == Vector3.INF:
+			out = world.tank.global_transform * Vector3(bb.end.x + 0.55, 0.3, -0.3)
 		# out through that side's front door, left open behind him
 		var cp_out := CarPanels.of(world.tank)
 		if cp_out != null:
@@ -705,8 +747,9 @@ func stand_car(kind: String, paint: Color, faction: String, xf: Transform3D) -> 
 	world._reset_interp.call_deferred(t)
 	return t
 
-func on_player_died(_w: Node) -> void:
-	Sim.report("you were shot down", Sim.Ev.BAD)
+func on_player_died(w: Node) -> void:
+	if not (w as Aircraft).abandoned:
+		Sim.report("you were shot down", Sim.Ev.BAD)
 
 ## Leave the jet: only with the wheels stopped and the throttle closed.
 ## From inside the aircraft, at its helm: round into the seat and down, with no

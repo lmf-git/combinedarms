@@ -175,10 +175,10 @@ static func apply(ev: Array) -> void:
 static func _car(net: Node, id: int) -> Tank:
 	if id == int(net.get("my_id")):
 		var tk = (net.get("world") as Node).get("tank") if net.get("world") != null else null
-		return tk as Tank if tk is Tank and is_instance_valid(tk) else null
+		return tk as Tank if is_instance_valid(tk) and tk is Tank else null
 	var g: Dictionary = net.get("veh_ghosts")
 	var t = g.get(id)
-	return t as Tank if t is Tank and is_instance_valid(t) else null
+	return t as Tank if is_instance_valid(t) and t is Tank else null
 
 static func _play(t: Tank, a: Array) -> void:
 	match String(a[0]):

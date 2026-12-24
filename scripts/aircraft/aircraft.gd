@@ -89,8 +89,8 @@ var _prop_spin := 0.0
 var _wheel_spin := 0.0
 var _vortex: Array = []
 var _shock: MeshInstance3D
-var _shock_shader: ShaderMaterial
-var _streaks: GPUParticles3D
+static var _shock_mesh: ArrayMesh = null
+var _streaks: Puffs
 var air_anim := 0.0
 var canopy_open := false
 var _door_open := 0.0
@@ -165,11 +165,14 @@ func _ghost_fall(delta: float) -> void:
 	_wreck_t += delta
 	var stale: bool = Time.get_ticks_msec() - int(get_meta("t_rx", 0)) > 1200
 	if _on_its_own:
-		var v: Vector3 = get_velocity() + Vector3.DOWN * 9.81 * delta
+		var v: Vector3 = _slowed(get_velocity() + Vector3.DOWN * 9.81 * delta, global_position, delta)
 		set_meta("net_vel", v)
-		var w := Vector3(0.5, 0.15, 0.9)
-		global_transform = Transform3D(global_transform.basis.orthonormalized() * Basis(w.normalized(), w.length() * delta),
-			global_position + v * delta)
+		last.fall(delta)
+		var w: Vector3 = last.spin
+		var b: Basis = global_transform.basis.orthonormalized()
+		if w.length_squared() > 1e-6:
+			b = Basis(w.normalized(), w.length() * delta) * b
+		global_transform = Transform3D(b, global_position + v * delta)
 		stale = false
 	var g: float = maxf(Sim.height_at(global_position.x, global_position.z), Sim.sea_at(global_position.x, global_position.z))
 	if global_position.y - g > 6.0 and _wreck_t < 125.0 and not stale:
@@ -253,32 +256,33 @@ var loaded := false
 ## before `setup`.
 var loadout: Array = []
 
+## `of` as it comes to a street fight, with nothing nuclear on it. A B-2 came to
+## a match about one town with a B83 in the bay, and one release ended it for
+## both sides. The same stations carry cluster bombs there instead -- what the
+## carpet-bombing B-2 is loaded with -- on every aeroplane, either side's.
+static func street_load(of: Dictionary) -> Dictionary:
+	var out: Dictionary = of
+	for b in (of["bays"] as Array).size():
+		var stations: Array = of["bays"][b]["stations"]
+		for i in stations.size():
+			if bool(WeaponSpec.get_spec(String(stations[i]["weapon"])).get("nuclear", false)):
+				if is_same(out, of):
+					# its own copy: the table is everybody's
+					out = of.duplicate(true)
+				out["bays"][b]["stations"][i]["weapon"] = "cbu97"
+	return out
+
 func setup(id: String) -> void:
 	spec = JetSpec.get_spec(id)
 	if loaded:
 		spec = Loadout.apply_jet(spec, id)
 	elif not loadout.is_empty():
 		spec = Loadout.apply_jet(spec, id, loadout)
-	# Nothing nuclear over a street fight. A B-2 came to a match about one town
-	# with a B83 in the bay, and one release ended it for both sides. The same
-	# stations carry cluster bombs there instead -- what the carpet-bombing
-	# B-2 is loaded with -- on every aeroplane, either side's.
 	if Sim.mission in [&"cqb", &"ground", &"arms", &"campaign"]:
-		var swapped := false
-		for bay in spec["bays"]:
-			for st in bay["stations"]:
-				if bool(WeaponSpec.get_spec(String(st["weapon"])).get("nuclear", false)):
-					if not swapped:
-						# its own copy: the table is everybody's
-						spec = spec.duplicate(true)
-						swapped = true
-		if swapped:
-			for bay in spec["bays"]:
-				for st in bay["stations"]:
-					if bool(WeaponSpec.get_spec(String(st["weapon"])).get("nuclear", false)):
-						st["weapon"] = "cbu97"
+		spec = street_load(spec)
 	_model = JetFactory.build(spec)
 	add_child(_model["root"])
+	(_model["far"] as FarModel).woke = _pose.bind(1.0)
 	# rounds treat a hold as a hollow in the airframe: see `Effects.hull_hit`
 	if _model.has("hold"):
 		add_to_group("holds")
@@ -667,6 +671,7 @@ func _tick_physics(delta: float) -> void:
 		return
 	if wrecked:
 		_wreck_t += delta
+		last.fall(delta)
 		var g := Sim.height_at(global_position.x, global_position.z)
 		# (from ten kilometres it is the best part of a minute)
 		if global_position.y - g < 3.0 or _wreck_t > 120.0:
@@ -685,8 +690,6 @@ func _tick_physics(delta: float) -> void:
 	var _pp := Sim.prof_at()
 	if crew_dead:
 		_limp(delta)
-		if emp_dead:
-			throttle = 0.0
 	else:
 		_pilot(delta)
 	Sim.prof_end(&"air.pilot", _pp)
@@ -760,7 +763,7 @@ func _animate_paced(delta: float) -> void:
 func _animate(delta: float) -> void:
 	# nobody in the seats of a parked aeroplane, or while its pilot climbs in
 	var act: Variant = get("active")
-	var manned: bool = not (act is bool and act == false) and get("auto") != "wait"
+	var manned: bool = not abandoned and not (act is bool and act == false) and get("auto") != "wait"
 	# and the right-hand seat: whoever flies it with you stays at the controls
 	# while you are up out of yours -- walking the flight deck, or back in the
 	# hold with the autopilot holding it
@@ -776,49 +779,10 @@ func _animate(delta: float) -> void:
 		_second_shown = aboard
 		_refresh_crew()
 	_work_controls(delta)
-	# The cans follow the vector. A nose up demand deflects the exhaust upward,
-	# which is the opposite way from the force it puts on the airframe, so the
-	# pitch sign is negated here.
-	for i in _nozzles.size():
-		var pv := _nozzles[i] as Node3D
-		if not is_instance_valid(pv):
-			continue
-		if pv.has_meta("flaps"):
-			# a flat nozzle's box is part of the body: only the two flaps move
-			for fl: Node3D in pv.get_meta("flaps"):
-				fl.rotation.x = -nozzle_pitch
-			if i < _ab.size() and is_instance_valid(_ab[i]):
-				(_ab[i] as Node3D).rotation.x = -nozzle_pitch
-		else:
-			pv.rotation = Vector3(-nozzle_pitch, nozzle_yaw, 0.0)
 	ramp_anim = move_toward(ramp_anim, 1.0 if ramp_open else 0.0, delta / 3.0)
-	var ramp_n := _part("ramp")
-	if ramp_n != null:
-		# from lying along the belly, shut, to tipped down to the ground
-		ramp_n.rotation.x = lerpf(-float(ramp_n.get_meta("shut_angle", 0.0)),
-			deg_to_rad(22.0), ramp_anim)
-	# and the upper door up into the tail, out of the way first
-	var door_n := _part("cargo_door")
-	if door_n != null:
-		if not door_n.has_meta("rest"):
-			door_n.set_meta("rest", door_n.position)
-		var dk: float = clampf(ramp_anim * 1.6, 0.0, 1.0)
-		var lift: float = float(door_n.get_meta("lift", 1.0))
-		door_n.position = (door_n.get_meta("rest") as Vector3) + Vector3(0, lift * 0.6 * dk, 0)
-		door_n.scale = Vector3(1.0 - 0.18 * dk, 1.0 - 0.6 * dk, 1.0)
 	_animate_stovl(delta)
 	hook_anim = move_toward(hook_anim, 1.0 if hook_down else 0.0, delta / 1.4)
-	var hook_n := _part("hook")
-	if hook_n != null:
-		# down is a turn about +x: it takes the shank's aft end (+z) below
-		hook_n.rotation.x = _hook_swing() * hook_anim
 	canopy_anim = move_toward(canopy_anim, 1.0 if canopy_open else 0.0, delta / 2.6)
-	var canopy_n := _part("canopy")
-	if canopy_n != null:
-		if canopy_n.has_meta("sideways"):
-			canopy_n.rotation.z = deg_to_rad(-62.0) * canopy_anim
-		else:
-			canopy_n.rotation.x = deg_to_rad(34.0) * canopy_anim
 	var ladder_n := _part("ladder")
 	if ladder_n != null:
 		ladder_n.visible = canopy_anim > 0.02
@@ -839,52 +803,37 @@ func _animate(delta: float) -> void:
 		if not is_instance_valid(stn) and cabin_door_open and linear_velocity.length() > 3.0:
 			cabin_door_open = false
 		_door_open = move_toward(_door_open, 1.0 if cabin_door_open else 0.0, delta / 1.2)
-		(leaf as Node3D).rotation.y = -PI * 0.5 * smoothstep(0.0, 1.0, _door_open)
 	var target_gear := 1.0 if gear_down else 0.0
 	gear_anim = move_toward(gear_anim, target_gear, delta / float(spec.get("gear_time", 2.4)))
 	flap_anim = move_toward(flap_anim, flaps, delta / 1.6)
-	JetFactory.pose_gear(_model, gear_anim)
-	for gi in _gear_nodes.size():
-		_draw_oleo(_gear_nodes[gi], gi, delta)
+	air_anim = move_toward(air_anim, 1.0 if airbrake else 0.0, delta / 0.8)
+	# nothing hanging open that its far self has shut, unless it is a speck
+	var gaping: bool = ramp_anim > 0.02 or canopy_anim > 0.02 or _door_open > 0.02
 	for id in bays:
 		var b: Dictionary = bays[id]
 		if b["kind"] == "external":
 			continue
 		b["anim"] = move_toward(b["anim"], 1.0 if b["open"] else 0.0, delta / b["time"])
-		var doors: Array = _model["doors"].get(id, [])
-		var ang: float = 0.0
-		for bay in spec["bays"]:
-			if bay["id"] == id:
-				ang = deg_to_rad(bay["door_angle"])
-		for d in doors:
-			if d.has_meta("axis"):
-				# cut from the skin: on its own hinge line
-				d.transform.basis = Basis(d.get_meta("axis") as Vector3, float(d.get_meta("ang")) * b["anim"])
-			else:
-				d.rotation.z = ang * b["anim"] * float(d.get_meta("side"))
+		gaping = gaping or float(b["anim"]) > 0.02
 		for s in stores:
 			if s["bay"] == id:
 				s["node"].visible = not s["gone"] and b["anim"] > 0.04
-	# control surfaces follow the fly-by-wire outputs, not the raw stick, so you
-	# can see the jet trimming itself
-	var lp: float = clampf(delta * 7.0, 0.0, 1.0)
-	_vis_pitch = lerpf(_vis_pitch, surf_pitch, lp)
-	_vis_roll = lerpf(_vis_roll, surf_roll, lp)
-	_vis_yaw = lerpf(_vis_yaw, surf_yaw, lp)
-	var sd := deg_to_rad(17.0)
-	for pair in [[_stab_r, 1.0], [_stab_l, -1.0]]:
-		var tail: Node3D = pair[0]
-		if not is_instance_valid(tail):
-			continue
-		if tail.has_meta("hinge"):
-			# an elevator on a fixed tailplane: both together, for pitch only,
-			# about its own hinge line
-			tail.transform.basis = Basis(tail.get_meta("hinge") as Vector3,
-				deg_to_rad(22.0) * clampf(_vis_pitch, -1.0, 1.0))
-		else:
-			tail.rotation.x = sd * clampf(_vis_pitch + _vis_roll * 0.45 * float(pair[1]), -1.0, 1.0)
+	var far: FarModel = _model["far"]
+	far.below = FarModel.BELOW / 3.0 if gaping else FarModel.BELOW
+	if far.on:
+		for g: Node3D in _gear_nodes:
+			g.visible = gear_anim > 0.01
+	else:
+		_pose(delta)
 	_aim_chin(delta)
 	refuel.draw(delta)
+	draw_engines(delta)
+	_update_aero_fx()
+
+## What the engines turn and burn, for the power they are giving. `turning` is what is left
+## of the run of a rotor or a propeller with nothing driving it (`LastFlight`).
+func draw_engines(delta: float, turning := 1.0) -> void:
+	delta *= turning
 	if not _rotors.is_empty():
 		_rotor_spin += delta * (6.0 + power * 26.0)
 		for r in _rotors:
@@ -903,50 +852,16 @@ func _animate(delta: float) -> void:
 	for pnode in _props:
 		if is_instance_valid(pnode):
 			(pnode as Node3D).rotation.z = _prop_spin
-	# a big fan is slow to turn over and never quite stops in the wind
-	_fan_spin = fposmod(_fan_spin + delta * (2.0 + power * 34.0 if power > 0.01 or not on_ground else 0.0), TAU)
-	for fan in _model.get("fans", []):
-		if is_instance_valid(fan):
-			(fan as Node3D).rotation.z = _fan_spin
-	for cnd in _canards:
-		if is_instance_valid(cnd):
-			cnd.rotation.x = deg_to_rad(-14.0) * _vis_pitch
-	var fd := deg_to_rad(34.0) * flap_anim
-	for f in _flaps:
-		_deflect(f, fd)
-	for a in _ailerons:
-		_deflect(a["node"], fd * 0.35 - deg_to_rad(21.0) * _vis_roll * float(a["side"]))
-	# split rudders double as the speedbrake: trailing edges swing inboard
-	air_anim = move_toward(air_anim, 1.0 if airbrake else 0.0, delta / 0.8)
-	for r in _rudders:
-		var side := float(r.get_meta("side", 1.0))
-		_deflect(r, deg_to_rad(23.0) * _vis_yaw - side * deg_to_rad(30.0) * air_anim)
-	_update_aero_fx()
-	# wheels spin up with ground speed and keep turning after lift-off
-	var gs := linear_velocity.dot(-global_transform.basis.z)
-	for w in _wheels:
-		var wr: float = w["r"]
-		_wheel_spin += (gs / maxf(wr, 0.1)) * delta if on_ground else 0.0
-		break
-	if not on_ground:
-		_wheel_spin += 0.0
-	for w in _wheels:
-		var n: Node3D = w["node"]
-		n.transform.basis = Basis(Vector3(1, 0, 0), _wheel_spin) * Basis(Vector3(0, 0, 1), PI * 0.5)
 	for bn in _burners:
-		var bm: MeshInstance3D = bn
-		if is_instance_valid(bm) and bm.mesh.get_surface_count() > 0:
-			var mm: StandardMaterial3D = bm.mesh.surface_get_material(0)
-			if mm:
-				mm.emission_energy_multiplier = 0.6 + power * 6.5
+		if is_instance_valid(bn):
+			(bn as MeshInstance3D).set_instance_shader_parameter(&"lit", 0.6 + power * 6.5)
 	# afterburner plume
 	var ab_t: float = clampf((power - 0.78) / 0.22, 0.0, 1.0)
 	var core: float = clampf(power * 1.1, 0.0, 1.0)
 	for f in _ab:
-		var fm: ShaderMaterial = (f as MeshInstance3D).mesh.surface_get_material(0)
-		if fm:
-			fm.set_shader_parameter("heat", 0.25 + 0.75 * ab_t)
-			fm.set_shader_parameter("flicker", randf_range(-0.10, 0.10) * (0.3 + ab_t))
+		var flame := f as MeshInstance3D
+		flame.set_instance_shader_parameter(&"heat", 0.25 + 0.75 * ab_t)
+		flame.set_instance_shader_parameter(&"flicker", randf_range(-0.10, 0.10) * (0.3 + ab_t))
 		var s: float = 0.25 * core + 0.9 * ab_t
 		for bl in _burn_lights:
 			if is_instance_valid(bl):
@@ -956,6 +871,109 @@ func _animate(delta: float) -> void:
 		f.scale = Vector3(maxf(0.05, 0.35 + 0.65 * ab_t), maxf(0.05, 0.35 + 0.65 * ab_t),
 			maxf(0.001, s * flick))
 		f.visible = s > 0.02
+
+## Every part of the airframe itself that moves, put where it is, `delta` on
+## from the last time. Forty-odd transforms, and nothing but a picture: not done
+## while it is too far off to be drawn in its parts (`FarModel`), and done at
+## once, a whole second on, as it comes near enough to be again.
+func _pose(delta: float) -> void:
+	# The cans follow the vector. A nose up demand deflects the exhaust upward,
+	# which is the opposite way from the force it puts on the airframe, so the
+	# pitch sign is negated here.
+	for i in _nozzles.size():
+		var pv := _nozzles[i] as Node3D
+		if not is_instance_valid(pv):
+			continue
+		if pv.has_meta("flaps"):
+			# a flat nozzle's box is part of the body: only the two flaps move
+			for fl: Node3D in pv.get_meta("flaps"):
+				fl.rotation.x = -nozzle_pitch
+			if i < _ab.size() and is_instance_valid(_ab[i]):
+				(_ab[i] as Node3D).rotation.x = -nozzle_pitch
+		else:
+			pv.rotation = Vector3(-nozzle_pitch, nozzle_yaw, 0.0)
+	var ramp_n := _part("ramp")
+	if ramp_n != null:
+		# from lying along the belly, shut, to tipped down to the ground
+		ramp_n.rotation.x = lerpf(-float(ramp_n.get_meta("shut_angle", 0.0)),
+			deg_to_rad(22.0), ramp_anim)
+	# and the upper door up into the tail, out of the way first
+	var door_n := _part("cargo_door")
+	if door_n != null:
+		if not door_n.has_meta("rest"):
+			door_n.set_meta("rest", door_n.position)
+		var dk: float = clampf(ramp_anim * 1.6, 0.0, 1.0)
+		var lift: float = float(door_n.get_meta("lift", 1.0))
+		door_n.position = (door_n.get_meta("rest") as Vector3) + Vector3(0, lift * 0.6 * dk, 0)
+		door_n.scale = Vector3(1.0 - 0.18 * dk, 1.0 - 0.6 * dk, 1.0)
+	var hook_n := _part("hook")
+	if hook_n != null:
+		# down is a turn about +x: it takes the shank's aft end (+z) below
+		hook_n.rotation.x = _hook_swing() * hook_anim
+	var canopy_n := _part("canopy")
+	if canopy_n != null:
+		if canopy_n.has_meta("sideways"):
+			canopy_n.rotation.z = deg_to_rad(-62.0) * canopy_anim
+		else:
+			canopy_n.rotation.x = deg_to_rad(34.0) * canopy_anim
+	var leaf: Variant = _model.get("cabin_door")
+	if is_instance_valid(leaf):
+		(leaf as Node3D).rotation.y = -PI * 0.5 * smoothstep(0.0, 1.0, _door_open)
+	JetFactory.pose_gear(_model, gear_anim)
+	for gi in _gear_nodes.size():
+		_draw_oleo(_gear_nodes[gi], gi, delta)
+	for bay in spec["bays"]:
+		var b: Dictionary = bays[bay["id"]]
+		if b["kind"] == "external":
+			continue
+		var ang: float = deg_to_rad(bay["door_angle"])
+		for d in _model["doors"].get(bay["id"], []):
+			if d.has_meta("axis"):
+				# cut from the skin: on its own hinge line
+				d.transform.basis = Basis(d.get_meta("axis") as Vector3, float(d.get_meta("ang")) * b["anim"])
+			else:
+				d.rotation.z = ang * b["anim"] * float(d.get_meta("side"))
+	# control surfaces follow the fly-by-wire outputs, not the raw stick, so you
+	# can see the jet trimming itself
+	var lp: float = clampf(delta * 7.0, 0.0, 1.0)
+	_vis_pitch = lerpf(_vis_pitch, surf_pitch, lp)
+	_vis_roll = lerpf(_vis_roll, surf_roll, lp)
+	_vis_yaw = lerpf(_vis_yaw, surf_yaw, lp)
+	var sd := deg_to_rad(17.0)
+	for pair in [[_stab_r, 1.0], [_stab_l, -1.0]]:
+		var tail: Node3D = pair[0]
+		if not is_instance_valid(tail):
+			continue
+		if tail.has_meta("hinge"):
+			# an elevator on a fixed tailplane: both together, for pitch only,
+			# about its own hinge line
+			tail.transform.basis = Basis(tail.get_meta("hinge") as Vector3,
+				deg_to_rad(22.0) * clampf(_vis_pitch, -1.0, 1.0))
+		else:
+			tail.rotation.x = sd * clampf(_vis_pitch + _vis_roll * 0.45 * float(pair[1]), -1.0, 1.0)
+	for cnd in _canards:
+		if is_instance_valid(cnd):
+			cnd.rotation.x = deg_to_rad(-14.0) * _vis_pitch
+	var fd := deg_to_rad(34.0) * flap_anim
+	for f in _flaps:
+		_deflect(f, fd)
+	for a in _ailerons:
+		_deflect(a["node"], fd * 0.35 - deg_to_rad(21.0) * _vis_roll * float(a["side"]))
+	# split rudders double as the speedbrake: trailing edges swing inboard
+	for r in _rudders:
+		var side := float(r.get_meta("side", 1.0))
+		_deflect(r, deg_to_rad(23.0) * _vis_yaw - side * deg_to_rad(30.0) * air_anim)
+	# a big fan is slow to turn over and never quite stops in the wind
+	_fan_spin = fposmod(_fan_spin + delta * (2.0 + power * 34.0 if power > 0.01 or not on_ground else 0.0), TAU)
+	for fan in _model.get("fans", []):
+		if is_instance_valid(fan):
+			(fan as Node3D).rotation.z = _fan_spin
+	# wheels spin up with ground speed and keep turning after lift-off
+	if on_ground and not _wheels.is_empty():
+		_wheel_spin += linear_velocity.dot(-global_transform.basis.z) / maxf(float(_wheels[0]["r"]), 0.1) * delta
+	var turned := Basis(Vector3(1, 0, 0), _wheel_spin) * Basis(Vector3(0, 0, 1), PI * 0.5)
+	for w in _wheels:
+		(w["node"] as Node3D).transform.basis = turned
 
 # --------------------------------------------------------------------------
 ## Wingtip vortices, the transonic vapour cone and low-level speed streaks.
@@ -974,6 +992,7 @@ var _nav: Array = []
 ## The lamps themselves, so switching the navigation lights off puts out
 ## something you can see as well as something that lights the skin.
 var _nav_bulbs: Array = []
+static var _tail_bulb: SphereMesh = null
 var _burn_lights: Array = []
 var _flood: SpotLight3D = null
 var lights_on := false
@@ -1007,19 +1026,20 @@ func _build_lights() -> void:
 		if bool(e[2]):
 			continue
 		var b := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 0.13
-		sm.height = 0.26
-		sm.radial_segments = 8
-		sm.rings = 4
-		b.mesh = sm
-		var bm := StandardMaterial3D.new()
-		bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		bm.albedo_color = e[1]
-		bm.emission_enabled = true
-		bm.emission = e[1]
-		bm.emission_energy_multiplier = 3.0
-		sm.material = bm
+		if _tail_bulb == null:
+			_tail_bulb = SphereMesh.new()
+			_tail_bulb.radius = 0.13
+			_tail_bulb.height = 0.26
+			_tail_bulb.radial_segments = 8
+			_tail_bulb.rings = 4
+			var bm := StandardMaterial3D.new()
+			bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			bm.albedo_color = e[1]
+			bm.emission_enabled = true
+			bm.emission = e[1]
+			bm.emission_energy_multiplier = 3.0
+			_tail_bulb.material = bm
+		b.mesh = _tail_bulb
 		b.position = e[0]
 		b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(b)
@@ -1413,42 +1433,43 @@ func _build_aero_fx() -> void:
 
 	# Prandtl-Glauert vapour: only the grazing silhouette should glow, so the
 	# cone is shaded by a fresnel term instead of being additively flooded.
-	var st := MeshKit.begin()
-	MeshKit.cone(st, 0.35, 3.1, -2.6, 3.4, Vector3.ZERO, 18, false)
-	var sh := Shader.new()
-	sh.code = """
+	# One cone and one shader for every aeroplane, how thick it is each one's.
+	if _shock_mesh == null:
+		var st := MeshKit.begin()
+		MeshKit.cone(st, 0.35, 3.1, -2.6, 3.4, Vector3.ZERO, 18, false)
+		var sh := Shader.new()
+		sh.code = """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, shadows_disabled;
-uniform float amount : hint_range(0.0, 1.0) = 0.0;
+instance uniform float amount : hint_range(0.0, 1.0) = 0.0;
 void fragment() {
 	float f = 1.0 - abs(dot(normalize(NORMAL), normalize(VIEW)));
 	ALBEDO = vec3(0.82, 0.90, 1.0);
 	ALPHA = pow(f, 3.0) * amount;
 }
 """
-	_shock_shader = ShaderMaterial.new()
-	_shock_shader.shader = sh
-	_shock_shader.set_shader_parameter("amount", 0.0)
-	var sm_mesh: ArrayMesh = MeshKit.finish(st, _shock_shader)
-	_shock = MeshKit.mi(sm_mesh, "ShockCone")
+		var air := ShaderMaterial.new()
+		air.shader = sh
+		_shock_mesh = MeshKit.finish(st, air)
+	_shock = MeshKit.mi(_shock_mesh, "ShockCone")
 	_shock.position = Vector3(0, 0, 1.2)
 	_shock.visible = false
 	_shock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_model["root"].add_child(_shock)
+	(_model["far"] as FarModel).keep[_shock] = true
 
-	_streaks = Effects.ember_particles(Color(0.92, 0.95, 1.0), 0.35, 90)
+	_streaks = Puffs.new()
+	_streaks.look = &"streak"
+	_streaks.tint = Color(0.92, 0.95, 1.0)
+	_streaks.size = 2.4
+	_streaks.sizes = Vector2.ONE
+	_streaks.amount = 90
 	_streaks.lifetime = 1.4
-	_streaks.local_coords = false
-	_streaks.emitting = false
-	var sm: ParticleProcessMaterial = _streaks.process_material
-	sm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	sm.emission_box_extents = Vector3(34.0, 16.0, 34.0)
-	sm.gravity = Vector3.ZERO
-	sm.initial_velocity_min = 0.0
-	sm.initial_velocity_max = 0.0
-	sm.damping_min = 0.0
-	sm.damping_max = 0.0
-	_streaks.draw_pass_1.size = Vector2(0.25, 2.4)
+	_streaks.box = Vector3(34.0, 16.0, 34.0)
+	# hanging in the air, and just enough of a drift to lie along
+	_streaks.spread = 0.0
+	_streaks.speed = Vector2(0.01, 0.01)
+	_streaks.damping = Vector2.ZERO
 	add_child(_streaks)
 
 func _update_aero_fx() -> void:
@@ -1459,23 +1480,33 @@ func _update_aero_fx() -> void:
 	var alpha_v: float = clampf((rad_to_deg(absf(aoa)) - 9.0) / 14.0, 0.0, 1.0)
 	var vortex: float = clampf(maxf(pull, alpha_v * 0.8) * moist * q_norm, 0.0, 1.0)
 	for p in _vortex:
-		var g: GPUParticles3D = p
+		var g: Puffs = p
 		g.emitting = vortex > 0.05 and alive
-		g.amount_ratio = clampf(vortex, 0.05, 1.0)
+		if not g.emitting:
+			continue
+		# one line off the tip along the way it has come, and not along the way
+		# the nose points: each thread as long as it is to the next, and the
+		# less vapour there is the fainter, not the fewer
+		var v: float = linear_velocity.length()
+		g.size = maxf(3.2, v * g.lifetime / float(g.amount) * 1.3)
+		g.direction = g.global_basis.inverse() * (-linear_velocity / maxf(v, 1.0))
+		g.tint.a = clampf(vortex, 0.12, 1.0)
 
 	if _shock:
 		# a narrow window right around Mach 1, and only in damp low air
 		var m := clampf(1.0 - absf(mach - 1.0) / 0.055, 0.0, 1.0)
 		var a: float = m * 0.85 * moist
 		_shock.visible = a > 0.02 and alive
-		_shock_shader.set_shader_parameter("amount", a)
-		_shock.scale = Vector3.ONE * lerpf(0.75, 1.1, m)
+		if _shock.visible:
+			_shock.set_instance_shader_parameter(&"amount", a)
+			_shock.scale = Vector3.ONE * lerpf(0.75, 1.1, m)
 
 	if _streaks:
 		var fast: float = clampf((linear_velocity.length() - 150.0) / 230.0, 0.0, 1.0)
 		var low: float = clampf(1.0 - agl / 1200.0, 0.0, 1.0)
 		var amt: float = fast * low
-		_streaks.emitting = amt > 0.03 and alive
+		# (there to be flown through: from across a field they are specks)
+		_streaks.emitting = amt > 0.03 and alive and Effects.px(global_position, 2.4) > 3.0
 		_streaks.amount_ratio = clampf(amt, 0.03, 1.0)
 
 ## Rotate a control surface about its own hinge, preserving the rest frame.
@@ -1486,7 +1517,10 @@ func _deflect(node: Node3D, angle: float) -> void:
 	node.transform.basis = rest * Basis(Vector3(0, 1, 0), angle)
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
-	if ghost or not alive:
+	if ghost:
+		return
+	if not alive:
+		_tumble(state)
 		return
 	var _pf := Sim.prof_at()
 	refuel.keep_fine(state)
@@ -1494,6 +1528,35 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	if cat_state != "":
 		_catapult(state)
 	Sim.prof_end(&"air.forces", _pf)
+
+## A wreck: nothing holds it up, and end over end the whole of it is in the way of the air,
+## down to the speed it falls at. It was let go with no air on it at all, and went on for
+## miles as fast as it had been flying. Whatever is still burning pushes it whichever way it
+## happens to be pointing.
+const WRECK_CD := 0.35
+func _tumble(state: PhysicsDirectBodyState3D) -> void:
+	var v: Vector3 = _slowed(state.linear_velocity, state.transform.origin, state.step)
+	if power > 0.0:
+		v += _wreck_push(state.transform) * state.step
+	state.linear_velocity = v
+
+## What that gives it, in metres a second a second.
+func _wreck_push(xf: Transform3D) -> Vector3:
+	return -xf.basis.z * thrust_at(power, RHO0 * exp(-maxf(Sim.altitude(xf.origin), 0.0) / 8500.0)) / mass
+
+## What the engines push with, giving `p` of their power in air as thick as `rho`: newtons.
+func thrust_at(p: float, rho: float) -> float:
+	var t_mil: float = spec["thrust_mil"]
+	var thrust: float = t_mil * (p / 0.78) if p <= 0.78 \
+		else lerpf(t_mil, float(spec["thrust_ab"]), (p - 0.78) / 0.22)
+	return thrust * pow(clampf(rho / RHO0, 0.15, 1.0), 0.65) * _pen_thrust
+
+## `v` after `dt` of that at `at`.
+func _slowed(v: Vector3, at: Vector3, dt: float) -> Vector3:
+	var rho: float = RHO0 * exp(-maxf(Sim.altitude(at), 0.0) / 8500.0)
+	var k: float = 0.5 * rho * float(spec["wing_area"]) * WRECK_CD * last.drag / maxf(mass, 1.0)
+	# (worked out exactly for the step, so it cannot overshoot at any speed)
+	return v / (1.0 + k * v.length() * dt)
 
 # ---------------------------------------------------------------- catapults
 
@@ -1653,13 +1716,7 @@ func _forces(state: PhysicsDirectBodyState3D) -> void:
 	power = move_toward(power, demand if fuel > 0.0 else 0.0, state.step / spool)
 	var t_mil: float = spec["thrust_mil"]
 	var t_ab: float = spec["thrust_ab"]
-	var thrust := 0.0
-	if power <= 0.78:
-		thrust = t_mil * (power / 0.78)
-	else:
-		thrust = lerpf(t_mil, t_ab, (power - 0.78) / 0.22)
-	thrust *= pow(clampf(rho / RHO0, 0.15, 1.0), 0.65)
-	thrust *= _pen_thrust
+	var thrust: float = thrust_at(power, rho)
 	# Now that thrust is a real figure this is a real specific consumption:
 	# thrust in newtons times sfc gives kilograms a second.
 	const BURN_SCALE := 33800.0
@@ -2106,7 +2163,9 @@ func _register_touchdown(vel: Vector3, b: Basis) -> void:
 		"bank": rad_to_deg(atan2(b.x.y, b.y.y)),
 	}
 	last_touchdown = info
-	touched_down.emit(info)
+	# (one with nobody in it is nobody's landing)
+	if not abandoned:
+		touched_down.emit(info)
 	if vel.y < -7.0:
 		_damage(minf((-vel.y - 7.0) * 12.0, 100.0), "hard landing")
 
@@ -2456,7 +2515,7 @@ func fire_gun(world: Node) -> bool:
 	# do is done on the machine that fired them.
 	if ghost:
 		shot.harmless = true
-	Effects.muzzle_flash(world, muzzle, dir, 1.1)
+	Effects.muzzle_flash(world, muzzle, dir, 1.1, self)
 	# The one gun in the game you could not hear. The tank's coaxial, the
 	# gunship's battery and the man on foot all make a noise when they fire;
 	# an aeroplane's cannon put tracer and a muzzle flash out in silence.
@@ -2895,11 +2954,11 @@ func take_hit(amount: float, _from: Node = null) -> void:
 	# -- but not a rifle round's worth: a hole is not a wing gone
 	var chance: float = clampf(amount / 90.0, 0.0, 0.85) if amount >= 4.0 else 0.0
 	if amount > 55.0 or randf() < chance:
-		break_part(_pick_part())
+		break_part(a_part())
 	_damage(amount)
 
-## Parts still attached, most fragile first.
-func _pick_part() -> String:
+## One of the parts still on it, the most fragile first.
+func a_part() -> String:
 	var order := ["canard_l", "canard_r", "stab_l", "stab_r", "fin_l", "fin_r",
 		"canopy", "wing_l", "wing_r"]
 	var avail: Array = []
@@ -2936,6 +2995,8 @@ func break_part(id: String) -> void:
 	if not is_instance_valid(node):
 		return
 	lost[id] = true
+	# its far self has all its parts, and always will have
+	(_model["far"] as FarModel).hold()
 	var xf := node.global_transform
 	node.get_parent().remove_child(node)
 	# (`get_velocity`: a picture of somebody else's has no speed of its own)
@@ -2997,6 +3058,7 @@ func break_part(id: String) -> void:
 func _shed(node: Node3D) -> void:
 	if not is_instance_valid(node):
 		return
+	(_model["far"] as FarModel).hold()
 	var xf := node.global_transform
 	node.get_parent().remove_child(node)
 	AirframeDebris.throw(get_tree().current_scene, node, xf, global_position, get_velocity(),
@@ -3023,6 +3085,7 @@ func _report_part(id: String) -> void:
 ## ball twenty metres round that the wings did not fill; and a wingtip put
 ## into the ground in a bank was not noticed at all.
 var _frame_pts: Array = []
+var _frame_far := 0.0             # the furthest any of it is from the middle
 
 func _frame_points() -> Array:
 	if not _frame_pts.is_empty():
@@ -3059,6 +3122,7 @@ func _frame_points() -> Array:
 	var winged := false
 	for fp in _frame_pts:
 		winged = winged or String(fp[2]) != ""
+		_frame_far = maxf(_frame_far, (fp[0] as Vector3).length() + float(fp[4]))
 	if not winged:
 		# no wing to lose -- a helicopter's rotor, a missile carrier: the
 		# whole span round the middle, as it always was
@@ -3119,11 +3183,19 @@ var _scrape_fx := 0.0
 ## only a real blow into the ground is the end of the aircraft, or of a wing.
 func _hull_contacts(state: PhysicsDirectBodyState3D) -> int:
 	var xf := state.transform
+	var points: Array = _frame_points()
+	# None of it can be down where the ground under its middle is further off
+	# than any slope could make up over its own length -- unless there is a
+	# deck beside it, a ship's or a bridge's, for a wing to come down on. Asked
+	# whatever the height, an airliner at ten kilometres looked up the ground
+	# and every bridge under thirty points of itself every step.
+	if agl > _frame_far * 4.0 and not Sim.deck_near(xf.origin.x, xf.origin.z, _frame_far):
+		return 0
 	var com := xf.origin + xf.basis * center_of_mass
 	var hits := 0
 	var worst_slide := 0.0
 	var down := -xf.basis.y
-	for fp in _frame_points():
+	for fp in points:
 		if not bool(fp[3]):
 			continue
 		var part: String = fp[2]
@@ -3219,6 +3291,8 @@ var crew: Array = []
 ## Everyone at the controls is dead: the aeroplane flies on with nobody
 ## flying it until it hits something.
 var crew_dead := false
+## And how it does that, and how it comes down in the end.
+var last: LastFlight = null
 var _crew_shown := true
 var seat_empty := false
 ## The seats after the first: shown while anyone is aboard, not only while
@@ -3290,8 +3364,9 @@ func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 
 func _lose_crew(by: Node) -> void:
 	crew_dead = true
-	assist = false
 	ap_mode = ""
+	last = LastFlight.new(self)
+	last.lose_hands()
 	if Sim.debug_weapons:
 		print("[crew] %s: nobody left at the controls (by %s)" % [name, str(by.name) if is_instance_valid(by) else "-"])
 	if not _died_sent:
@@ -3309,13 +3384,63 @@ func emp_kill(by: Node = null) -> void:
 	throttle = 0.0
 	_lose_crew(by)
 
-## Nobody flying it: the stick goes where a slumped man puts it, a little
-## forward and drifting into a bank, and nothing else changes.
+## Its pilot has gone out of it in his seat (`Crew.eject`), and it is none the
+## worse for that but for the canopy and the seat.
+var abandoned := false
+var _left_t := 0.0
+## Which way it rolls off once there is nobody to stop it.
+var _left_side := 1.0
+
+## Left by its pilot. The canopy goes and the seat comes out of it, which is
+## handed back for him to ride (null: it has none), and it flies on with a free
+## stick and nobody aboard until it meets the ground. It used to blow up under
+## him.
+func abandon() -> Node3D:
+	if not alive or abandoned:
+		return null
+	abandoned = true
+	crew_dead = true
+	ap_mode = ""
+	auto_level = false
+	_left_side = 1.0 if randf() < 0.5 else -1.0
+	if "active" in self:
+		set(&"active", false)
+	if "hover_hold" in self:
+		set(&"hover_hold", false)
+	# (what is asked of the player's own is not asked of this any more)
+	remove_from_group("player")
+	break_part("canopy")
+	var seat: Node3D = null
+	var fittings: Array = _model.get("cockpit_parts", [])
+	for n in fittings:
+		if is_instance_valid(n) and String((n as Node).name).begins_with("Seat"):
+			seat = n
+	if seat != null:
+		(_model["far"] as FarModel).hold()
+		fittings.erase(seat)
+		seat.get_parent().remove_child(seat)
+	# it is lost to him from here, whatever it does next
+	if not ghost and not _died_sent:
+		_died_sent = true
+		died.emit(self)
+	return seat
+
+## Nobody flying it: it goes as a dead man has it (`LastFlight`), or as its pilot left it
+## when he got out.
 func _limp(delta: float) -> void:
-	in_pitch = move_toward(in_pitch, -0.22, delta * 0.4)
-	in_roll = move_toward(in_roll, 0.18, delta * 0.2)
-	in_yaw = move_toward(in_yaw, 0.0, delta)
-	wheel_brake = false
+	if abandoned and not bool(spec.get("rotary", false)):
+		# A free stick, and the flight computers still in: on the way it was
+		# going, a hair out of trim, more and more as nobody puts it right.
+		_left_t += delta
+		var out: float = 0.004 * (1.0 + _left_t * 0.05)
+		in_pitch = move_toward(in_pitch, -out * 0.5, delta * 2.0)
+		in_roll = move_toward(in_roll, out * _left_side, delta * 2.0)
+		in_yaw = move_toward(in_yaw, 0.0, delta * 2.0)
+		return
+	if last == null:
+		last = LastFlight.new(self)
+		last.lose_hands()
+	last.fly(delta)
 
 ## What a shooter should lead. For a ghost the rigid body's own velocity is
 ## whatever the physics server derived from the last teleport, which is noise;
@@ -3325,6 +3450,26 @@ func get_velocity() -> Vector3:
 		return get_meta("net_vel", Vector3.ZERO)
 	return linear_velocity
 
+## What goes out on it as it comes apart: its lights, and the vapour off its wings. A wreck's
+## moving parts are not worked any more, so what was on at that moment stayed on -- the
+## reheat too, which burned at full stretch all the way to the ground (`LastFlight.fall`).
+func put_out() -> void:
+	set_nav_lights(false)
+	_update_aero_fx()
+	draw_engines(0.0)
+
+## Where the fire comes out of it, its z the way it goes: the tail end of an engine, or the
+## exhausts over the back of a helicopter.
+func tail_pipe() -> Transform3D:
+	var at := Transform3D(global_basis.orthonormalized(), global_position)
+	if not _ab.is_empty() and is_instance_valid(_ab[0]):
+		at.origin = (_ab[0] as Node3D).global_position
+	elif bool(spec.get("rotary", false)):
+		at.origin = to_global(Vector3(0.0, bounds.end.y * 0.6, 0.0))
+	else:
+		at.origin = to_global(Vector3(0.0, 0.0, bounds.end.z * 0.8))
+	return at
+
 ## Everything a destroyed aeroplane *looks* like, with none of the consequences.
 ## A ghost of somebody else's aircraft has to come apart and burn on this screen
 ## too — otherwise a jet you have just shot down goes still and stays whole —
@@ -3333,10 +3478,11 @@ func get_velocity() -> Vector3:
 func wreck_visuals() -> void:
 	spill_hold()
 	Effects.explosion(get_tree().current_scene, global_position, 14.0)
-	for i in randi_range(2, 4):
-		break_part(_pick_part())
-	angular_velocity = Vector3(randf_range(-2.5, 2.5), randf_range(-2.0, 2.0),
-		randf_range(-3.5, 3.5))
+	# (one or two of them now, and the others on the way down)
+	for i in randi_range(1, 2):
+		break_part(a_part())
+	last = LastFlight.new(self)
+	last.break_up()
 	var burn_trail := Effects.trail_particles(Color(0.35, 0.33, 0.32), 4.0, 40)
 	burn_trail.lifetime = 3.2
 	burn_trail.emitting = true

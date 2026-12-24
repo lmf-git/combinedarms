@@ -60,16 +60,7 @@ func _enter_tree() -> void:
 	var base: float = from.y
 	# How far forward of its release a bomb lands from this height and speed,
 	# flown in the model the bombs fly.
-	var p := Vector3(0.0, base + height, 0.0)
-	var v := Vector3(0.0, 0.0, -speed)
-	var flown := 0.0
-	var t := 0.0
-	while p.y > base and t < 60.0:
-		v = Ballistics.step(p, v, CarpetBomb.drag_for(payload), 1.0 / 120.0, flown)
-		p += v / 120.0
-		flown += v.length() / 120.0
-		t += 1.0 / 120.0
-	var lead: float = -p.z
+	var lead: float = Sim.native.air_carry(base, height, speed, CarpetBomb.drag_for(payload), Ballistics.spin())
 	_start = from - _dir * (lead + run_in)
 	_start.y = base + height
 	for i in bombs:
@@ -89,15 +80,19 @@ func _enter_tree() -> void:
 	reset_physics_interpolation()
 	Sfx.play_at(get_parent(), "roar", _start, 10.0, 0.8 if spec_id == "b2" else 1.2, 9000.0)
 
-## One of the aircraft flying it, loaded for the job and flying it with the
-## doors open and the load showing. The B-2 as it is set out carries a B83
-## and a B61 in its bays; a strike jet is set out for air to air.
-func _airframe() -> Node3D:
-	var spec: Dictionary = JetSpec.get_spec(spec_id).duplicate(true)
+## `id`, loaded for the job: `with` on every station it has. The B-2 as it is
+## set out carries a B83 and a B61 in its bays; a strike jet is set out for air
+## to air.
+static func loaded(id: String, with: String) -> Dictionary:
+	var spec: Dictionary = JetSpec.get_spec(id).duplicate(true)
 	for bay in spec.get("bays", []):
-		var st: Array = bay["stations"]
-		for i in st.size():
-			st[i]["weapon"] = load_weapon
+		for st: Dictionary in bay["stations"]:
+			st["weapon"] = with
+	return spec
+
+## One of the aircraft flying it, with the doors open and the load showing.
+func _airframe() -> Node3D:
+	var spec: Dictionary = loaded(spec_id, load_weapon)
 	var m: Dictionary = JetFactory.build(spec)
 	var root: Node3D = m["root"]
 	for g in m["gear"]:

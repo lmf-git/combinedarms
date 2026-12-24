@@ -302,7 +302,8 @@ func _new_life(rec: Dictionary = {}) -> void:
 	elif lives > 1:
 		Sim.report("back on the road with a car and a pistol — life %d" % lives, Sim.Ev.INFO)
 
-## Whether a kept kit is one this build of the game can carry.
+## Whether a kept kit is one this build of the game can carry; and if it is from an
+## older one, brought up to it.
 func _kit_ok(k: Variant) -> bool:
 	if not (k is Dictionary):
 		return false
@@ -310,8 +311,15 @@ func _kit_ok(k: Variant) -> bool:
 	for key in ["slots", "slot", "rounds", "spare", "health"]:
 		if not d.has(key):
 			return false
-	if (d["rounds"] as Array).size() != Firearm.KIT.size() or (d["spare"] as Array).size() != Firearm.KIT.size():
-		return false
+	# Weapons are only ever added at the end of the table, so a kit kept before the last
+	# of them were is right in all it has, and short by those: none of them. It was
+	# turned down for that, and the man came back with a pistol.
+	for key in ["rounds", "spare"]:
+		var n: Array = d[key]
+		if n.size() > Firearm.KIT.size():
+			return false
+		while n.size() < Firearm.KIT.size():
+			n.append(0)
 	if (d["slots"] as Array).is_empty():
 		return false
 	for s in d["slots"]:
@@ -392,7 +400,7 @@ func unstow(w: Walker) -> void:
 	w.side = 0
 	w.regen = false
 	w.grenades = 0
-	w.flashes = 0
+	w.lobs = 0
 	w.equip_n = 0
 	if kit.is_empty():
 		return
@@ -583,7 +591,7 @@ func cell_info(c: Vector2i) -> Dictionary:
 		cap = roundi(lerpf(2.0, lerpf(6.0, 14.0, size), town) * r.randf_range(0.75, 1.25))
 		kind = "town"
 	else:
-		var road: bool = Sim.roads != null and Sim.roads.road_distance(mid.x, mid.z) < CELL * 0.5
+		var road: bool = Sim.roads != null and Sim.roads.road_distance(mid.x, mid.z, CELL) < CELL * 0.5
 		cap = r.randi_range(1, 3) if road else (1 if r.randf() < 0.45 else 0)
 		kind = "road" if road else "country"
 	# where the people were made to stay: the airfields' aprons and hangars,

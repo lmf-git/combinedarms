@@ -50,6 +50,12 @@ const RISE := 1.7
 var _ticks := 0
 var _check := 0
 var _owner_town: Node = null
+## What has changed near it that it has not looked at yet, as rectangles of
+## ground (`ground_moved`), and how far through the field's own changes it has
+## read (`Obstacles.edits`) and the bridges' (`RoadNet.cut_gen`).
+var _moved: Array[Rect2] = []
+var _seen := -1
+var _cuts := -1
 
 static func make(parent: Node, town: Node) -> FallenRubble:
 	var r := FallenRubble.new()
@@ -177,9 +183,14 @@ func _solid(p: Array) -> void:
 
 ## All of a piece's blocks out of the field.
 func _unsolid(id: int) -> void:
-	Obstacles.remove(id)
+	for k in _blocks_of(id):
+		Obstacles.remove(k)
+
+func _blocks_of(id: int) -> PackedInt32Array:
+	var ids := PackedInt32Array([id])
 	for k in _more.get(id, []):
-		Obstacles.remove(int(k))
+		ids.append(int(k))
+	return ids
 
 ## The highest thing under a piece's footprint, it not counted.
 ## `low`: a slab of a tower being laid. What it came down on is still on its
@@ -188,8 +199,8 @@ func _unsolid(id: int) -> void:
 const LIE_LOW := 6.0
 
 func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int, low := false) -> float:
-	if own >= 0:
-		_unsolid(own)
+	var ids := _blocks_of(own) if own >= 0 else PackedInt32Array()
+	var was := Obstacles.hush(ids)
 	var b := Basis(Vector3.UP, yaw)
 	var top := -INF
 	for u in [-0.4, 0.0, 0.4]:
@@ -197,6 +208,7 @@ func _rest_y(at: Vector3, size: Vector3, yaw: float, own: int, low := false) -> 
 			var q: Vector3 = at + b * Vector3(size.x * float(u), 0.0, size.z * float(v))
 			var g: float = Sim.height_at(q.x, q.z)
 			top = maxf(top, maxf(g, Obstacles.floor_under(q.x, q.z, (g + LIE_LOW) if low else (at.y + (size.y * 0.5 if rock else size.y + 60.0)))))
+	Obstacles.unhush(ids, was)
 	return top - 0.25
 
 ## A blast of reach `r` at `pos`: every fall's pieces it reaches cut up and the
@@ -268,9 +280,76 @@ func _dist(p: Array, pos: Vector3) -> float:
 		clampf(lp.z, -sz.z * 0.5, sz.z * 0.5))
 	return lp.distance_to(q)
 
+## The ground has gone down within `reach` of `at` (`Craters.dig`): whatever
+## lies there may have lost what it was lying on.
+static func ground_moved(at: Vector3, reach: float) -> void:
+	for f in live:
+		if is_instance_valid(f):
+			(f as FallenRubble)._moved.append(Rect2(at.x - reach, at.z - reach, reach * 2.0, reach * 2.0))
+
+## Whatever has lost what it lay on, down onto what is under it now: only what
+## lies where something has changed since this last looked. It was every piece
+## of it, twice a second for as long as it lay there, each taken out of the
+## field and put back whether it had moved or not -- a tenth of a second at a
+## time for a tower's worth. And each putting back was a change to the field,
+## so the men's routes round it were surveyed again as often (`CqbMatch.
+## _refresh_routes`, `Nav._sync`), and each was filed in its squares once more,
+## until a round flown past it was tested against the same slab a thousand times.
+func _settle_changed() -> void:
+	var cut: bool = _cuts != Sim.roads.cut_gen
+	_cuts = Sim.roads.cut_gen
+	if _seen == Obstacles.edit_count() and _moved.is_empty() and not cut:
+		return
+	var seen: int = _seen
+	var moved := _moved
+	_seen = Obstacles.edit_count()
+	_moved = []
+	if pieces.is_empty():
+		return
+	if seen < Obstacles.edit_base or cut:
+		# just laid, fallen behind, or a bridge down: all of it
+		_resettle()
+		return
+	var all := _under(pieces[0])
+	for p in pieces:
+		all = all.merge(_under(p))
+	# the squares of ground, under any of it, where something is not as it was
+	var touched := {}
+	for k in range(seen - Obstacles.edit_base, Obstacles.edits.size()):
+		_touch(touched, Obstacles.edits[k], all)
+	for m in moved:
+		_touch(touched, m, all)
+	if not touched.is_empty():
+		_resettle(Vector3.ZERO, INF, touched)
+
+## The ground a piece may lie over, whichever way it is turned.
+static func _under(p: Array) -> Rect2:
+	var foot: Vector3 = p[0]
+	var r: float = Vector2((p[1] as Vector3).x, (p[1] as Vector3).z).length() * 0.5
+	return Rect2(foot.x - r, foot.z - r, r * 2.0, r * 2.0)
+
+## The side of a square of ground, metres.
+const LOOK := 8.0
+
+static func _touch(squares: Dictionary, what: Rect2, within: Rect2) -> void:
+	if not what.intersects(within, true):
+		return
+	var r: Rect2 = what.intersection(within)
+	for j in range(floori(r.position.y / LOOK), floori(r.end.y / LOOK) + 1):
+		for i in range(floori(r.position.x / LOOK), floori(r.end.x / LOOK) + 1):
+			squares[Vector2i(i, j)] = true
+
+static func _touched(squares: Dictionary, r: Rect2) -> bool:
+	for j in range(floori(r.position.y / LOOK), floori(r.end.y / LOOK) + 1):
+		for i in range(floori(r.position.x / LOOK), floori(r.end.x / LOOK) + 1):
+			if squares.has(Vector2i(i, j)):
+				return true
+	return false
+
 ## Each piece down onto whatever is under it now, lowest first, so a pile
-## comes down in order. Only those within `reach` of `about`.
-func _resettle(about := Vector3.ZERO, reach := INF) -> void:
+## comes down in order. Only those within `reach` of `about`, and only those over
+## any of the squares of ground `on`, if it is given any.
+func _resettle(about := Vector3.ZERO, reach := INF, on := {}) -> void:
 	var loose: Array = []
 	pieces.sort_custom(func(a: Array, b: Array) -> bool: return (a[0] as Vector3).y < (b[0] as Vector3).y)
 	for p in pieces:
@@ -278,9 +357,13 @@ func _resettle(about := Vector3.ZERO, reach := INF) -> void:
 		var sz: Vector3 = p[1]
 		if Vector2(foot.x - about.x, foot.z - about.z).length() > reach + maxf(sz.x, sz.z) * 0.5:
 			continue
+		if not on.is_empty() and not _touched(on, _under(p)):
+			continue
 		var y: float = _rest_y(foot, sz, float(p[2]), int(p[3]))
 		if rock and y < foot.y - 0.3:
-			# nothing under it: it falls, and rolls where it will
+			# nothing under it: it falls, and rolls where it will, and what
+			# was lying on it finds nothing there
+			_unsolid(int(p[3]))
 			loose.append(p)
 			continue
 		if y < foot.y - 0.3:
@@ -579,10 +662,10 @@ func _physics_process(delta: float) -> void:
 		_draw_flying()
 	_ticks += 1
 	_check += 1
-	# what lost what it lay on drops, a couple of times a second
+	# what lost what it lay on drops, a few times a second
 	if _check >= 30:
 		_check = 0
-		_resettle()
+		_settle_changed()
 	if _ticks >= SLUMP_TICKS and not rock:
 		_ticks = 0
 		if _stirred > 0:

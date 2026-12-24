@@ -129,7 +129,6 @@ func publish() -> void:
 	var pos := PackedVector3Array()
 	var ang := PackedFloat32Array()
 	var flags := PackedByteArray()
-	# rounds fired, main gun in the low half and machine gun in the high
 	var fire := PackedInt32Array()
 	for key in now:
 		var n: Node3D = now[key]
@@ -143,32 +142,13 @@ func publish() -> void:
 			nname.append(String(n.get("callsign")) if n is Soldier else String(n.name))
 		keys.append(key)
 		pos.append(n.global_position)
-		var f := 0
-		if n is Soldier:
-			var s := n as Soldier
-			ang.append(s.yaw)
-			ang.append(s.pitch)
-			ang.append(float(s.shots % 256))
-			f = 1 | (2 if s.crouching else 0) | (4 if s.state == Soldier.FIGHT else 0)
-		elif n is Tank:
-			var t := n as Tank
-			ang.append(t.rotation.y)
-			ang.append(t.turret_yaw)
-			ang.append(t.turret_pitch)
-			f = 1 if t.alive else 0
-			fire.resize(keys.size())
-			fire[keys.size() - 1] = (t.shots_main & 0xFFFF) | ((t.shots_coax & 0x7FFF) << 16)
-		else:
-			var sh := n as Ship
-			ang.append(sh.heading)
-			ang.append(sh.health)
-			ang.append(sh.sink_fraction() if sh.is_sinking() else 0.0)
-			f = (1 if sh.alive else 0) | (2 if sh.is_sinking() else 0)
-		flags.append(f)
+		var st: Array = _state_of(n)
+		ang.append_array([float(st[0]), float(st[1]), float(st[2])])
+		flags.append(int(st[3]))
+		fire.append(int(st[4]))
 	if nk.size() > 0:
 		rpc("net_units_roster", nk, nkind, nteam, nname)
 	if keys.size() > 0:
-		fire.resize(keys.size())
 		rpc("net_units", keys, pos, ang, flags, fire)
 
 @rpc("authority", "call_remote", "reliable")
@@ -263,6 +243,8 @@ func net_units(keys: PackedInt32Array, pos: PackedVector3Array, ang: PackedFloat
 			var shots := int(a2)
 			var was: int = int(_shots.get(keys[i], shots))
 			_shots[keys[i]] = shots
+			if i < fire.size() and fire[i] > 0:
+				s.ghost_hands(fire[i] - 1)
 			if shots != was and not first:
 				s.ghost_shot()
 		elif u is Tank:
@@ -376,12 +358,15 @@ func net_credit(victim: String, head: bool) -> void:
 	if fight != null and is_instance_valid(fight):
 		fight.credit_kill(victim, head)
 
-## One unit's state for the wire: [yaw-ish, pitch-ish, third, flags, fire].
+## One unit's state for the wire: [yaw-ish, pitch-ish, third, flags, fire] -- the last
+## for a vehicle the rounds it has fired, main gun in the low half and machine gun in the
+## high; for a man what is in his hands, one more than its place in `Firearm.KIT`.
 func _state_of(n: Node3D) -> Array:
 	if n is Soldier:
 		var s := n as Soldier
+		var hands: int = Firearm.index_of(String(s.body.gun["id"])) + 1 if s.body.has_gun() else 0
 		return [s.yaw, s.pitch, float(s.shots % 256),
-			1 | (2 if s.crouching else 0) | (4 if s.state == Soldier.FIGHT else 0), 0]
+			1 | (2 if s.crouching else 0) | (4 if s.state == Soldier.FIGHT else 0), hands]
 	if n is Tank:
 		var t := n as Tank
 		return [t.rotation.y, t.turret_yaw, t.turret_pitch, 1 if t.alive else 0,
@@ -452,9 +437,7 @@ func _publish_near() -> void:
 			var st: Array = _state_of(n)
 			keys.append(key)
 			pos.append(n.global_position)
-			ang.append(float(st[0]))
-			ang.append(float(st[1]))
-			ang.append(float(st[2]))
+			ang.append_array([float(st[0]), float(st[1]), float(st[2])])
 			flags.append(int(st[3]))
 			fire.append(int(st[4]))
 		if nk.size() > 0:

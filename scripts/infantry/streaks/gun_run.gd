@@ -161,4 +161,4 @@ func _streak(a: Vector3, b: Vector3) -> void:
 	streak_mi.global_position = along_ab
 	streak_mi.look_at(b, Vector3.UP if absf((b - a).normalized().y) < 0.98 else Vector3.FORWARD)
 	streak_mi.scale = Vector3(1.0, 1.0, lenv)
-	get_tree().create_timer(0.07).timeout.connect(streak_mi.queue_free)
+	get_tree().create_timer(0.07, true, true).timeout.connect(streak_mi.queue_free)

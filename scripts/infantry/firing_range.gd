@@ -83,6 +83,8 @@ static func site_near(centre: Vector3, town_r := 0.0, towns: Array = []) -> Arra
 			far.y = Sim.height_at(far.x, far.z) + 1.2
 			var look: Vector3 = (far - eye).normalized()
 			var clear: float = Firearm.sight_range(eye, look, 335.0)
+			if not _rock_free(p, d, eye):
+				continue
 			var score: float = minf(clear, 315.0) / 315.0
 			# and how many of the long boards can find somewhere to stand
 			if clear >= 313.0:
@@ -103,6 +105,24 @@ static func site_near(centre: Vector3, town_r := 0.0, towns: Array = []) -> Arra
 			if score >= 5.0:
 				return [p, d]
 	return best
+
+## None of the country's rock between the line and the boards of the short lane, nor in front of
+## the men beside it. (It is only solid round whoever is near it, and nobody is yet.)
+static func _rock_free(at: Vector3, fwd: Vector3, eye: Vector3) -> bool:
+	var right: Vector3 = fwd.cross(Vector3.UP).normalized()
+	var spots: Array = []
+	for i in DISTANCES.size():
+		if DISTANCES[i] < 400.0:
+			spots.append([DISTANCES[i], float(STAGGER[i])])
+	for far: float in BODY_AT:
+		spots.append([far, BODY_LANE])
+		spots.append([far, BODY_LANE + 2.2 * float(BODY_KINDS.size() - 1)])
+	for s: Array in spots:
+		var q: Vector3 = at + fwd * float(s[0]) + right * float(s[1])
+		q.y = Sim.height_at(q.x, q.z) + 1.0
+		if not Crags.clear(eye, q):
+			return false
+	return true
 
 ## Somewhere a board or a man can stand on the range: dry, outside every town
 ## in `towns` ({c, r}), and nowhere near a road bridge, its deck or its banks.
@@ -253,7 +273,7 @@ static func _arc_clear(eye: Vector3, at: Vector3) -> bool:
 		if q.y - 4.0 * peak * f * (1.0 - f) * 0.6 < Sim.height_at(q.x, q.z):
 			return false
 		if k % 4 == 0 or k == n:
-			if Obstacles.segment(prev, q) < 1.0:
+			if Obstacles.segment(prev, q) < 1.0 or not Crags.clear(prev, q):
 				return false
 			prev = q
 	return true

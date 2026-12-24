@@ -102,6 +102,21 @@ func _begin_traverse(dir_in: Vector3, auto: bool) -> bool:
 				w.vel = dir * (reach / _trav_span)
 				Sfx.play_at(world, "cloth", feet, -9.0, 0.8, 40.0)
 				return true
+		# The parapet of a bridge has nothing the other side of it to come down
+		# on. Over it all the same, if he asked to be: and then he falls.
+		if not auto and Obstacles.is_rail(id):
+			for step in 9:
+				var over: Vector3 = feet + dir * (face + 0.7 + step * 0.25)
+				if Obstacles.blocks(over, Walker.BODY_R) >= 0 or w._in_deck(over):
+					continue
+				_trav_low = false
+				w._trav = "vault"
+				_trav_b = over
+				_trav_span = 0.42 + over.distance_to(feet) * 0.09
+				_trav_t = 0.0
+				w.vel = dir * (over.distance_to(feet) / _trav_span)
+				Sfx.play_at(world, "cloth", feet, -9.0, 0.8, 40.0)
+				return true
 	if auto:
 		return false
 	# Onto it. There has to be somewhere to stand once he is up.

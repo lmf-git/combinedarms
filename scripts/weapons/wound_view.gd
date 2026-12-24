@@ -105,6 +105,9 @@ static func show_hit(parent: Node, fig: Pilot, k: float) -> WoundView:
 ## `src`, when given, is whose they are: followed as he moves (`_follow`).
 static func show_path(parent: Node, path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float,
 		src: Node = null) -> WoundView:
+	# where it breaks his skin, and not where it met the plain shapes he is hit by
+	if src != null and src.has_method("skin_met"):
+		entry = src.call("skin_met", entry, dir.normalized())
 	var v := WoundView.new()
 	v.name = "WoundView"
 	v.top_level = true
@@ -113,6 +116,9 @@ static func show_path(parent: Node, path: Array, entry: Vector3, dir: Vector3, f
 	v._frames0 = frs
 	v._build(path, entry, dir, frs, k)
 	v._pin(entry)
+	# onto him as he is drawn from the first frame: the round is traced through
+	# him as the last tick had him, a step off that
+	v._follow()
 	return v
 
 var _frames0: Array = []
@@ -191,10 +197,15 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 	_entry = entry
 	_dir = dir.normalized()
 	_k = k
-	_end = entry + _dir * 0.30
+	# out of the last thing it is in -- not the last it goes into: a lung is
+	# entered before a rib at the back of it and left after
+	var through := 0.30
 	if not path.is_empty():
-		_end = path[path.size() - 1][4]
-	_len = LEAD + entry.distance_to(_end) + TAIL
+		through = 0.0
+		for p in path:
+			through = maxf(through, ((p[4] as Vector3) - entry).dot(_dir))
+	_end = entry + _dir * through
+	_len = LEAD + through + TAIL
 	# his skeleton and organs round the wound, faint: every joint the line
 	# comes near
 	for fi in frs.size():
@@ -240,8 +251,8 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 		if not named.has(p[0]):
 			named[p[0]] = true
 			line = String(p[0]).to_upper() + ("  (bone)" if bool(p[13]) else "")
-		var at: float = LEAD + entry.distance_to(p[3] as Vector3)
-		var out_at: float = LEAD + entry.distance_to(p[4] as Vector3)
+		var at: float = LEAD + maxf(((p[3] as Vector3) - entry).dot(_dir), 0.0)
+		var out_at: float = LEAD + maxf(((p[4] as Vector3) - entry).dot(_dir), 0.0)
 		_lit.append([mi2, line, at, out_at, false, p])
 	# the line it has taken so far
 	_trail = MeshInstance3D.new()
@@ -333,6 +344,11 @@ func _light(e: Array) -> void:
 ## gets there and then ridden on.
 func ride_on(cam: ChaseCamera, real: Node3D = null) -> void:
 	if cam != null and is_instance_valid(_ride):
+		# On from where the round was last seen, if that is nearer him already than
+		# the ride starts: the view stepped back those few centimetres first.
+		if cam.weapon_cam == real and cam.settled():
+			_s = clampf(LEAD + (to_local(cam.ridden_at) - _entry).dot(_dir), 0.0, LEAD)
+			_place_ride()
 		cam.weapon_cam = _ride
 		cam.hold_next = HOLD
 		_cam = cam
@@ -341,14 +357,22 @@ func ride_on(cam: ChaseCamera, real: Node3D = null) -> void:
 			real.call("hold_still", true)
 
 ## Let the round go on, and the camera back onto it if it still has it.
+##
+## From where the ride has got to. The round was stopped in him, at the last
+## bone it met or where it went in if it met none, and he has moved since: gone
+## back to there, the view went from the far side of him to the middle or the
+## front of him, and out through him again.
 func _hand_back() -> bool:
 	if not is_instance_valid(_round) or _round.is_queued_for_deletion():
 		_round = null
 		return false
-	_round.call("hold_still", false)
 	var r: Node3D = _round
 	_round = null
+	r.call("hold_still", false)
 	if is_instance_valid(_cam) and (_cam.weapon_cam == _ride or _cam.weapon_cam == null):
+		if is_instance_valid(_ride):
+			r.global_position = _ride.global_position
+			r.reset_physics_interpolation()
 		_cam.hold_next = 0.0
 		_cam.weapon_cam = r
 		return true
@@ -489,9 +513,10 @@ func _process(delta: float) -> void:
 		var mi := e[0] as MeshInstance3D
 		if is_instance_valid(mi) and mi.visible:
 			mi.scale = (mi.get_meta("base") as Vector3) * pulse
-	if _s >= _len - TAIL and _round != null:
+	if _s >= _len - TAIL and is_instance_valid(_round):
 		# out the far side, and the round flies on: back onto it, at its
 		# calibre, from where it came out
+		_place_ride()
 		if _hand_back():
 			queue_free()
 			return

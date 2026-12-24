@@ -13,6 +13,10 @@ extends RefCounted
 ## tiers each built from few enough faces that a wood at a kilometre costs
 ## what the turnings did.
 
+## How soon they go to those coarser shapes, against the usual: each is let be two
+## pixels out where a wall is let be one. It is the ragged edge of a tree.
+const DETAIL := 0.5
+
 static var _cache := {}
 
 static func tree() -> ArrayMesh:
@@ -263,6 +267,11 @@ static func _rock_body(st: SurfaceTool, rng: RandomNumberGenerator, c: Vector3, 
 			if over > 0.0:
 				p -= n2 * over
 		v[i] = p
+	# A point's own shade, the same at every face it is a corner of: with one
+	# drawn afresh for each corner no two of them matched, so there was nothing
+	# to make a coarser shape from, and a rock two kilometres off was drawn with
+	# every one of its three hundred and twenty faces.
+	var shade := {}
 	var i3 := 0
 	while i3 + 2 < v.size():
 		var a: Vector3 = v[i3]
@@ -276,7 +285,9 @@ static func _rock_body(st: SurfaceTool, rng: RandomNumberGenerator, c: Vector3, 
 			var w: Vector3 = c + Vector3(q.x * r.x, q.y * r.y, q.z * r.z)
 			var hollow: float = clampf(q.length(), 0.6, 1.1)
 			var lichen: float = clampf((q.y - 0.3) * 1.5, 0.0, 1.0) * (0.5 + 0.5 * sin(q.x * 9.0 + q.z * 7.0))
-			var g: float = (0.62 + 0.45 * (hollow - 0.6)) * rng.randf_range(0.93, 1.05)
+			if not shade.has(q):
+				shade[q] = rng.randf_range(0.93, 1.05)
+			var g: float = (0.62 + 0.45 * (hollow - 0.6)) * float(shade[q])
 			if blocky > 0.0:
 				# its beds, lighter and darker up the face
 				g *= 0.88 + 0.12 * sin(q.y * 13.0 + sin(q.x * 3.0) * 1.5)

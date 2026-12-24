@@ -659,28 +659,7 @@ func _ground_hit(origin: Vector3, dir: Vector3) -> Vector3:
 	# submarine could not take a patch of ground at all.
 	if dir.y > 0.30:
 		return Vector3.INF
-	var t := 20.0
-	var prev := origin
-	while t < 30000.0:
-		var p := origin + dir * t
-		# The sea is a surface. Marching only against the height field put the
-		# spot on the seabed a couple of hundred metres down, so a bomb aimed at
-		# a ship dived past it looking for a mark that was underneath.
-		var sea_s: float = Sim.sea_at(p.x, p.z)
-		if p.y <= sea_s and Sim.height_at(p.x, p.z) < sea_s:
-			var f: float = (prev.y - sea_s) / maxf(prev.y - p.y, 0.001)
-			return prev.lerp(p, clampf(f, 0.0, 1.0))
-		if p.y <= Sim.height_at(p.x, p.z):
-			for i in 12:                       # bisect onto the surface
-				var mid := (prev + p) * 0.5
-				if mid.y <= Sim.height_at(mid.x, mid.z):
-					p = mid
-				else:
-					prev = mid
-			return p
-		prev = p
-		t += maxf(t * 0.06, 25.0)
-	return Vector3.INF
+	return Sim.ground_along(origin, dir, 30000.0, 20.0, 25.0, 0.06)
 
 ## Where the sensor head sits. A fixed 1.1 m below the origin is under the nose
 ## of a fighter and buried inside the fuselage of a gunship, which is why the

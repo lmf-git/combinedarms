@@ -21,6 +21,12 @@
 //! - `chunk`  one leaf of the terrain quadtree, meshed
 //! - `cloud`  the noise the weather layer is drawn from
 //! - `index`  cell keys, and the segment grid the world is indexed on
+//! - `drawn`  the ground as it is drawn, under a set of wheels
+//! - `solid`  what stands on it, as boxes, and what a line meets of them
+//! - `sculpt` bodies and faces near to, as one closed surface
+//! - `face`   a head as it is drawn from across a street
+//! - `shapes` a mesh put together out of a few simple shapes
+//! - `pool`   which threads any of it goes on
 //!
 //! What is left in this file is the boundary itself: the class the game calls
 //! through, the marshalling either side of it, and the slots a raster is baked
@@ -28,16 +34,27 @@
 
 mod chunk;
 mod cloud;
+mod decks;
+mod dips;
 mod discord;
+mod drawn;
+mod face;
 mod field;
-mod nav;
+mod flight;
 mod index;
+mod nav;
+mod panels;
+mod pieces;
+mod pool;
 mod raster;
 mod router;
 mod sculpt;
+mod shapes;
+mod solid;
 mod sphere;
 mod survey;
 mod tree;
+mod walls;
 mod world;
 
 use godot::prelude::*;
@@ -60,6 +77,11 @@ unsafe impl ExtensionLibrary for FlightNative {}
 /// report what the search actually cost.
 static LAST_NODES: AtomicUsize = AtomicUsize::new(0);
 static LAST_MS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many points of ground are sooner asked for one after another than handed
+/// to the pool (`pool::each`): a microsecond or so each, against some tens of
+/// them to wake it. What takes several samples a point has a share of it.
+const FEW: usize = 128;
 
 /// How far a road may wander before the connection is not worth making, as a
 /// multiple of the distance between the two places it joins.
@@ -90,8 +112,8 @@ fn slot(cell: &'static std::sync::OnceLock<Mutex<Bake>>) -> &'static Mutex<Bake>
     cell.get_or_init(|| Mutex::new(Bake::default()))
 }
 
-/// Start a bake if the slot is free, and say whether it was. The work runs on a
-/// thread of its own; nothing waits for it.
+/// Start a bake if the slot is free, and say whether it was. The work runs on
+/// the pictures' own pool; nothing waits for it.
 fn bake_start<F>(cell: &'static std::sync::OnceLock<Mutex<Bake>>, f: F) -> bool
 where
     F: FnOnce() -> Vec<u8> + Send + 'static,
@@ -104,7 +126,7 @@ where
         g.busy = true;
         g.done = false;
     }
-    std::thread::spawn(move || {
+    pool::pictures().spawn(move || {
         let buf = f();
         let mut g = slot(cell).lock().unwrap();
         g.data = buf;
@@ -287,14 +309,29 @@ impl Terra {
     /// and the heights come back in the same order.
     #[func]
     fn heights_at(&self, pts: PackedVector2Array) -> PackedFloat32Array {
-        let src: Vec<Vector2> = pts.as_slice().to_vec();
-        let out: Vec<f32> = src.par_iter().map(|p| natural(p.x, p.y)).collect();
+        let p = pts.as_slice();
+        let out = pool::each(p.len(), FEW, |k| natural(p[k].x, p[k].y));
         PackedFloat32Array::from(out.as_slice())
     }
 
     // ------------------------------------------------------ finished ground
 
     // ------------------------------------------------------------- the planet
+
+    /// What the ground is painted by, and what from, for a picture of it kept
+    /// on disk: the source here that decides how high it is and what colour
+    /// (`build.rs`), and everything the land has been made into (`world::print`).
+    #[func]
+    fn ground_print(&self) -> GString {
+        GString::from(format!("{}{:016x}", env!("PAINTERS"), world::print()).as_str())
+    }
+
+    /// The source here that the whole country comes out of, the roads and the
+    /// sky with it: what the world bake is good for as long as it is the same.
+    #[func]
+    fn makers(&self) -> GString {
+        GString::from(env!("MAKERS"))
+    }
 
     /// Put the chart somewhere on the planet. Everything asked for in `(x, z)`
     /// afterwards is measured east and south from here, along the ground.
@@ -341,6 +378,55 @@ impl Terra {
         sphere::ground_world_y(&c, x as f32, z as f32, flags as u32) as f64
     }
 
+    // The ground dug as it is: see dips.rs and `Craters`.
+
+    #[func]
+    fn craters_clear(&self) {
+        dips::clear();
+    }
+
+    /// Crater `i` as it is now.
+    #[func]
+    fn crater(&self, i: i64, x: f64, z: f64, r: f64, depth: f64) {
+        dips::set(i.max(0) as usize, [x, z, r, depth]);
+    }
+
+    /// What the craters do to the ground at (x, z).
+    #[func]
+    fn dip(&self, x: f64, z: f64) -> f64 {
+        dips::dip(x, z)
+    }
+
+    /// `ground_globe_flags` with the craters in it.
+    #[func]
+    fn land(&self, x: f64, z: f64, flags: i64) -> f64 {
+        dips::land(x, z, flags as u32)
+    }
+
+    /// How far along a line that ground is met, as a fraction of it, or 2.
+    #[func]
+    fn land_line(&self, from: Vector3, to: Vector3, flags: i64) -> f64 {
+        dips::line(from, to, flags as u32)
+    }
+
+    /// Which of the points `at` are within `reach` of `p`, leaving out those that
+    /// are on side `mine` (`sides`, one each, or none at all) -- but not `but`.
+    #[func]
+    fn within(&self, at: PackedVector3Array, sides: PackedInt32Array, mine: i64, p: Vector3, reach: f64,
+            but: i64) -> PackedInt32Array {
+        let (at, sides) = (at.as_slice(), sides.as_slice());
+        let near = reach * reach;
+        let mut out: Vec<i32> = Vec::new();
+        for (i, q) in at.iter().enumerate() {
+            if q.distance_squared_to(p) as f64 <= near
+                && (sides.get(i).is_none_or(|s| *s as i64 != mine) || i as i64 == but)
+            {
+                out.push(i as i32);
+            }
+        }
+        PackedInt32Array::from(out.as_slice())
+    }
+
     /// A square grid of it, which is what a terrain chunk asks for. Same shape
     /// as `grounds`, and parallel for the same reason.
     #[func]
@@ -372,12 +458,9 @@ impl Terra {
     #[func]
     fn planet_heights(&self, dirs: PackedVector3Array) -> PackedFloat32Array {
         let c = sphere::chart();
-        let src: Vec<Vector3> = dirs.to_vec();
-        let mut out = vec![0f32; src.len()];
-        out.par_iter_mut().enumerate().for_each(|(i, v)| {
-            let d = src[i];
-            *v = sphere::height([d.x, d.y, d.z], c.radius, G_ALL);
-        });
+        let d = dirs.as_slice();
+        let out = pool::each(d.len(), FEW,
+            |k| sphere::height([d[k].x, d[k].y, d[k].z], c.radius, G_ALL));
         PackedFloat32Array::from(out.as_slice())
     }
 
@@ -674,11 +757,9 @@ impl Terra {
     #[func]
     fn grounds_at_globe(&self, pts: PackedVector2Array) -> PackedFloat32Array {
         let c = sphere::chart();
-        let src: Vec<Vector2> = pts.to_vec();
-        let mut out = vec![0f32; src.len()];
-        out.par_iter_mut().enumerate().for_each(|(i, v)| {
-            *v = sphere::ground_world_y(&c, src[i].x, src[i].y, G_ALL);
-        });
+        let p = pts.as_slice();
+        let out = pool::each(p.len(), FEW,
+            |k| sphere::ground_world_y(&c, p[k].x, p[k].y, G_ALL));
         PackedFloat32Array::from(out.as_slice())
     }
 
@@ -914,11 +995,8 @@ impl Terra {
         let w = world();
         let c = corridor();
         let f = flags as u32;
-        let src: Vec<Vector2> = pts.as_slice().to_vec();
-        let out: Vec<f32> = src
-            .par_iter()
-            .map(|p| ground_at(w, c, p.x, p.y, f))
-            .collect();
+        let p = pts.as_slice();
+        let out = pool::each(p.len(), FEW, |k| ground_at(w, c, p[k].x, p[k].y, f));
         PackedFloat32Array::from(out.as_slice())
     }
 
@@ -945,12 +1023,9 @@ impl Terra {
         let g = world::Ground::now();
         let a = from.as_slice();
         let b = to.as_slice();
-        let n = a.len().min(b.len());
-        let mut out = vec![0u8; n];
-        out.par_iter_mut().enumerate().for_each(|(k, v)| {
-            *v = world::line_of_sight(&g, [a[k].x, a[k].y, a[k].z],
-                [b[k].x, b[k].y, b[k].z], skip) as u8;
-        });
+        let out = pool::each(a.len().min(b.len()), FEW / 32,
+            |k| world::line_of_sight(&g, [a[k].x, a[k].y, a[k].z],
+                [b[k].x, b[k].y, b[k].z], skip) as u8);
         PackedByteArray::from(out.as_slice())
     }
 
@@ -976,31 +1051,7 @@ impl Terra {
     #[func]
     fn wheel_ground(&self, pts: PackedVector3Array, radii: PackedFloat64Array)
             -> PackedFloat64Array {
-        const E: f32 = 3.0;
-        let g = world::Ground::now();
-        let p = pts.as_slice();
-        let r = radii.as_slice();
-        let mut out = vec![0f64; p.len() * 5];
-        for (k, w) in p.iter().enumerate() {
-            let h = g.height(w.x, w.z);
-            out[k * 5] = h;
-            if h + r.get(k).copied().unwrap_or(0.0) <= w.y as f64 {
-                continue;
-            }
-            // `Sim.normal_at`: the field's gradient over six metres, narrowed
-            // into a `Vector3` and normalised there, because that is what the
-            // script does with it.
-            let dx = (g.height(w.x - E, w.z) - g.height(w.x + E, w.z)) as f32;
-            let dz = (g.height(w.x, w.z - E) - g.height(w.x, w.z + E)) as f32;
-            let dy = 2.0 * E;
-            let len = (dx * dx + dy * dy + dz * dz).sqrt();
-            let inv = if len > 0.0 { 1.0 / len } else { 0.0 };
-            out[k * 5 + 1] = (dx * inv) as f64;
-            out[k * 5 + 2] = (dy * inv) as f64;
-            out[k * 5 + 3] = (dz * inv) as f64;
-            out[k * 5 + 4] = g.grip(w.x, w.z) as f64;
-        }
-        PackedFloat64Array::from(out.as_slice())
+        PackedFloat64Array::from(drawn::on_field(pts.as_slice(), radii.as_slice()).as_slice())
     }
 
     /// `wheel_ground` on the ground as it is drawn: the terrain mesh's own
@@ -1028,114 +1079,8 @@ impl Terra {
     #[func]
     fn drawn_wheel_ground(&self, pts: PackedVector3Array, radii: PackedFloat64Array,
             tree_eye: Vector3, cam: Vector3) -> PackedFloat64Array {
-        const E: f32 = 3.0;
-        // Mirrors `SPLIT_K` in the ground shader: a vertex starts towards the
-        // level above at SPLIT_K of its chunk's spans and is all the way there
-        // at twice that.
-        const SPLIT_K: f32 = 2.0;
-        let g = world::Ground::now();
-        let d = world::Ground::land().drawn();
-        let e = [tree_eye.x, tree_eye.y, tree_eye.z];
-        let p = pts.as_slice();
-        let r = radii.as_slice();
-        let mut out = vec![0f64; p.len() * 5];
-        // The level above's surface at a vertex of ours: its cells are two of
-        // ours, on a grid that lines up with ours, split on the same diagonal.
-        let parent = |vx: f32, vz: f32, cell: f32| -> f32 {
-            let big = cell * 2.0;
-            let x0 = (vx / big).floor() * big;
-            let z0 = (vz / big).floor() * big;
-            let tx = (vx - x0) / big;
-            let tz = (vz - z0) / big;
-            if tx < 1e-4 && tz < 1e-4 {
-                return d.world_y(vx, vz);
-            }
-            let h00 = d.world_y(x0, z0);
-            let h10 = d.world_y(x0 + big, z0);
-            let h11 = d.world_y(x0 + big, z0 + big);
-            let h01 = d.world_y(x0, z0 + big);
-            if tz <= tx {
-                h00 + (h10 - h00) * tx + (h11 - h10) * tz
-            } else {
-                h00 + (h11 - h01) * tx + (h01 - h00) * tz
-            }
-        };
-        for (k, w) in p.iter().enumerate() {
-            let rad = r.get(k).copied().unwrap_or(0.0);
-            let depth = if tree::in_root(w.x, w.z) && !g.on_deck(w.x, w.z) {
-                tree::depth_at(w.x, w.z, e)
-            } else {
-                0
-            };
-            if depth <= 0 {
-                // the field, as `wheel_ground`
-                let h = g.height(w.x, w.z);
-                out[k * 5] = h;
-                if h + rad <= w.y as f64 {
-                    continue;
-                }
-                let dx = (g.height(w.x - E, w.z) - g.height(w.x + E, w.z)) as f32;
-                let dz = (g.height(w.x, w.z - E) - g.height(w.x, w.z + E)) as f32;
-                let dy = 2.0 * E;
-                let len = (dx * dx + dy * dy + dz * dz).sqrt();
-                let inv = if len > 0.0 { 1.0 / len } else { 0.0 };
-                out[k * 5 + 1] = (dx * inv) as f64;
-                out[k * 5 + 2] = (dy * inv) as f64;
-                out[k * 5 + 3] = (dz * inv) as f64;
-                out[k * 5 + 4] = g.grip(w.x, w.z) as f64;
-                continue;
-            }
-            let cell = chunk::ROOT_SPAN / ((1u64 << depth) as f32 * chunk::CELLS as f32);
-            let span = cell * chunk::CELLS as f32;
-            let lo = SPLIT_K * span;
-            let x0 = (w.x / cell).floor() * cell;
-            let z0 = (w.z / cell).floor() * cell;
-            let tx = (w.x - x0) / cell;
-            let tz = (w.z - z0) / cell;
-            // the triangle's three corners, as (x, z) offsets in cells: the
-            // chunk splits each cell (0,0)-(1,1), as `surfaces_at` has it
-            let lower = tz <= tx;
-            let corners: [(f32, f32); 3] = if lower {
-                [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
-            } else {
-                [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-            };
-            let mut hv = [0f32; 3];
-            for (c, &(ox, oz)) in corners.iter().enumerate() {
-                let vx = x0 + ox * cell;
-                let vz = z0 + oz * cell;
-                let h = d.world_y(vx, vz);
-                // How far the shader has it blended towards the level above:
-                // from the vertex as the mesh holds it, which on the flat
-                // world is before the planet's curve is taken off (`at`, not
-                // `world_y`; on the planet they are the same).
-                let dxc = vx - cam.x;
-                let dyc = d.at(vx, vz) - cam.y;
-                let dzc = vz - cam.z;
-                let dist = (dxc * dxc + dyc * dyc + dzc * dzc).sqrt();
-                let m = ((dist - lo) / lo.max(1.0)).clamp(0.0, 1.0);
-                hv[c] = if m > 0.0 { h + m * (parent(vx, vz, cell) - h) } else { h };
-            }
-            // rise per cell across and along, on the morphed triangle
-            let (sx, sz) = if lower {
-                (hv[1] - hv[0], hv[2] - hv[1])
-            } else {
-                (hv[1] - hv[2], hv[2] - hv[0])
-            };
-            let h = (hv[0] + sx * tx + sz * tz) as f64;
-            out[k * 5] = h;
-            if h + rad <= w.y as f64 {
-                continue;
-            }
-            let nx = -sx / cell;
-            let nz = -sz / cell;
-            let len = (nx * nx + 1.0 + nz * nz).sqrt();
-            out[k * 5 + 1] = (nx / len) as f64;
-            out[k * 5 + 2] = (1.0 / len) as f64;
-            out[k * 5 + 3] = (nz / len) as f64;
-            out[k * 5 + 4] = g.grip(w.x, w.z) as f64;
-        }
-        PackedFloat64Array::from(out.as_slice())
+        PackedFloat64Array::from(
+            drawn::on_mesh(pts.as_slice(), radii.as_slice(), tree_eye, cam).as_slice())
     }
 
     /// The nearest point on any of a set of lines, for each of a set of points.
@@ -1155,11 +1100,11 @@ impl Terra {
             -> PackedVector2Array {
         let lines = lines.as_slice();
         let src = pts.as_slice();
-        let mut out = vec![Vector2::ZERO; src.len()];
-        out.par_iter_mut().enumerate().for_each(|(k, v)| {
+        let few = FEW * 32 / (lines.len() / 4).max(1);
+        let out = pool::each(src.len(), few, |k| {
             let p = src[k];
             let mut best = f32::INFINITY;
-            *v = p;
+            let mut at = p;
             for l in lines.chunks_exact(4) {
                 let (abx, abz) = (l[2] - l[0], l[3] - l[1]);
                 let dot = (p.x - l[0]) * abx + (p.y - l[1]) * abz;
@@ -1170,9 +1115,10 @@ impl Terra {
                 let d = (p - q).length();
                 if d < best {
                     best = d;
-                    *v = q;
+                    at = q;
                 }
             }
+            at
         });
         PackedVector2Array::from(out.as_slice())
     }
@@ -1197,10 +1143,8 @@ impl Terra {
         let g = world::Ground::now();
         let c = centres.as_slice();
         let r = radii.as_slice();
-        let mut out = vec![0f64; c.len()];
-        out.par_iter_mut().enumerate().for_each(|(k, v)| {
-            *v = world::roughness(&g, [c[k].x, c[k].y], *r.get(k).unwrap_or(&1.0));
-        });
+        let out = pool::each(c.len(), 1,
+            |k| world::roughness(&g, [c[k].x, c[k].y], *r.get(k).unwrap_or(&1.0)));
         PackedFloat64Array::from(out.as_slice())
     }
 
@@ -1212,21 +1156,19 @@ impl Terra {
         let w = world();
         let c = corridor();
         const E: f32 = 3.0;
-        let src: Vec<Vector2> = pts.as_slice().to_vec();
-        let out: Vec<f32> = src
-            .par_iter()
-            .map(|p| {
-                let hl = ground_at(w, c, p.x - E, p.y, G_ALL);
-                let hr = ground_at(w, c, p.x + E, p.y, G_ALL);
-                let hd = ground_at(w, c, p.x, p.y - E, G_ALL);
-                let hu = ground_at(w, c, p.x, p.y + E, G_ALL);
-                let len = ((hl - hr) * (hl - hr)
-                    + (2.0 * E) * (2.0 * E)
-                    + (hd - hu) * (hd - hu))
-                    .sqrt();
-                if len > 0.0 { 2.0 * E / len } else { 1.0 }
-            })
-            .collect();
+        let src = pts.as_slice();
+        let out = pool::each(src.len(), FEW / 4, |k| {
+            let p = src[k];
+            let hl = ground_at(w, c, p.x - E, p.y, G_ALL);
+            let hr = ground_at(w, c, p.x + E, p.y, G_ALL);
+            let hd = ground_at(w, c, p.x, p.y - E, G_ALL);
+            let hu = ground_at(w, c, p.x, p.y + E, G_ALL);
+            let len = ((hl - hr) * (hl - hr)
+                + (2.0 * E) * (2.0 * E)
+                + (hd - hu) * (hd - hu))
+                .sqrt();
+            if len > 0.0 { 2.0 * E / len } else { 1.0 }
+        });
         PackedFloat32Array::from(out.as_slice())
     }
 
@@ -1243,27 +1185,25 @@ impl Terra {
         // the drop belongs under the interpolation, not over it.
         let g = world::Ground::land().drawn();
         let cell = cell as f32;
-        let src: Vec<Vector2> = pts.as_slice().to_vec();
-        let out: Vec<f32> = src
-            .par_iter()
-            .map(|p| {
-                let x0 = (p.x / cell).floor() * cell;
-                let z0 = (p.y / cell).floor() * cell;
-                let tx = (p.x - x0) / cell;
-                let tz = (p.y - z0) / cell;
-                let h00 = g.world_y(x0, z0);
-                let h10 = g.world_y(x0 + cell, z0);
-                let h11 = g.world_y(x0 + cell, z0 + cell);
-                let h01 = g.world_y(x0, z0 + cell);
-                // the chunk splits each cell as (a,b,c) then (a,c,d), so the
-                // diagonal runs from (0,0) to (1,1)
-                if tz <= tx {
-                    h00 + (h10 - h00) * tx + (h11 - h10) * tz
-                } else {
-                    h00 + (h11 - h01) * tx + (h01 - h00) * tz
-                }
-            })
-            .collect();
+        let src = pts.as_slice();
+        let out = pool::each(src.len(), FEW / 4, |k| {
+            let p = src[k];
+            let x0 = (p.x / cell).floor() * cell;
+            let z0 = (p.y / cell).floor() * cell;
+            let tx = (p.x - x0) / cell;
+            let tz = (p.y - z0) / cell;
+            let h00 = g.world_y(x0, z0);
+            let h10 = g.world_y(x0 + cell, z0);
+            let h11 = g.world_y(x0 + cell, z0 + cell);
+            let h01 = g.world_y(x0, z0 + cell);
+            // the chunk splits each cell as (a,b,c) then (a,c,d), so the
+            // diagonal runs from (0,0) to (1,1)
+            if tz <= tx {
+                h00 + (h10 - h00) * tx + (h11 - h10) * tz
+            } else {
+                h00 + (h11 - h01) * tx + (h01 - h00) * tz
+            }
+        });
         PackedFloat32Array::from(out.as_slice())
     }
 
@@ -1377,8 +1317,8 @@ impl Terra {
     /// `centre`, RGBA8: asphalt, kerb, paint. See `raster::road_paint`.
     #[func]
     fn road_paint(&self, n: i64, half: f64, centre: Vector2, lines: bool) -> PackedByteArray {
-        PackedByteArray::from(raster::road_paint(n.max(1) as usize, half as f32,
-            centre.x, centre.y, lines).as_slice())
+        PackedByteArray::from(pool::by_caller(|| raster::road_paint(n.max(1) as usize, half as f32,
+            centre.x, centre.y, lines)).as_slice())
     }
 
     /// Where a street from `a` to `b` is clear of every bank, as t0, t1 pairs:
@@ -1427,16 +1367,527 @@ impl Terra {
         }
     }
 
+    /// One surface made of `shapes` -- [vertices, normals, indices] each -- one
+    /// of them for every entry of `what`, moved by that entry of `to` and of
+    /// that `colour`: its vertices, normals, colours and indices. See shapes.rs.
+    #[func]
+    fn put_together(&self, shapes: Array<Variant>, what: PackedByteArray, to: Array<Transform3D>,
+            colour: PackedColorArray) -> Array<Variant> {
+        let kept: Vec<(PackedVector3Array, PackedVector3Array, PackedInt32Array)> = shapes
+            .iter_shared()
+            .filter_map(|s| {
+                let s = s.try_to::<Array<Variant>>().ok()?;
+                Some((s.get(0)?.try_to().ok()?, s.get(1)?.try_to().ok()?, s.get(2)?.try_to().ok()?))
+            })
+            .collect();
+        let mut lot = shapes::Lot::default();
+        for (k, w) in what.as_slice().iter().enumerate() {
+            let (Some(s), Some(to), Some(c)) = (kept.get(*w as usize), to.get(k), colour.get(k)) else {
+                continue;
+            };
+            let shape =
+                shapes::Shape { at: s.0.as_slice(), normal: s.1.as_slice(), index: s.2.as_slice() };
+            lot.add(&shape, &to, c);
+        }
+        let mut out: Array<Variant> = Array::new();
+        out.push(&PackedVector3Array::from(lot.at.as_slice()).to_variant());
+        out.push(&PackedVector3Array::from(lot.normal.as_slice()).to_variant());
+        out.push(&PackedColorArray::from(lot.colour.as_slice()).to_variant());
+        out.push(&PackedInt32Array::from(lot.index.as_slice()).to_variant());
+        out
+    }
+
+    // ------------------------------------------------------------- a route grid
+    // See pieces.rs and `CqbMatch`.
+
+    /// Which connected piece of open ground each cell of an `n` by `n` grid is in,
+    /// -1 for solid. `open` is 1 for a cell that is open.
+    #[func]
+    fn grid_pieces(&self, open: PackedByteArray, n: i64) -> PackedInt32Array {
+        PackedInt32Array::from(pieces::pieces(open.as_slice(), n.max(0) as usize).as_slice())
+    }
+
+    /// The men's grid, `n` by `n` cells of `cell` metres from `corner`, over its
+    /// cells `lo` to `hi` as it is now: the cells that are not what `was` says, each
+    /// with what it is -- 0 shut, 1 open, 2 open with something shut beside it.
+    #[func]
+    fn grid_men(&self, corner: Vector2, cell: f64, n: i64, lo: Vector2i, hi: Vector2i, was: PackedByteArray,
+            doors: PackedInt32Array) -> PackedInt32Array {
+        let grid = pieces::Grid { corner, cell, n: n as i32 };
+        let out = pieces::men(&grid, [lo.x, lo.y], [hi.x, hi.y], was.as_slice(), doors.as_slice());
+        PackedInt32Array::from(out.as_slice())
+    }
+
+    /// Cells of that grid a man at `from` could go to: `hidden`, where what stands about
+    /// stops a round from `mark` and from each of `others` reaching him on one knee; or
+    /// where there is a clear way to `mark` for him to shoot along. Rings `rings` round
+    /// `home`, the nearest first, `most` of them at the most; `apart` is how near the mark
+    /// and how far from it, and `piece` which piece of open ground (any, below nought).
+    #[func]
+    fn grid_places(&self, corner: Vector2, cell: f64, n: i64, pieces: PackedInt32Array, home: Vector2i,
+            rings: Vector2i, from: Vector3, mark: Vector3, hidden: bool, others: PackedVector3Array,
+            apart: Vector2, piece: i64, most: i64) -> PackedInt32Array {
+        let grid = pieces::Grid { corner, cell, n: n as i32 };
+        let wanted = pieces::Wanted {
+            from,
+            mark,
+            hidden,
+            others: others.as_slice(),
+            apart: (apart.x, apart.y),
+            piece: piece as i32,
+        };
+        let out = pieces::places(&grid, pieces.as_slice(), [home.x, home.y], (rings.x, rings.y), &wanted,
+            most.max(1) as usize);
+        PackedInt32Array::from(out.as_slice())
+    }
+
+    /// The same grid as a picture, a point a cell (RGBA8).
+    #[func]
+    fn grid_picture(&self, open: PackedByteArray, solid: Color, street: Color) -> PackedByteArray {
+        let bytes = |c: Color| [c.r, c.g, c.b, c.a].map(|v| (v as f64 * 255.0).round().clamp(0.0, 255.0) as u8);
+        PackedByteArray::from(pieces::picture(open.as_slice(), bytes(solid), bytes(street)).as_slice())
+    }
+
+    // ------------------------------------------------------------- a car's body
+    // See panels.rs, `CarWreck` and `CarDamage`.
+
+    /// One surface of a car's body wrecked: its vertices, normals and colours.
+    /// `how` and `paint` are laid out as `CarWreck.make` lays them.
+    #[func]
+    fn wreck_panels(&self, at: PackedVector3Array, normal: PackedVector3Array, colour: PackedColorArray,
+            index: PackedInt32Array, how: PackedFloat64Array, paint: PackedColorArray) -> Array<Variant> {
+        let mut out: Array<Variant> = Array::new();
+        let (h, c) = (how.as_slice(), paint.as_slice());
+        if h.len() < 20 || c.len() < 6 {
+            return out;
+        }
+        let w = panels::Wreck {
+            seed: h[0],
+            y0: h[1],
+            h: h[2],
+            belt: h[3],
+            roof: h[4],
+            low: h[5],
+            sag: h[6],
+            shove: Vector2::new(h[7] as f32, h[8] as f32),
+            mid: Vector3::new(h[9] as f32, h[10] as f32, h[11] as f32),
+            half: Vector2::new(h[12] as f32, h[13] as f32),
+            drop: h[14],
+            lean: h[15],
+            corner: Vector2::new(h[16] as f32, h[17] as f32),
+            dent: h[18],
+            burnt: h[19] > 0.5,
+            rubber: [c[0], c[1]],
+            soot: c[2],
+            rust: c[3],
+            ash: c[4],
+            rim: c[5],
+        };
+        let (mut at, mut colour) = (at, colour);
+        panels::wreck(&w, at.as_mut_slice(), colour.as_mut_slice());
+        let n = panels::normals(at.as_slice(), index.as_slice(), normal.as_slice());
+        out.push(&at.to_variant());
+        out.push(&PackedVector3Array::from(n.as_slice()).to_variant());
+        out.push(&colour.to_variant());
+        out
+    }
+
+    /// A knock into a car's body at `p` along `d`: how far round it reaches, how
+    /// deep, and the furthest any of it may be from `rest`, as it was built. Its
+    /// vertices and normals, or nothing if none of it moved.
+    #[func]
+    fn dent_panels(&self, at: PackedVector3Array, rest: PackedVector3Array, normal: PackedVector3Array,
+            p: Vector3, d: Vector3, reach: f64, depth: f64, most: f64) -> Array<Variant> {
+        let mut at = at;
+        let mut out: Array<Variant> = Array::new();
+        if panels::dent(at.as_mut_slice(), rest.as_slice(), p, d, reach, depth, most) {
+            let n = panels::normals(at.as_slice(), &[], normal.as_slice());
+            out.push(&at.to_variant());
+            out.push(&PackedVector3Array::from(n.as_slice()).to_variant());
+        }
+        out
+    }
+
+    /// Points on a car whose frame has been bent about `z`: one end of it (`end`,
+    /// -1 the front and 1 the back) kinked by `turn`, or, `end` nought, the whole
+    /// of it bowed in by `by` over `span` either way.
+    #[func]
+    fn bend_panels(&self, at: PackedVector3Array, z: f64, end: f64, turn: Basis, span: f64, by: f64)
+            -> PackedVector3Array {
+        let bend = if end == 0.0 {
+            panels::Bend::Bow { z, span, by }
+        } else {
+            panels::Bend::Kink { z, end, turn }
+        };
+        let mut at = at;
+        for v in at.as_mut_slice() {
+            *v = bend.of(*v);
+        }
+        at
+    }
+
+    /// Flat normals for the triangles `at`, facing the way `was` did.
+    #[func]
+    fn flat_normals(&self, at: PackedVector3Array, was: PackedVector3Array) -> PackedVector3Array {
+        PackedVector3Array::from(panels::normals(at.as_slice(), &[], was.as_slice()).as_slice())
+    }
+
+    // ------------------------------------------------------------- a broken wall
+    // See walls.rs and `BuildingShell`.
+
+    /// A stretch of wall that has been broken up, as it is drawn: its triangles and
+    /// their normals, then those of the cracks in it and where on a crack each
+    /// corner is. `how` is laid out as `BuildingShell._piece_arrays` lays it.
+    #[func]
+    fn broken_wall(&self, how: PackedFloat64Array, mid: Vector3, outline: PackedVector2Array,
+            cracked: PackedFloat64Array, seeds: PackedInt64Array) -> Array<Variant> {
+        let mut out: Array<Variant> = Array::new();
+        let &[along, up, long, high, thick, across, tall, runs_x, deep] = how.as_slice() else {
+            return out;
+        };
+        let drawn = walls::Wall {
+            along: along as usize,
+            up: up as usize,
+            size: [long, high, thick],
+            cell: [across, tall],
+            runs_x: runs_x > 0.5,
+            mid,
+            deep,
+            outline: outline.as_slice(),
+            cracked: cracked.as_slice(),
+            seeds: seeds.as_slice(),
+            seen: [true, true],
+        }
+        .draw();
+        for corners in [&drawn.at, &drawn.normal, &drawn.crack_at, &drawn.crack_normal] {
+            out.push(&PackedVector3Array::from(corners.as_slice()).to_variant());
+        }
+        out.push(&PackedVector2Array::from(drawn.crack_uv.as_slice()).to_variant());
+        out
+    }
+
+    /// A column that something has come off: what `broken_wall` gives, of its cover, and
+    /// then the triangles of what is behind it, which way they face and their colours.
+    /// `how` is laid out as `BuildingShell._draw_column` lays it.
+    #[func]
+    fn broken_column(&self, how: PackedFloat64Array, mid: Vector3, outline: PackedVector2Array,
+            cracked: PackedFloat64Array, seeds: PackedInt64Array, eaten: PackedFloat64Array) -> Array<Variant> {
+        let mut out: Array<Variant> = Array::new();
+        let &[wide, high, cover, up, a, b, c, d, deep, foot, head] = how.as_slice() else {
+            return out;
+        };
+        let (drawn, rough) = walls::Column {
+            size: [wide, high, cover],
+            mid,
+            up: up as usize,
+            across: [a, b, c, d].map(|n| n as usize),
+            deep,
+            outline: outline.as_slice(),
+            cracked: cracked.as_slice(),
+            seeds: seeds.as_slice(),
+            eaten: eaten.as_slice(),
+            broken: [foot > 0.5, head > 0.5],
+        }
+        .draw();
+        for corners in [&drawn.at, &drawn.normal, &drawn.crack_at, &drawn.crack_normal] {
+            out.push(&PackedVector3Array::from(corners.as_slice()).to_variant());
+        }
+        out.push(&PackedVector2Array::from(drawn.crack_uv.as_slice()).to_variant());
+        for corners in [&rough.at, &rough.normal] {
+            out.push(&PackedVector3Array::from(corners.as_slice()).to_variant());
+        }
+        out.push(&PackedColorArray::from(rough.colour.as_slice()).to_variant());
+        out
+    }
+
+    /// Boxes as they are drawn, [corners, the way each faces]: `corners` and `faces`
+    /// are one box a metre across, `boxes` the size and the middle of each of them.
+    #[func]
+    fn stamped(&self, corners: PackedVector3Array, faces: PackedVector3Array, boxes: PackedVector3Array) -> Array<Variant> {
+        let (at, normal) = walls::stamped(corners.as_slice(), faces.as_slice(), boxes.as_slice());
+        [at, normal].iter().map(|v| PackedVector3Array::from(v.as_slice()).to_variant()).collect()
+    }
+
+    /// Which pieces of the first `asked` of some parts of a building have nothing
+    /// to hold them up: [part, piece] each. As `BuildingShell._drop_loose` lays it
+    /// all out.
+    #[func]
+    fn loose_pieces(&self, parts: PackedVector3Array, grid: PackedInt32Array, standing: PackedByteArray,
+            asked: i64, ground: f64, block: f64) -> PackedInt32Array {
+        let out = walls::loose(parts.as_slice(), grid.as_slice(), standing.as_slice(), asked.max(0) as usize,
+            ground, block);
+        PackedInt32Array::from(out.as_slice())
+    }
+
+    // ------------------------------------------------------------- a head
+    // See face.rs, and `Anatomy`.
+
+    /// A head with a face of cast `cast` (nose, jaw, brow, cheek, lips, chin,
+    /// female, gape), or what grows on one: `layer` "skin", "hair", "beard" or
+    /// "brows", `style` which hair or beard, `thick` how thick the brows. Its
+    /// vertices, normals and colours, and how far out its coarser levels are.
+    #[func]
+    fn face_shell(&self, layer: GString, style: GString, thick: f64, cast: PackedFloat64Array)
+            -> Array<Variant> {
+        let c = cast.as_slice();
+        let mut out: Array<Variant> = Array::new();
+        if c.len() < 8 {
+            return out;
+        }
+        let cast = face::Cast {
+            nose: c[0],
+            jaw: c[1],
+            brow: c[2],
+            cheek: c[3],
+            lips: c[4],
+            chin: c[5],
+            female: c[6] > 0.5,
+            gape: c[7] > 0.5,
+        };
+        let style = style.to_string();
+        let layer = match layer.to_string().as_str() {
+            "hair" => face::Layer::Hair(&style),
+            "beard" => face::Layer::Beard(&style),
+            "brows" => face::Layer::Brows(thick),
+            _ => face::Layer::Skin,
+        };
+        let s = face::shell(&cast, &layer);
+        out.push(&PackedVector3Array::from(s.at.as_slice()).to_variant());
+        out.push(&PackedVector3Array::from(s.normal.as_slice()).to_variant());
+        out.push(&PackedColorArray::from(s.colour.as_slice()).to_variant());
+        out.push(&PackedFloat32Array::from(s.out_by.as_slice()).to_variant());
+        out
+    }
+
+    /// The triangles of any head, taking every `step` lines of its grid.
+    #[func]
+    fn face_grid(&self, step: i64) -> PackedInt32Array {
+        PackedInt32Array::from(face::grid(step.clamp(1, 8) as usize).as_slice())
+    }
+
+    #[func]
+    fn face_uvs(&self) -> PackedVector2Array {
+        PackedVector2Array::from(face::uvs().as_slice())
+    }
+
+    // ------------------------------------------------- what stands on it
+    // See solid.rs: the boxes `Obstacles` keeps, and what is asked of them.
+
+    #[func]
+    fn solid_clear(&self) {
+        solid::clear();
+    }
+
+    /// The road bridges' decks, a length of one to a row, and the lengths of
+    /// them that are down: see `RoadNet._tell_decks`.
+    #[func]
+    fn decks_lay(&self, rows: PackedFloat64Array, down: PackedInt32Array) {
+        decks::lay(rows.as_slice(), down.as_slice());
+    }
+
+    #[func]
+    fn decks_cut(&self, down: PackedInt32Array) {
+        decks::cut(down.as_slice());
+    }
+
+    /// How far along a line a standing deck is, as a fraction of it, or 1.
+    #[func]
+    fn decks_line(&self, from: Vector3, to: Vector3) -> f64 {
+        decks::line(from, to)
+    }
+
+    /// Is something `r` across standing at `p` inside a deck or the girder under
+    /// it, from `lo` over its feet up to `hi`?
+    #[func]
+    fn decks_overlap(&self, p: Vector3, r: f64, lo: f64, hi: f64) -> bool {
+        decks::overlaps(p, r, lo, hi)
+    }
+
+    /// The top of a deck at (x, z) no more than a step over `y`, or -1e9.
+    #[func]
+    fn decks_floor(&self, x: f64, z: f64, y: f64) -> f64 {
+        decks::floor(x, z, y)
+    }
+
+    /// A pane of glass for rounds to go through, by its number in `Glass`; a
+    /// `window` is set in whatever stands round it now.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn air_pane(&self, id: i64, mid: Vector3, face: Vector3, along: Vector3, up: Vector3, half_w: f64,
+            half_h: f64, window: bool) {
+        flight::pane(id, mid, face, along, up, half_w, half_h, window);
+    }
+
+    /// Those of some windows that have lost any of the wall they were set in.
+    #[func]
+    fn air_panes_loose(&self, ids: PackedInt32Array) -> PackedInt32Array {
+        PackedInt32Array::from(flight::panes_loose(ids.as_slice()).as_slice())
+    }
+
+    #[func]
+    fn air_pane_gone(&self, id: i64) {
+        flight::pane_gone(id);
+    }
+
+    /// Every street lamp's lantern, and how near a round puts one out.
+    #[func]
+    fn air_lanterns(&self, at: PackedVector3Array, near: f64) {
+        flight::lanterns(at.as_slice(), near);
+    }
+
+    /// Lamps in buildings: so many more, or, `afresh`, all there are.
+    #[func]
+    fn air_lamps(&self, at: PackedVector3Array, near: f64, afresh: bool) {
+        flight::lamps(at.as_slice(), near, afresh);
+    }
+
+    /// What moves, this tick: see `Tracer._look_about`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn air_about(&self, spin: Vector3, men: PackedVector3Array, men_side: PackedInt32Array, men_reach: f64,
+            things: PackedVector3Array, side: PackedInt32Array, reach: PackedFloat32Array,
+            rest: PackedVector4Array, pools: PackedVector4Array) {
+        flight::about(spin, [
+            (men.as_slice(), men_side.as_slice(), &[men_reach as f32]),
+            (things.as_slice(), side.as_slice(), reach.as_slice()),
+        ], rest.as_slice(), pools.as_slice());
+    }
+
+    /// A round's velocity after a tick (x, y, z), and whether there is nothing
+    /// in the way of it (w, 1) or there may be (0 or less, by what: `Met`).
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn air_fly(&self, from: Vector3, vel: Vector3, drag: f64, dt: f64, flown: f64, side: i64,
+            flags: i64) -> Vector4 {
+        flight::fly(from, vel, drag, dt, flown, side, flags as u32)
+    }
+
+    /// How far on a bomb comes down from where it is let go: `flight::carry`.
+    #[func]
+    fn air_carry(&self, base: f64, height: f64, speed: f64, drag: f64, spin: Vector3) -> f64 {
+        flight::carry(base, height, speed, drag, spin)
+    }
+
+    /// The boxes `ids` as they are in `Obstacles._ent` and `_dead` now.
+    #[func]
+    fn solid_take(&self, ent: PackedFloat32Array, dead: PackedByteArray, ids: PackedInt32Array) {
+        solid::take(ent.as_slice(), dead.as_slice(), ids.as_slice());
+    }
+
+    /// Box `id` is a frame round glass: nothing at all to a round.
+    #[func]
+    fn solid_open(&self, id: i64) {
+        solid::open(id);
+    }
+
+    /// Box `id` is a door, shut: a route goes through it.
+    #[func]
+    fn solid_door(&self, id: i64) {
+        solid::door(id);
+    }
+
+    /// Box `id` hides who is behind it, and stops nothing: a hedge, a car's panels.
+    #[func]
+    fn solid_light(&self, id: i64) {
+        solid::light(id);
+    }
+
+    /// The boxes `ids` are part of a building that has been opened up, or no
+    /// more: left off the map, which has its outline.
+    #[func]
+    fn solid_indoor(&self, ids: PackedInt32Array, on: bool) {
+        solid::indoor(ids.as_slice(), on);
+    }
+
+    /// What a map draws of a rectangle of ground, [corners, colours], three
+    /// corners to a triangle, in metres from `at`. See `Obstacles.mapped`.
+    #[func]
+    fn solid_map(&self, lo: Vector2, hi: Vector2, at: Vector2, limit: i64, thin: f64,
+            rows: PackedFloat32Array, hides: i64, high: Color, low: Color) -> VarArray {
+        let (corners, paint) = solid::map(lo, hi, at, limit.max(0) as usize, thin, rows.as_slice(),
+            hides.max(0) as usize, [high, low]);
+        varray![
+            &PackedVector2Array::from(corners.as_slice()),
+            &PackedColorArray::from(paint.as_slice()),
+        ]
+    }
+
+    /// How far along a line the first box is, as a fraction of it. What it was
+    /// is `solid_met`, and how far along the line comes out of it `solid_exit`.
+    #[func]
+    fn solid_segment(&self, from: Vector3, to: Vector3) -> f64 {
+        solid::segment(from, to)
+    }
+
+    #[func]
+    fn solid_met(&self) -> i64 {
+        solid::met().0
+    }
+
+    #[func]
+    fn solid_exit(&self) -> f64 {
+        solid::met().1
+    }
+
+    /// The first box within `r` of `p` across the ground that stands anywhere
+    /// between `from` and `to` over it, or -1.
+    #[func]
+    fn solid_stands(&self, p: Vector3, r: f64, from: f64, to: f64, rails: bool) -> i64 {
+        solid::stands(p, r, from, to, rails)
+    }
+
+    /// The highest top at (x, z) no more than a step over `y`, or `best`.
+    #[func]
+    fn solid_floor(&self, x: f64, z: f64, y: f64, best: f64) -> f64 {
+        solid::floor(x, z, y, best)
+    }
+
+    /// The highest top at (x, z) of what starts below `below`.
+    #[func]
+    fn solid_clear_over(&self, x: f64, z: f64, below: f64) -> f64 {
+        solid::clear_over(x, z, below)
+    }
+
+    #[func]
+    fn solid_top(&self, x: f64, z: f64) -> f64 {
+        solid::top(x, z)
+    }
+
+    /// Every box standing that is filed in a rectangle of ground, once each.
+    #[func]
+    fn solid_ids(&self, lo: Vector2, hi: Vector2, soft: bool) -> PackedInt32Array {
+        PackedInt32Array::from(solid::ids_in(lo, hi, soft).as_slice())
+    }
+
+    /// Those of them that are no narrower than `least` either way from their middles.
+    #[func]
+    fn solid_wide(&self, lo: Vector2, hi: Vector2, least: f64) -> PackedInt32Array {
+        PackedInt32Array::from(solid::wide_in(lo, hi, least as f32).as_slice())
+    }
+
+    /// The boxes standing within `within` of `at` on the flat, the nearest first and
+    /// no more than `most` of them.
+    #[func]
+    fn solid_near(&self, at: Vector3, within: f64, most: i64) -> PackedInt32Array {
+        PackedInt32Array::from(solid::near(at, within, most.max(0) as usize).as_slice())
+    }
+
+    /// Squares with anything in them, boxes filed in them all told, and the
+    /// most in one.
+    #[func]
+    fn solid_filed(&self) -> Vector3i {
+        let (squares, all, most) = solid::filed();
+        Vector3i::new(squares as i32, all as i32, most as i32)
+    }
+
     // --------------------------------------------------------- route planning
     // See nav.rs: routes across the whole map, found on the pool.
 
-    /// The obstacle field whole (`Obstacles._ent`, `_dead`), and where it
-    /// changed since last time (x0, z0, x1, z1 each); `all` to look again at
-    /// everything.
+    /// Where the obstacle field has changed since last time (x0, z0, x1, z1
+    /// each); `all` to look again at everything.
     #[func]
-    fn nav_set_boxes(&self, ent: PackedFloat32Array, dead: PackedByteArray,
-            rects: PackedFloat32Array, all: bool) {
-        nav::set_boxes(ent.as_slice().to_vec(), dead.as_slice(), rects.as_slice(), all);
+    fn nav_changed(&self, rects: PackedFloat32Array, all: bool) {
+        nav::changed(rects.as_slice(), all);
     }
 
     /// The bridge decks: an Array of PackedVector2Array, and an Array of
@@ -1515,10 +1966,10 @@ impl Terra {
     fn road_distances_at(&self, pts: PackedVector2Array, far: f64)
             -> PackedFloat32Array {
         let far = far as f32;
-        let src: Vec<Vector2> = pts.as_slice().to_vec();
-        let out: Vec<f32> = match index::segments() {
-            Some(g) => src.par_iter().map(|p| g.distance(p.x, p.y, far)).collect(),
-            None => vec![far; src.len()],
+        let p = pts.as_slice();
+        let out = match index::segments() {
+            Some(g) => pool::each(p.len(), FEW / 2, |k| g.distance(p[k].x, p[k].y, far)),
+            None => vec![far; p.len()],
         };
         PackedFloat32Array::from(out.as_slice())
     }
@@ -1724,8 +2175,8 @@ impl Terra {
                 solid: q[4], fade: q[5], channel: q[6] as u8,
             });
         }
-        let (buf, road, town) = raster::ground_mask(&stamps, n.max(0) as usize,
-            half as f32, centre.x, centre.y);
+        let (buf, road, town) = pool::by_caller(|| raster::ground_mask(&stamps, n.max(0) as usize,
+            half as f32, centre.x, centre.y));
         let mut out: Array<Variant> = Array::new();
         out.push(&PackedByteArray::from(buf.as_slice()).to_variant());
         out.push(&Vector2::new(road as f32, town as f32).to_variant());
@@ -1794,6 +2245,13 @@ impl Terra {
     }
 
     // ------------------------------------------------------------- reporting
+
+    /// Loading is over: from here on this thread, the one that asks, does not
+    /// wait behind what the scripts' own threads ask for. See `pool`.
+    #[func]
+    fn playing(&self) {
+        pool::playing();
+    }
 
     /// How many threads the pool will actually use, so the game can say so.
     #[func]

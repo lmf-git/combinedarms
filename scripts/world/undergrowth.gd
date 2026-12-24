@@ -27,10 +27,11 @@ extends Node3D
 static var current: Undergrowth = null
 
 ## The two rings: tile size, how far out it is laid, candidates to the square
-## kilometre at the thickest, and the kinds with their biome mixes.
+## kilometre at the thickest, and the kinds with their biome mixes. And how
+## near the eye a tile is drawn in pieces (`_recut`), and how many a side.
 const TIERS := [
-	{"name": "wood", "tile": 768.0, "reach": 3000.0, "per_km2": 2400.0},
-	{"name": "brush", "tile": 384.0, "reach": 950.0, "per_km2": 5200.0},
+	{"name": "wood", "tile": 768.0, "reach": 3000.0, "per_km2": 2400.0, "cut": 800.0, "pieces": 3},
+	{"name": "brush", "tile": 384.0, "reach": 950.0, "per_km2": 5200.0, "cut": 300.0, "pieces": 2},
 ]
 ## How much of each biome's ground carries something, per ring, before the
 ## stands thin it.
@@ -140,6 +141,10 @@ func _scan(eye: Vector3) -> void:
 	var agl: float = maxf(eye.y - Sim.height_at(eye.x, eye.z), 0.0)
 	var want: Array = []
 	var keep := {}
+	# the nearest tile that ought to be drawn in pieces and is not, or is and
+	# need not be any more
+	var recut := ""
+	var recut_d := INF
 	for ti in TIERS.size():
 		var tier: Dictionary = TIERS[ti]
 		var size: float = tier["tile"]
@@ -163,12 +168,19 @@ func _scan(eye: Vector3) -> void:
 				var key := "%d:%d:%d" % [ti, i, j]
 				if d < reach * KEEP:
 					keep[key] = true
+				if d < recut_d and _tiles.has(key):
+					var fine: bool = _tiles[key]["fine"]
+					if fine != (d < float(tier["cut"]) * (KEEP if fine else 1.0)):
+						recut = key
+						recut_d = d
 				if d < reach and not _tiles.has(key) and not _tasks.has(key) \
 						and not _pending_keys.has(key):
 					want.append([d, ti, i, j, key])
 	for key in _tiles.keys():
 		if not keep.has(key):
 			_drop(key)
+	if _tiles.has(recut):
+		_recut(recut, not bool(_tiles[recut]["fine"]))
 	want.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
 	for w in want:
 		if _tasks.size() >= MAX_TASKS:
@@ -325,39 +337,82 @@ func _place(key: String, job: Array) -> void:
 	var nodes: Array = []
 	var n := 0
 	var ti: int = int(key.get_slice(":", 0))
-	var reach: float = lay_reach(ti)
 	var bufs: Array = job[3]
+	# what is in it, by kind: to draw, and for the colliders near the man
+	# (`NearScatter`)
+	var kinds: Array = []
 	for k2 in KINDS.size():
 		var buf: PackedFloat32Array = bufs[k2]
-		var count: int = int(buf.size() / 12.0)
-		if count == 0:
+		if buf.is_empty():
 			continue
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = (_tier_meshes[ti] as Dictionary)[KINDS[k2]] if ti < _tier_meshes.size() \
-			else _meshes[KINDS[k2]]
-		mm.instance_count = count
-		mm.buffer = buf
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		# the things in it fade out by themselves (`MeshKit.fade_out`); the
-		# tile itself only stops being drawn once all of it has
-		mmi.visibility_range_end = reach * KEEP
-		add_child(mmi)
-		nodes.append(mmi)
-		n += count
-	# and what is in it, by kind, for the colliders near the man (`NearScatter`)
-	var kinds: Array = []
-	for k3 in KINDS.size():
-		if (bufs[k3] as PackedFloat32Array).size() > 0:
-			kinds.append([KINDS[k3], bufs[k3]])
-	_tiles[key] = {"nodes": nodes, "n": n, "pts": job[4], "kinds": kinds,
+		kinds.append([KINDS[k2], buf])
+		nodes.append(_batch(ti, KINDS[k2], buf))
+		n += int(buf.size() / 12.0)
+	_tiles[key] = {"nodes": nodes, "n": n, "pts": job[4], "kinds": kinds, "fine": false,
 		"lo": (job[1] as Dictionary)["lo"], "hi": (job[1] as Dictionary)["hi"]}
 	standing += n
 	lay_ms.append(float((job[1] as Dictionary)["ms"]))
 	if lay_ms.size() > 400:
 		lay_ms = lay_ms.slice(200)
+
+## Everything of one kind in `buf`, drawn as one.
+func _batch(ti: int, kind: String, buf: PackedFloat32Array) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = (_tier_meshes[ti] as Dictionary)[kind] if ti < _tier_meshes.size() else _meshes[kind]
+	mm.instance_count = int(buf.size() / 12.0)
+	mm.buffer = buf
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	# Nothing in it moves, so nothing is to be drawn part way between two
+	# ticks. Left on, going into the tree has the engine ask the card for the
+	# batch it has just been given, and wait twelve milliseconds for the answer:
+	# once for each kind of plant in every tile laid ahead of somebody walking.
+	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# the things in it fade out by themselves (`MeshKit.fade_out`); the
+	# tile itself only stops being drawn once all of it has
+	mmi.visibility_range_end = lay_reach(ti) * KEEP
+	mmi.lod_bias = NatureMeshes.DETAIL
+	add_child(mmi)
+	return mmi
+
+## A tile drawn in pieces, or whole again: the same plants in the same places.
+##
+## The renderer draws a batch at one level of detail, the one for the nearest of
+## it. A wood tile is three quarters of a kilometre across, so in the few round
+## the eye every tree was drawn as if it could be touched, those at the far side
+## too: eight hundred thousand triangles, a third of everything in view, and
+## from the middle of a town all of them behind buildings. In pieces each is as
+## fine as it is near. One a scan, nearest first, so nobody waits for it.
+func _recut(key: String, fine: bool) -> void:
+	var t: Dictionary = _tiles[key]
+	var ti: int = int(key.get_slice(":", 0))
+	for mmi in t["nodes"]:
+		if is_instance_valid(mmi):
+			(mmi as Node).queue_free()
+	var nodes: Array = []
+	var side: int = int(TIERS[ti]["pieces"]) if fine else 1
+	var lo: Vector2 = t["lo"]
+	var step: Vector2 = ((t["hi"] as Vector2) - lo) / float(side)
+	for k in t["kinds"]:
+		var buf: PackedFloat32Array = k[1]
+		if side == 1:
+			nodes.append(_batch(ti, k[0], buf))
+			continue
+		# which row of the buffer goes in which piece
+		var rows := {}
+		for r in range(0, buf.size(), 12):
+			var at := Vector2i(clampi(int((buf[r + 3] - lo.x) / step.x), 0, side - 1),
+				clampi(int((buf[r + 11] - lo.y) / step.y), 0, side - 1))
+			(rows.get_or_add(at, []) as Array).append(r)
+		for at in rows:
+			var piece := PackedFloat32Array()
+			for r in rows[at]:
+				piece.append_array(buf.slice(r, r + 12))
+			nodes.append(_batch(ti, k[0], piece))
+	t["nodes"] = nodes
+	t["fine"] = fine
 
 # ------------------------------------------------------------- the layout
 ## One tile, on a worker: every candidate from the tile's own seed, the
@@ -385,7 +440,7 @@ func _lay(ti: int, i: int, j: int, key: String, gen: int, cleared: PackedFloat32
 			pts[k] = b
 	var ys: PackedFloat32Array = Sim.native.surfaces_at(pts, Terrain.BASE_CELL)
 	var slopes: PackedFloat32Array = Sim.native.slopes_at(pts)
-	var roads: PackedFloat32Array = Sim.roads.road_distances(pts)
+	var roads: PackedFloat32Array = Sim.roads.road_distances(pts, Scenery.SCAT_ROAD)
 	var dens_of: Dictionary = DENS[ti]
 	var species: Dictionary = SPECIES[ti]
 	var sc_range: Vector2 = SCALE[ti]
@@ -482,14 +537,20 @@ func bury(at: Vector3, reach: float) -> void:
 	_cleared.append_array([b.x, b.z, reach])
 	# the tiles it touches laid out again without it: quicker than finding
 	# the instances, and the same answer a tile laid out later would give
-	for key in _tiles.keys():
-		var pts: PackedVector2Array = _tiles[key]["pts"]
-		for p in pts:
-			if Vector2(p.x - at.x, p.y - at.z).length() < reach:
-				var parts: PackedStringArray = String(key).split(":")
-				if not _tasks.has(key):
-					_ask(int(parts[0]), int(parts[1]), int(parts[2]), key)
-				break
+	# (a little over, for the chart: nothing is laid outside its own tile)
+	var r: float = reach * 1.01 + 2.0
+	for ti in TIERS.size():
+		var size: float = TIERS[ti]["tile"]
+		for j in range(floori((b.z - r) / size), floori((b.z + r) / size) + 1):
+			for i in range(floori((b.x - r) / size), floori((b.x + r) / size) + 1):
+				var key := "%d:%d:%d" % [ti, i, j]
+				if not _tiles.has(key) or _tasks.has(key):
+					continue
+				var pts: PackedVector2Array = _tiles[key]["pts"]
+				for p in pts:
+					if Vector2(p.x - at.x, p.y - at.z).length() < reach:
+						_ask(ti, i, j, key)
+						break
 
 ## The ground mended for a new match: nothing cleared any more, and every
 ## tile laid out again with what grows there.

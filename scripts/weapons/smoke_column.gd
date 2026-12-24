@@ -16,8 +16,6 @@ const MOST := 22
 const FAR_PX := 3.0
 
 static var all: Array = []
-## Meshes and particle materials by size: [mesh, column, belch].
-static var _made := {}
 
 ## How big a fire it is off: about 1 for a car, 1.7 a tank, 4 a tanker.
 var size := 1.0
@@ -26,8 +24,8 @@ var belch := true
 
 var _on: WeakRef = null
 var _off := Vector3.ZERO
-var _p: GPUParticles3D
-var _b: GPUParticles3D
+var _p: Puffs
+var _b: Puffs
 var _age := 0.0
 var _out := false
 var _look := 0.0
@@ -95,83 +93,32 @@ func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	var k: float = snappedf(size, 0.25) if size > 0.5 else 0.6
 	_life = 12.0 + 3.0 * sqrt(k)
-	if not _made.has(k):
-		var q := QuadMesh.new()
-		q.size = Vector2.ONE * 11.0 * pow(k, 0.95)
-		q.material = _paint()
-		_made[k] = [q, _way(k, false), _way(k, true)]
-	var got: Array = _made[k]
-	_p = _puffs(got[0], got[1], int(84.0 + 10.0 * k), _life)
+	_p = _puffs(k, int(84.0 + 10.0 * k))
 	_p.emitting = true
 	if belch:
-		_b = _puffs(got[0], got[2], int(26.0 + 8.0 * k), _life)
+		_b = _puffs(k, int(26.0 + 8.0 * k))
+		_b.spread = 24.0
+		_b.speed = Vector2(0.9, 2.0) * _p.speed.x / 0.85
+		_b.damping.y = _b.damping.x * 14.0 / 3.0
 		_b.one_shot = true
 		_b.explosiveness = 0.75
 		_b.emitting = true
 
-func _puffs(q: QuadMesh, pm: ParticleProcessMaterial, n: int, life: float) -> GPUParticles3D:
-	var p := GPUParticles3D.new()
-	p.draw_pass_1 = q
-	p.process_material = pm
+func _puffs(k: float, n: int) -> Puffs:
+	var p := Puffs.new()
+	p.look = &"column"
 	p.amount = n
-	p.lifetime = life
-	p.local_coords = false
-	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var r: float = 60.0 + 45.0 * size
-	p.visibility_aabb = AABB(Vector3(-r, -10.0, -r), Vector3(r * 2.0, r * 2.0, r * 2.0))
+	p.lifetime = _life
+	p.size = 11.0 * pow(k, 0.95)
+	p.sizes = Vector2(0.7, 1.25)
+	p.ball = 0.6 * k
+	p.direction = Vector3.UP
+	p.spread = 9.0
+	var v: float = 5.2 * pow(k, 0.4)
+	p.speed = Vector2(0.85, 1.2) * v
+	p.damping = Vector2(0.03, 0.05) * v
 	add_child(p)
 	return p
-
-static var _mat: StandardMaterial3D = null
-
-static func _paint() -> StandardMaterial3D:
-	if _mat == null:
-		_mat = StandardMaterial3D.new()
-		_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-		_mat.billboard_keep_scale = true
-		_mat.albedo_texture = Effects.puff_texture()
-		_mat.vertex_color_use_as_albedo = true
-		_mat.disable_receive_shadows = true
-		_mat.render_priority = 6      # over the sea; see Boom._ready
-	return _mat
-
-static func _way(k: float, bang: bool) -> ParticleProcessMaterial:
-	var pm := ParticleProcessMaterial.new()
-	var v: float = 5.2 * pow(k, 0.4)
-	pm.direction = Vector3.UP
-	pm.spread = 24.0 if bang else 9.0
-	pm.initial_velocity_min = v * (0.9 if bang else 0.85)
-	pm.initial_velocity_max = v * (2.0 if bang else 1.2)
-	pm.damping_min = v * 0.03
-	pm.damping_max = v * (0.14 if bang else 0.05)
-	# up, and off down the wind
-	pm.gravity = Vector3(0.30, 0.10, 0.13)
-	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	pm.emission_sphere_radius = 0.6 * k
-	pm.angle_min = -180.0
-	pm.angle_max = 180.0
-	pm.angular_velocity_min = -20.0
-	pm.angular_velocity_max = 20.0
-	pm.scale_min = 0.7
-	pm.scale_max = 1.25
-	var c := Curve.new()
-	c.add_point(Vector2(0.0, 0.20))
-	c.add_point(Vector2(0.2, 0.55))
-	c.add_point(Vector2(1.0, 1.0))
-	var ct := CurveTexture.new()
-	ct.curve = c
-	pm.scale_curve = ct
-	var g := Gradient.new()
-	g.set_color(0, Color(0.09, 0.065, 0.055, 0.0))
-	g.set_color(1, Color(0.20, 0.20, 0.21, 0.0))
-	g.add_point(0.03, Color(0.045, 0.04, 0.04, 0.92))
-	g.add_point(0.55, Color(0.09, 0.09, 0.095, 0.62))
-	var gt := GradientTexture1D.new()
-	gt.gradient = g
-	pm.color_ramp = gt
-	return pm
 
 ## No more of it: what is up drifts off, and then it is gone.
 func stop() -> void:
@@ -179,7 +126,7 @@ func stop() -> void:
 		return
 	_out = true
 	_p.emitting = false
-	get_tree().create_timer(_life + 0.5, false).timeout.connect(queue_free)
+	get_tree().create_timer(_life + 0.5, false, true).timeout.connect(queue_free)
 
 func _exit_tree() -> void:
 	all.erase(self)
@@ -197,7 +144,9 @@ func _process(delta: float) -> void:
 	if _look > 0.0:
 		return
 	_look = 0.4
-	visible = Effects.px(global_position + Vector3.UP * 20.0, 25.0 * size) >= FAR_PX
+	_p.shown = Effects.px(global_position + Vector3.UP * 20.0, 25.0 * size) >= FAR_PX
+	if _b != null:
+		_b.shown = _p.shown
 	if _out:
 		return
 	if _age >= secs:

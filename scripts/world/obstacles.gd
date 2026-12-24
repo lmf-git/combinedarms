@@ -21,11 +21,8 @@ extends Node3D
 ## something to land against. Those are the LOD part: they follow you and
 ## nothing else in the world pays for them.
 
-## The spatial hash cell. It was 160 m, and every query walked the nine cells
-## round it: a 480 m square, which in a town is the whole town -- 394 boxes
-## tested for every step a soldier took, for each foot he planted and for every
-## tick of every bullet in the air. At 24 m a man's query is one cell and a
-## few boxes.
+## The square the stair flights are filed by. (The boxes are filed by the same,
+## and by height as well, on the native side: `tell`.)
 const CELL := 24.0
 const MIN_HEIGHT := 2.5             # below this it is a fence post, not an obstacle
 const STRIDE := 8                   # x, ybase, z, hx, height, hz, cos, -sin
@@ -41,10 +38,8 @@ const STRIDE := 8                   # x, ybase, z, hx, height, hz, cos, -sin
 ## meshes were inside their boxes. Stored this way, every query is the mesh's.
 static func _turn(yaw: float) -> PackedFloat32Array:
 	return PackedFloat32Array([cos(yaw), -sin(yaw)])
-const MAX_SEGMENT := 6000.0         # the longest line `segment` will walk
 
-## Flat on purpose: the inner loop of a query reads this a few thousand times a
-## second and an array of dictionaries spends all of it unboxing Variants.
+## Flat on purpose: it is handed to the native field as it is (`tell`).
 static var _ent := PackedFloat32Array()
 ## What each entry is now: LIVE, GONE, or SOFT. A soft entry stops rounds and
 ## lines of sight and nothing else -- a parked lorry, a low wall, a kiosk, a
@@ -56,8 +51,13 @@ static var _dead := PackedByteArray()
 const LIVE := 0
 const GONE := 1
 const SOFT := 2
-static var _cells: Dictionary = {}
-static var stats := {"count": 0, "cells": 0}
+## The parapet of a bridge (`Scenery._solid_parapet`): a wall to a round, a line
+## of sight, a man, and a body thrown against it, and nothing to what drives or
+## to the route finder. A vehicle is kept on its deck along the parapet's own
+## line (`Tank._parapets`), not by one box of it after another; and the road
+## under a bridge would be shut by walls ten metres over it.
+const RAIL := 3
+static var stats := {"count": 0}
 ## Every entry again, laid out the same way, in the chart the world was built
 ## on: see `Sim.boot_affine`. `_ent` is these carried into the chart there is
 ## now. Before the chart has ever moved the two are the same numbers.
@@ -76,8 +76,7 @@ static var edit_base := 0
 const EDITS_KEEP := 4096
 
 static func _edited(id: int) -> void:
-	# whatever changed, its height may have: file it where it is now
-	_file_band(id)
+	_fresh.append(id)
 	var b: int = id * STRIDE
 	var reach: float = sqrt(_ent[b + 3] * _ent[b + 3] + _ent[b + 5] * _ent[b + 5])
 	edits.append(Rect2(_ent[b] - reach, _ent[b + 2] - reach, reach * 2.0, reach * 2.0))
@@ -85,6 +84,36 @@ static func _edited(id: int) -> void:
 		var drop: int = EDITS_KEEP >> 1
 		edits = edits.slice(drop)
 		edit_base += drop
+
+## The boxes that have changed since the native field was last told of any.
+static var _fresh := PackedInt32Array()
+
+## Tell it. The boxes are kept here, where they are put up, moved and knocked
+## down; the index over them and every question asked of it are native
+## (`solid.rs`), and each question tells it first of whatever has changed since
+## the last. In script, with sixteen a side in a street, the lines rounds are
+## flown along alone (`segment`) were two fifths of all the game's own code did.
+##
+## They are filed there by 24 m square, and in a crowded square by 2 m of
+## height too. The squares were 160 m, and a question took in nine of them: in
+## a town, the whole town, for every step a man took and every tick of every
+## bullet. And a town with its buildings opened up has four floors of walls,
+## partitions, sills and floor tiles standing in the one square, eight hundred
+## boxes, and a man in the street was tested against all of the fourth floor.
+##
+## Whatever sets workers asking calls this before it starts them.
+static func tell() -> void:
+	if _fresh.is_empty():
+		return
+	var ids := _fresh
+	_fresh = PackedInt32Array()
+	Sim.native.solid_take(_ent, _dead, ids)
+
+## For the tests: the squares there is anything in, the boxes filed in them all
+## told, and the most in any one.
+static func filed() -> Vector3i:
+	tell()
+	return Sim.native.solid_filed()
 
 ## How many changes there have been, all told.
 static func edit_count() -> int:
@@ -112,17 +141,17 @@ static func clear() -> void:
 	_ent = PackedFloat32Array()
 	_laid = PackedFloat32Array()
 	_dead = PackedByteArray()
-	_cells = {}
+	_fresh = PackedInt32Array()
+	if Sim.native != null:
+		Sim.native.solid_clear()
 	_ramp = PackedFloat32Array()
 	_ramp_laid = PackedFloat32Array()
 	_ramp_cells = {}
-	_bcells = {}
-	_bspan = PackedInt32Array()
 	_frames.clear()
 	_frame_ids.clear()
 	_fr_of.clear()
 	_fr_ramp.clear()
-	stats = {"count": 0, "cells": 0}
+	stats = {"count": 0}
 
 ## How far the chart's own axes turn between the chart the world was built on
 ## and the one there is now, at `p` in the first: what a yaw laid down there is
@@ -142,98 +171,6 @@ static func _lay_last() -> void:
 	_laid.append_array(PackedFloat32Array([p.x, p.y, p.z, _ent[b + 3], _ent[b + 4],
 		_ent[b + 5]]))
 	_laid.append_array(_turn(yaw))
-
-## File one entry under every cell its footprint's bounding circle touches.
-static func _file(id: int) -> void:
-	var b: int = id * STRIDE
-	var hx: float = _ent[b + 3]
-	var hz: float = _ent[b + 5]
-	var reach: float = sqrt(hx * hx + hz * hz)
-	var ox: float = _ent[b]
-	var oz: float = _ent[b + 2]
-	for cj in range(int(floor((oz - reach) / CELL)), int(floor((oz + reach) / CELL)) + 1):
-		for ci in range(int(floor((ox - reach) / CELL)), int(floor((ox + reach) / CELL)) + 1):
-			var k := _key(ci, cj)
-			var arr: PackedInt32Array = _cells.get(k, PackedInt32Array())
-			arr.append(id)
-			_cells[k] = arr
-
-# ------------------------------------------------------------ height bands
-## Every box is filed a second time, under each cell its footprint touches
-## *and* each band of height it stands through: what a man's feet and a
-## round's flight are tested against. A town with its buildings opened up has
-## four floors of walls, partitions, sills and floor tiles standing in the one
-## cell, eight hundred boxes, and a man on the street was tested against
-## every one of them on the fourth floor, every step, as was every round fired
-## past. Here he is tested against what is at his own height.
-const BAND := 2.0
-## More boxes than this in a cell and it is read by bands.
-const DENSE := 48
-## More bands than this and a box is filed once, as tall, in a band every
-## query looks in: a tower block, a mast.
-const BAND_MAX := 40
-const BAND_TALL := 4095
-static var _bcells := {}
-## Whether anything is filed as tall: if not, no query need look there.
-static var _tall_any := false
-## The bands each entry is filed under, as lo, hi: lo > hi for none yet.
-static var _bspan := PackedInt32Array()
-
-static func _bkey(ci: int, cj: int, band: int) -> int:
-	return _key(ci, cj) * 8192 + band + 4096
-
-static func _band_of(y: float) -> int:
-	return clampi(int(floor(y / BAND)), -4000, 4000)
-
-## File entry `id` under the bands it stands through now that it was not
-## filed under before. Moved somewhere else altogether, it is filed again
-## there: what it was filed under before stays, and is passed over by every
-## query's own test, as a box that is not there would be.
-static func _file_band(id: int) -> void:
-	var b: int = id * STRIDE
-	if b + 5 >= _ent.size():
-		return
-	var lo: int = _band_of(_ent[b + 1])
-	var hi: int = _band_of(_ent[b + 1] + _ent[b + 4])
-	while _bspan.size() < (id + 1) * 2:
-		_bspan.append(1)
-		_bspan.append(0)
-	var olo: int = _bspan[id * 2]
-	var ohi: int = _bspan[id * 2 + 1]
-	if olo == BAND_TALL:
-		return
-	var bands := PackedInt32Array()
-	if hi - lo > BAND_MAX:
-		bands.append(BAND_TALL)
-		_tall_any = true
-		_bspan[id * 2] = BAND_TALL
-		_bspan[id * 2 + 1] = BAND_TALL
-	else:
-		var had: bool = olo <= ohi
-		for k in range(lo, hi + 1):
-			if had and k >= olo and k <= ohi:
-				continue
-			bands.append(k)
-		if bands.is_empty():
-			return
-		if had and lo <= ohi + 1 and hi >= olo - 1:
-			_bspan[id * 2] = mini(lo, olo)
-			_bspan[id * 2 + 1] = maxi(hi, ohi)
-		else:
-			_bspan[id * 2] = lo
-			_bspan[id * 2 + 1] = hi
-	var hx: float = _ent[b + 3]
-	var hz: float = _ent[b + 5]
-	var reach: float = sqrt(hx * hx + hz * hz)
-	var ox: float = _ent[b]
-	var oz: float = _ent[b + 2]
-	for cj in range(int(floor((oz - reach) / CELL)), int(floor((oz + reach) / CELL)) + 1):
-		for ci in range(int(floor((ox - reach) / CELL)), int(floor((ox + reach) / CELL)) + 1):
-			for band in bands:
-				var k2 := _bkey(ci, cj, band)
-				var arr: PackedInt32Array = _bcells.get(k2, PackedInt32Array())
-				arr.append(id)
-				_bcells[k2] = arr
 
 ## The chart has moved: carry every entry into it.
 ##
@@ -277,13 +214,7 @@ static func recharted() -> void:
 		_ent[b + 2] = w.z
 		_ent[b + 6] = cos(yaw)
 		_ent[b + 7] = -sin(yaw)
-	_cells = {}
-	_bcells = {}
-	_bspan = PackedInt32Array()
-	for id2 in n:
-		_file(id2)
-		_file_band(id2)
-	stats["cells"] = _cells.size()
+	_fresh = PackedInt32Array(range(n))
 	# and the stair flights, the same way
 	if _ramp_laid.size() == _ramp.size():
 		for r in range(0, _ramp.size(), RSTRIDE):
@@ -365,56 +296,8 @@ static func add_batch(mesh: Mesh, xforms: Array, min_h := MIN_HEIGHT, soft_from 
 		_lay_last()
 		_dead.append(state)
 		_edited(id)
-		# every cell the footprint's bounding circle touches
-		var reach: float = sqrt(hx * hx + hz * hz)
-		var lo_i: int = int(floor((o.x - reach) / CELL))
-		var hi_i: int = int(floor((o.x + reach) / CELL))
-		var lo_j: int = int(floor((o.z - reach) / CELL))
-		var hi_j: int = int(floor((o.z + reach) / CELL))
-		for cj in range(lo_j, hi_j + 1):
-			for ci in range(lo_i, hi_i + 1):
-				var k := _key(ci, cj)
-				if not _cells.has(k):
-					_cells[k] = PackedInt32Array()
-				var arr: PackedInt32Array = _cells[k]
-				arr.append(id)
-				_cells[k] = arr
 	stats["count"] = _dead.size()
-	stats["cells"] = _cells.size()
 	return ids
-
-## The structure a point is inside, allowing `r` of clearance around it, or -1.
-## `r` is the radius of whatever is doing the asking -- a wing, a hull, a
-## warhead -- so a wingtip clipping a roof counts.
-##
-## Only the cells the query's own square overlaps. Every box is filed under
-## each cell its bounding circle touches, so a box that could contain a point
-## padded by `r` is filed in at least one cell within `r` of it.
-static func _hit0(p: Vector3, r := 0.0) -> int:
-	if _dead.is_empty():
-		return -1
-	for cj in range(int(floor((p.z - r) / CELL)), int(floor((p.z + r) / CELL)) + 1):
-		for ci in range(int(floor((p.x - r) / CELL)), int(floor((p.x + r) / CELL)) + 1):
-			var cell: Variant = _cells.get(_key(ci, cj))
-			if cell == null:
-				continue
-			for id in (cell as PackedInt32Array):
-				if _dead[id] != 0:
-					continue
-				var b: int = id * STRIDE
-				var dy: float = p.y - _ent[b + 1]
-				if dy < -r or dy > _ent[b + 4] + r:
-					continue
-				# into the instance's own frame, where the box is axis aligned
-				var dx: float = p.x - _ent[b]
-				var dz: float = p.z - _ent[b + 2]
-				var c: float = _ent[b + 6]
-				var s: float = _ent[b + 7]
-				var lx: float = dx * c + dz * s
-				var lz: float = -dx * s + dz * c
-				if absf(lx) <= _ent[b + 3] + r and absf(lz) <= _ent[b + 5] + r:
-					return id
-	return -1
 
 ## One box that is not part of a MultiMesh batch: a barricade, a wrecked car, a
 ## length of wall. Returns the entry, so whoever put it there can take it away
@@ -426,18 +309,24 @@ static func add_box(origin: Vector3, half_x: float, height: float, half_z: float
 		height, half_z]))
 	_ent.append_array(_turn(yaw))
 	_lay_last()
-	_dead.append(0)
-	_file(id)
+	_dead.append(LIVE)
 	_edited(id)
 	stats["count"] = _dead.size()
-	stats["cells"] = _cells.size()
 	return id
+
+## Entry `id`, one `add_box` made, is a bridge's parapet: see `RAIL`.
+static func set_rail(id: int) -> void:
+	_dead[id] = RAIL
+	_fresh.append(id)
+
+static func is_rail(id: int) -> bool:
+	return id >= 0 and id < _dead.size() and _dead[id] == RAIL
 
 ## Put entry `id` -- one `add_box` made, still in the field or taken out of it
 ## with `remove` -- somewhere else, as that box, and back in the field. For
 ## something that keeps a few boxes and moves them about rather than adding
-## new ones for ever (`NearScatter`). Where it was filed before it is passed
-## over, being nowhere near.
+## new ones for ever (`NearScatter`). Put where it already is, nothing has
+## changed, and nobody who keeps a picture of the field is told that it has.
 static func move_box(id: int, origin: Vector3, half_x: float, height: float, half_z: float,
 		yaw := 0.0) -> void:
 	if id < 0 or id >= _dead.size():
@@ -445,6 +334,8 @@ static func move_box(id: int, origin: Vector3, half_x: float, height: float, hal
 	var b: int = id * STRIDE
 	var row := PackedFloat32Array([origin.x, origin.y, origin.z, half_x, height, half_z])
 	row.append_array(_turn(yaw))
+	if _dead[id] == LIVE and _ent.slice(b, b + STRIDE) == row:
+		return
 	for k in STRIDE:
 		_ent[b + k] = row[k]
 	if _laid.size() == _ent.size():
@@ -458,19 +349,30 @@ static func move_box(id: int, origin: Vector3, half_x: float, height: float, hal
 		else:
 			for k in STRIDE:
 				_laid[b + k] = row[k]
-	_dead[id] = 0
-	_file(id)
-	# its bands as if new: they are filed where it is now, not taken as
-	# already filed because it stood through the same heights somewhere else
-	if _bspan.size() >= (id + 1) * 2 and _bspan[id * 2] != BAND_TALL:
-		_bspan[id * 2] = 1
-		_bspan[id * 2 + 1] = 0
+	_dead[id] = LIVE
 	_edited(id)
 
 static func remove(id: int) -> void:
 	if id >= 0 and id < _dead.size():
 		_dead[id] = GONE
 		_edited(id)
+
+## Boxes `ids` out of the field for the length of a question or two -- a thing
+## asking what is under it, which is not itself -- and `unhush` back in it as
+## they were (what `hush` gave back). Nothing has changed, so nothing that keeps
+## a picture of the field is told.
+static func hush(ids: PackedInt32Array) -> PackedByteArray:
+	var was := PackedByteArray()
+	for id in ids:
+		was.append(_dead[id])
+		_dead[id] = GONE
+	_fresh.append_array(ids)
+	return was
+
+static func unhush(ids: PackedInt32Array, was: PackedByteArray) -> void:
+	for k in ids.size():
+		_dead[ids[k]] = was[k]
+	_fresh.append_array(ids)
 
 # ------------------------------------------------------------ putting it back
 ## What the fighting has broken -- blown down, dug out from under, knocked flat
@@ -521,53 +423,13 @@ static func mend() -> int:
 	_wear.clear()
 	return n
 
-## The same question as `hit`, asked by something standing on the ground rather
-## than flying through the air. `hit` pads the box by `r` in every direction,
-## which is right for a wingtip and wrong for a man: it makes a waist-high wall
-## as tall as he can jump plus his own shoulder width, so nothing could ever be
-## vaulted. Here `r` is his width and his feet are a point.
-static func _blocks0(p: Vector3, r: float) -> int:
-	if _dead.is_empty():
-		return -1
-	# what can stop him starts below his head and ends above his feet: the
-	# bands from one to the other, and the tall ones
-	# (the keys worked out here rather than by `_bkey`: a call costs more
-	# in this loop than the lookup does)
-	var blo: int = clampi(int(floor((p.y + 0.02) / BAND)), -4000, 4000)
-	var bhi: int = clampi(int(floor((p.y + 1.85) / BAND)), -4000, 4000)
-	var b_from: int = blo - (1 if _tall_any else 0)
-	for cj in range(int(floor((p.z - r) / CELL)), int(floor((p.z + r) / CELL)) + 1):
-		for ci in range(int(floor((p.x - r) / CELL)), int(floor((p.x + r) / CELL)) + 1):
-			var whole: Variant = _cells.get(ci * 16777216 + cj)
-			if whole == null:
-				continue
-			# a cell with little in it is read whole; a crowded one, a
-			# building's floors, by the bands at his height
-			var dense: bool = (whole as PackedInt32Array).size() > DENSE
-			var base_k: int = (ci * 16777216 + cj) * 8192 + 4096
-			for band in range(b_from if dense else 0, (bhi if dense else 0) + 1):
-				var cell: Variant = _bcells.get(base_k + (BAND_TALL if band < blo else band)) \
-					if dense else whole
-				if cell == null:
-					continue
-				for id in (cell as PackedInt32Array):
-					if _dead[id] != 0:
-						continue
-					var b: int = id * STRIDE
-					var dy: float = p.y - _ent[b + 1]
-					# under it by more than his own height is walking beneath it:
-					# a crane's jib, a scaffold deck
-					if dy < -1.85 or dy >= _ent[b + 4] - 0.02:
-						continue
-					var dx: float = p.x - _ent[b]
-					var dz: float = p.z - _ent[b + 2]
-					var c: float = _ent[b + 6]
-					var s: float = _ent[b + 7]
-					var lx: float = dx * c + dz * s
-					var lz: float = -dx * s + dz * c
-					if absf(lx) <= _ent[b + 3] + r and absf(lz) <= _ent[b + 5] + r:
-						return id
-	return -1
+## The first structure found that is within `r` of `p` across the ground and
+## stands anywhere between `from` and `to` metres over it, or -1. What `hit`
+## and `blocks` both ask, over different heights.
+static func _stands0(p: Vector3, r: float, from: float, to: float, rails := true) -> int:
+	if not _fresh.is_empty():
+		tell()
+	return Sim.native.solid_stands(p, r, from, to, rails)
 
 ## How far along a segment the first structure is, as a fraction of it, or 1.0
 ## if the way is clear. This is what stops a bullet, and what decides whether
@@ -577,7 +439,9 @@ static func _blocks0(p: Vector3, r: float) -> int:
 ## What it met is left in `seg_id`, with `seg_exit` -- how far along the same
 ## line it comes out the other side, which may be past the end of it -- and
 ## `seg_soft`. A round that can go through things asks how much there is to
-## go through.
+## go through. The longest line looked along is six kilometres: nothing built
+## stops one that long, the curve of the ground does.
+
 ## Entries that are a great deal less to go through than their size: a hedge,
 ## a car's bodywork, a board fence. They count as soft to a round passing
 ## through and as solid to everything else.
@@ -585,13 +449,14 @@ static var _light := {}
 
 static func set_light(id: int) -> void:
 	_light[id] = true
+	Sim.native.solid_light(id)
 
 static func is_light(id: int) -> bool:
 	return _light.has(id)
 
 ## Entries that are a frame round glass: a car's glasshouse. Solid to whatever
 ## moves and stands, nothing at all to a round or a line of sight -- what stops
-## a round there is the pane (`TownSet.glass_hit`) and the pillars, and once
+## a round there is the pane (`Glass.hit`) and the pillars, and once
 ## the pane has gone there is a hole in the car to shoot through. As one box
 ## of bodywork the whole cabin stopped rounds that went in one window and out
 ## of the other.
@@ -599,192 +464,34 @@ static var _open := {}
 
 static func set_open(id: int) -> void:
 	_open[id] = true
+	Sim.native.solid_open(id)
+
+## Box `id` is a shut door: whoever comes to it on foot opens it (`Door`), so to
+## the planner (`Nav`) it is a doorway.
+static func set_door(id: int) -> void:
+	Sim.native.solid_door(id)
 
 static var seg_id := -1
 static var seg_exit := 1.0
 static var seg_soft := false
 
 static func _segment0(from: Vector3, to_in: Vector3) -> float:
+	if not _fresh.is_empty():
+		tell()
+	var t: float = Sim.native.solid_segment(from, to_in)
 	seg_id = -1
-	if _dead.is_empty():
-		return 1.0
-	# Never further than this. The cells are walked along the line, and a
-	# caller asking about a target in another country -- which a tank crew
-	# scanning the whole contact list does -- was asking for seventy thousand
-	# cells each way. Nothing built stops a line of sight that long anyway;
-	# the curve of the ground does.
-	var to := to_in
-	var full: float = from.distance_to(to_in)
-	# Something that has left the world -- an aeroplane whose physics has gone
-	# to infinity on its way into a hillside -- has a position that is not a
-	# number, and a line to it has no length to walk. Asked anyway, the walk
-	# below ran for ever, and the match stopped with it.
-	if not is_finite(full) or not from.is_finite() or not to_in.is_finite():
-		return 1.0
-	var part := 1.0
-	if full > MAX_SEGMENT:
-		part = MAX_SEGMENT / full
-		to = from.lerp(to_in, part)
-	var best := 1.0
-	var hit_id := -1
-	var hit_exit := 1.0
-	var d := to - from
-	# The cells the line actually passes through, in order along it, and
-	# nothing either side. Every box is filed under each cell its bounding
-	# circle touches, so wherever a box meets the line, the cell holding that
-	# point is one of these and the box is filed there. In order, so once the
-	# nearest wall found is nearer than the next cell begins, nothing further
-	# along can beat it and the walk stops -- a bullet step, a few metres long,
-	# is one or two cells and is over.
-	#
-	# It was a walk of samples with the nine cells round each, collected into
-	# two dictionaries allocated per call and then every box in them tested:
-	# with 160 m cells, the whole of a town for every tick of every round.
-	var ci := int(floor(from.x / CELL))
-	var cj := int(floor(from.z / CELL))
-	var ce := int(floor(to.x / CELL))
-	var cje := int(floor(to.z / CELL))
-	var si: int = 1 if d.x > 0.0 else -1
-	var sj: int = 1 if d.z > 0.0 else -1
-	# where along the line (as a fraction of it) the next x and z boundaries are
-	var tmx := INF
-	var tdx := INF
-	if absf(d.x) > 1e-9:
-		tmx = ((float(ci) + (1.0 if si > 0 else 0.0)) * CELL - from.x) / d.x
-		tdx = CELL / absf(d.x)
-	var tmz := INF
-	var tdz := INF
-	if absf(d.z) > 1e-9:
-		tmz = ((float(cj) + (1.0 if sj > 0 else 0.0)) * CELL - from.z) / d.z
-		tdz = CELL / absf(d.z)
-	var t_in := 0.0
-	# More than the line can cross, as a guard against a walk that never
-	# reaches its last cell through rounding: MAX_SEGMENT is 250 cells each way.
-	for _guard in 1100:
-		if t_in > best:
-			break
-		# the heights the line passes through in this cell: only what is
-		# filed under them can be in its way here
-		var t_out: float = minf(minf(tmx, tmz), minf(best, 1.0))
-		var ya: float = from.y + d.y * t_in
-		var yb: float = from.y + d.y * t_out
-		var blo: int = clampi(int(floor(minf(ya, yb) / BAND)), -4000, 4000)
-		var bhi: int = clampi(int(floor(maxf(ya, yb) / BAND)), -4000, 4000)
-		var base_k: int = (ci * 16777216 + cj) * 8192 + 4096
-		var whole: Variant = _cells.get(ci * 16777216 + cj)
-		var dense: bool = whole != null and (whole as PackedInt32Array).size() > DENSE
-		var b_lo: int = (blo - (1 if _tall_any else 0)) if dense else 0
-		var b_hi: int = bhi if dense else (0 if whole != null else -1)
-		for band in range(b_lo, b_hi + 1):
-			var cell: Variant = _bcells.get(base_k + (BAND_TALL if band < blo else band)) \
-				if dense else whole
-			if cell == null:
-				continue
-			for id in (cell as PackedInt32Array):
-				# soft as well as live: a round stops on a car
-				if _dead[id] == GONE:
-					continue
-				var b: int = id * STRIDE
-				var c: float = _ent[b + 6]
-				var s: float = _ent[b + 7]
-				var ox: float = from.x - _ent[b]
-				var oz: float = from.z - _ent[b + 2]
-				# origin and direction in the box's own frame
-				var px: float = ox * c + oz * s
-				var pz: float = -ox * s + oz * c
-				var py: float = from.y - _ent[b + 1]
-				var vx: float = d.x * c + d.z * s
-				var vz: float = -d.x * s + d.z * c
-				var t0 := 0.0
-				var t1: float = best
-				var x1 := INF
-				var hx: float = _ent[b + 3]
-				var hz: float = _ent[b + 5]
-				var hy: float = _ent[b + 4]
-				# x slab
-				if absf(vx) < 1e-7:
-					if absf(px) > hx:
-						continue
-				else:
-					var a: float = (-hx - px) / vx
-					var e: float = (hx - px) / vx
-					t0 = maxf(t0, minf(a, e))
-					t1 = minf(t1, maxf(a, e))
-					x1 = minf(x1, maxf(a, e))
-					if t0 > t1:
-						continue
-				# z slab
-				if absf(vz) < 1e-7:
-					if absf(pz) > hz:
-						continue
-				else:
-					var a2: float = (-hz - pz) / vz
-					var e2: float = (hz - pz) / vz
-					t0 = maxf(t0, minf(a2, e2))
-					t1 = minf(t1, maxf(a2, e2))
-					x1 = minf(x1, maxf(a2, e2))
-					if t0 > t1:
-						continue
-				# y slab, base to roof
-				if absf(d.y) < 1e-7:
-					if py < 0.0 or py > hy:
-						continue
-				else:
-					var a3: float = (0.0 - py) / d.y
-					var e3: float = (hy - py) / d.y
-					t0 = maxf(t0, minf(a3, e3))
-					t1 = minf(t1, maxf(a3, e3))
-					x1 = minf(x1, maxf(a3, e3))
-					if t0 > t1:
-						continue
-				# asked only of what the line meets, so it costs nothing in
-				# the walk: a glasshouse is no wall
-				if _open.has(id):
-					continue
-				best = t0
-				hit_id = id
-				hit_exit = x1
-		if ci == ce and cj == cje:
-			break
-		# into whichever neighbour the line crosses into first
-		if tmx < tmz:
-			t_in = tmx
-			tmx += tdx
-			ci += si
-		else:
-			t_in = tmz
-			tmz += tdz
-			cj += sj
-		if t_in > 1.0:
-			break
-	# as a fraction of the line that was asked about, not the part looked at
-	if best < 1.0:
-		seg_id = hit_id
-		seg_exit = hit_exit * part
-		seg_soft = hit_id >= 0 and (_dead[hit_id] == SOFT or _light.has(hit_id))
-	return 1.0 if best >= 1.0 else best * part
+	if t < 1.0:
+		seg_id = Sim.native.solid_met()
+		seg_exit = Sim.native.solid_exit()
+		seg_soft = _dead[seg_id] == SOFT or _light.has(seg_id)
+	return t
 
 ## How high the structures at a point stand, or the ground if there are none.
 ## What a helicopter has to clear to hover over a town.
 static func _top_at0(x: float, z: float) -> float:
-	var best := -1e9
-	# a point is inside a box only in the one cell it is in
-	var cell: Variant = _cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
-	if cell == null:
-		return best
-	for id in (cell as PackedInt32Array):
-		if _dead[id] != 0:
-			continue
-		var b: int = id * STRIDE
-		var dx: float = x - _ent[b]
-		var dz: float = z - _ent[b + 2]
-		var c: float = _ent[b + 6]
-		var s: float = _ent[b + 7]
-		var lx: float = dx * c + dz * s
-		var lz: float = -dx * s + dz * c
-		if absf(lx) <= _ent[b + 3] and absf(lz) <= _ent[b + 5]:
-			best = maxf(best, _ent[b + 1] + _ent[b + 4])
-	return best
+	if not _fresh.is_empty():
+		tell()
+	return Sim.native.solid_top(x, z)
 
 ## The floor a man at height `y` would be standing on here: the highest roof
 ## that is not above him. `top_at` answers "how tall is what is here", which is
@@ -796,44 +503,9 @@ static func _floor_under0(x: float, z: float, y: float) -> float:
 	# and a flight of stairs, where it is within a step of his feet
 	if not _ramp_cells.is_empty():
 		best = maxf(best, _ramp_floor0(x, z, y))
-	# down through the bands from his feet: a box is filed under the band
-	# its top is in, so once something is found as high as a band's bottom
-	# nothing in the bands below can be higher
-	var ci: int = int(floor(x / CELL))
-	var cj: int = int(floor(z / CELL))
-	var top_band: int = clampi(int(floor((y + 0.55) / BAND)), -4000, 4000)
-	var base_k: int = (ci * 16777216 + cj) * 8192 + 4096
-	var whole: Variant = _cells.get(ci * 16777216 + cj)
-	if whole == null:
-		return best
-	var dense: bool = (whole as PackedInt32Array).size() > DENSE
-	for step in (FLOOR_BANDS + 1) if dense else 1:
-		if dense and step == 0 and not _tall_any:
-			continue
-		var band: int = BAND_TALL if step == 0 else top_band - (step - 1)
-		if dense and step > 0 and best >= float(band + 1) * BAND:
-			break
-		var cell: Variant = _bcells.get(base_k + band) if dense else whole
-		if cell == null:
-			continue
-		for id in (cell as PackedInt32Array):
-			if _dead[id] != 0:
-				continue
-			var b: int = id * STRIDE
-			var top: float = _ent[b + 1] + _ent[b + 4]
-			if top > y + 0.55 or top <= best:
-				continue
-			var dx: float = x - _ent[b]
-			var dz: float = z - _ent[b + 2]
-			var c: float = _ent[b + 6]
-			var s: float = _ent[b + 7]
-			if absf(dx * c + dz * s) <= _ent[b + 3] and absf(-dx * s + dz * c) <= _ent[b + 5]:
-				best = top
-	return best
-
-## How far down `floor_under` looks for a floor, in bands: sixty metres. A man
-## further than that over the last roof under him comes down on the ground.
-const FLOOR_BANDS := 30
+	if not _fresh.is_empty():
+		tell()
+	return Sim.native.solid_floor(x, z, y, best)
 
 ## The highest top, here, of anything that starts below `below`: what a body
 ## going over at that height has to clear. `floor_under` takes anything whose
@@ -841,26 +513,9 @@ const FLOOR_BANDS := 30
 ## window -- which starts above a man's head and ends a metre above that --
 ## counted as something to vault, and no window could be got through.
 static func _clear_over0(x: float, z: float, below: float) -> float:
-	var best := -1e9
-	var cell: Variant = _cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
-	if cell == null:
-		return best
-	for id in (cell as PackedInt32Array):
-		if _dead[id] != 0:
-			continue
-		var b: int = id * STRIDE
-		if _ent[b + 1] >= below:
-			continue
-		var top: float = _ent[b + 1] + _ent[b + 4]
-		if top <= best:
-			continue
-		var dx: float = x - _ent[b]
-		var dz: float = z - _ent[b + 2]
-		var c: float = _ent[b + 6]
-		var s: float = _ent[b + 7]
-		if absf(dx * c + dz * s) <= _ent[b + 3] and absf(-dx * s + dz * c) <= _ent[b + 5]:
-			best = top
-	return best
+	if not _fresh.is_empty():
+		tell()
+	return Sim.native.solid_clear_over(x, z, below)
 
 ## Which face of a structure a point is against, and where on it: the outward
 ## normal, how far along the face the point is, and how long the face is either
@@ -895,30 +550,21 @@ static func _face_of0(id: int, p: Vector3) -> Dictionary:
 	return {"n": n, "along": along, "half": half, "foot": centre + n * off,
 		"base": _ent[b + 1], "top": _ent[b + 1] + _ent[b + 4]}
 
-## Every structure standing inside a rectangle of ground, as footprints:
-## [centre, half extents, yaw, height]. For drawing them -- a map zoomed in
-## far enough to show a street has to show what the street runs between.
-## `thin`: leave out anything narrower than this across, in metres either side
-## of its middle -- a building's wall bays and partitions, a fence -- before
-## the limit is counted, so a map is not handed a town's walls instead of its
-## buildings.
-static func footprints(lo: Vector2, hi: Vector2, limit := 1500, thin := 0.0, skips: Array = []) -> Array:
-	var out: Array = []
-	for id in _ids_in(lo, hi):
-		var skipped := false
-		for sk in skips:
-			if (sk as Dictionary).has(id):
-				skipped = true
-				break
-		if skipped:
-			continue
-		var b: int = id * STRIDE
-		if minf(_ent[b + 3], _ent[b + 5]) < thin:
-			continue
-		out.append([Vector2(_ent[b], _ent[b + 2]), Vector2(_ent[b + 3], _ent[b + 5]),
-			atan2(-_ent[b + 7], _ent[b + 6]), _ent[b + 4]])
-		if out.size() >= limit:
-			return out
+## What a map draws of the structures standing in a rectangle of ground, as
+## [corners, colours], three corners to a triangle, in metres from `at`: what is
+## over four metres high in the one colour, and the rest in the other. For
+## drawing them -- a map zoomed in far enough to show a street has to show what
+## the street runs between.
+##
+## `outlines` are drawn in place of whatever stands inside them, [x, z, half
+## across, half along, yaw, height] one after another; and what has been put down
+## as part of a building (`indoors`) is left out, as is anything narrower than
+## `thin` either side of its middle -- a partition, a fence. At most `limit` of
+## them all told.
+static func mapped(lo: Vector2, hi: Vector2, at: Vector2, limit: int, thin: float,
+		outlines: PackedFloat32Array, high: Color, low: Color) -> Array:
+	tell()
+	var rows := outlines.duplicate()
 	# and what is in a frame (a ship), where her frame has it now: on the map
 	# she is drawn where she is, on her course
 	for fid in _frames.size():
@@ -929,55 +575,40 @@ static func footprints(lo: Vector2, hi: Vector2, limit := 1500, thin := 0.0, ski
 				or o.z + reach < lo.y or o.z - reach > hi.y:
 			continue
 		for id in (_frame_ids[fid] as PackedInt32Array):
-			if _dead[id] == GONE:
-				continue
 			var b: int = id * STRIDE
-			if minf(_ent[b + 3], _ent[b + 5]) < thin:
+			if _dead[id] == GONE or minf(_ent[b + 3], _ent[b + 5]) < thin:
 				continue
 			var w: Vector3 = from_frame(fid, Vector3(_ent[b], _ent[b + 1], _ent[b + 2]))
-			out.append([Vector2(w.x, w.z), Vector2(_ent[b + 3], _ent[b + 5]),
+			rows.append_array([w.x, w.z, _ent[b + 3], _ent[b + 5],
 				atan2(-_ent[b + 7], _ent[b + 6]) + float(f[4]), _ent[b + 4]])
-			if out.size() >= limit:
-				return out
-	return out
+	return Sim.native.solid_map(lo, hi, at, limit, thin, rows, outlines.size(), high, low)
 
-## Every standing structure filed in a rectangle of ground, once each. A
-## rectangle with more cells in it than there are cells filled -- a map zoomed
-## out over kilometres, a big blast -- is cheaper as one pass over every box
-## than as a lookup per cell, most of which are empty.
+## The boxes `ids` are part of a building, or of what is in it, or are no more.
+static func indoors(ids: PackedInt32Array, on := true) -> void:
+	Sim.native.solid_indoor(ids, on)
+
+## Every standing structure filed in a rectangle of ground, once each; with
+## `soft`, what only stops rounds as well.
 static func _ids_in(lo: Vector2, hi: Vector2, soft := false) -> PackedInt32Array:
-	var out := PackedInt32Array()
-	var i0 := int(floor(lo.x / CELL))
-	var i1 := int(floor(hi.x / CELL))
-	var j0 := int(floor(lo.y / CELL))
-	var j1 := int(floor(hi.y / CELL))
-	if (i1 - i0 + 1) * (j1 - j0 + 1) > _cells.size():
-		for id in _dead.size():
-			if _dead[id] == GONE or (_dead[id] == SOFT and not soft):
-				continue
-			var b: int = id * STRIDE
-			var reach: float = sqrt(_ent[b + 3] * _ent[b + 3] + _ent[b + 5] * _ent[b + 5])
-			if _ent[b] + reach < lo.x or _ent[b] - reach > hi.x \
-					or _ent[b + 2] + reach < lo.y or _ent[b + 2] - reach > hi.y:
-				continue
-			out.append(id)
-		return out
-	var seen: Dictionary = {}
-	for cj in range(j0, j1 + 1):
-		for ci in range(i0, i1 + 1):
-			var cell: Variant = _cells.get(_key(ci, cj))
-			if cell == null:
-				continue
-			for id in (cell as PackedInt32Array):
-				if _dead[id] == GONE or (_dead[id] == SOFT and not soft) or seen.has(id):
-					continue
-				seen[id] = true
-				out.append(id)
-	return out
+	if not _fresh.is_empty():
+		tell()
+	return Sim.native.solid_ids(lo, hi, soft)
 
 ## Every standing structure filed in a rectangle of ground.
 static func ids_in(lo: Vector2, hi: Vector2) -> PackedInt32Array:
 	return _ids_in(lo, hi)
+
+## The same, but only what is `least` or more from its middle to its nearest side: the
+## blocks of a town, and not the hundred things to each of them standing about in it.
+static func wide_in(lo: Vector2, hi: Vector2, least: float) -> PackedInt32Array:
+	if not _fresh.is_empty():
+		tell()
+	return Sim.native.solid_wide(lo, hi, least)
+
+## Whatever may be within `r` of `p` on the flat, what only stops rounds as well: the
+## few worth measuring, for whoever has a long list of boxes of his own to go through.
+static func ids_by(p: Vector3, r: float) -> PackedInt32Array:
+	return _ids_in(Vector2(p.x - r, p.z - r), Vector2(p.x + r, p.z + r), true)
 
 static func gone(id: int) -> bool:
 	return id < 0 or id >= _dead.size() or _dead[id] == GONE
@@ -1422,8 +1053,9 @@ static func undermine(pos: Vector3, r: float) -> PackedInt32Array:
 	var down := PackedInt32Array()
 	if _dead.is_empty():
 		return down
-	var reach: float = r + 40.0
-	for id in _ids_in(Vector2(pos.x - reach, pos.z - reach), Vector2(pos.x + reach, pos.z + reach)):
+	# (filed by every cell it stands in: with none of it in the hole, it has not lost
+	# what holds it up, however big it is)
+	for id in _ids_in(Vector2(pos.x - r, pos.z - r), Vector2(pos.x + r, pos.z + r)):
 		if not _squash.has(id) or _dead[id] == GONE or _shelled.has(id) or _heap_ids.has(id) \
 				or _tough.has(id) or _falling.has(id):
 			continue
@@ -1465,8 +1097,16 @@ const NEAR_MAX := 64
 
 var _near: Array = []
 var _near_at := Vector3(1e12, 0, 1e12)
-## The pool of `_near`, for the bodies that land against it (`Ragdoll.unstick`).
-static var near_pool: Array = []
+## The box each of them stands for, -1 for none, and that box as it was then; and by
+## box, the body that stands for it.
+var _near_on := PackedInt32Array()
+var _near_row: Array[PackedFloat32Array] = []
+static var _near_of := {}
+## How far off the furthest of them is; up to which of `edits` the pool has been
+## gone over for what has changed there, and when it is to be again.
+var _near_reach := NEAR
+var _near_seen := 0
+var _near_next := 0
 
 ## The road bridges' decks, the same way: a box for each span between two
 ## stations -- the running surface and the girder under it, as `Scenery` draws
@@ -1478,6 +1118,7 @@ static var near_pool: Array = []
 const SPAN_NEAR := 320.0
 const SPAN_MAX := 48
 var _spans: Array = []
+var _span_on := PackedInt32Array()
 ## Every span on the map as [centre, basis, length], worked out once per set of
 ## bridges: the pool only picks from it.
 var _span_all: Array = []
@@ -1520,43 +1161,115 @@ func _ready() -> void:
 		sb.process_mode = Node.PROCESS_MODE_DISABLED
 		add_child(sb)
 		_near.append(sb)
-	near_pool = _near
+	_span_on.resize(SPAN_MAX)
+	_span_on.fill(-1)
+	_near_on.resize(NEAR_MAX)
+	_near_on.fill(-1)
+	_near_row.resize(NEAR_MAX)
+	_near_of.clear()
 
-## Move the pool to wherever the viewer is. Cheap and idempotent.
+## Move the pool to wherever the viewer is, and go over it where something near him
+## has been knocked down or put up: a man killed on a roof lay in the air where it
+## had been until somebody had walked fifty metres.
 func follow(eye_in: Vector3) -> void:
 	var eye: Vector3 = _pin if _pin.x < 1e11 else eye_in
-	var decks_moved: bool = not is_same(_span_src, Sim.roads.road_bridges) \
+	var moved: bool = _near_at.distance_squared_to(eye) >= 2500.0 or not is_same(_span_src, Sim.roads.road_bridges) \
 		or _span_gen != Sim.roads.cut_gen
-	if _near_at.distance_squared_to(eye) < 2500.0 and not decks_moved:
+	if moved:
+		_near_at = eye
+		_follow_spans(eye)
+	elif not _changed_near():
 		return
-	_near_at = eye
-	_follow_spans(eye)
-	var found: Array = []
-	for id in _ids_in(Vector2(eye.x - NEAR, eye.z - NEAR), Vector2(eye.x + NEAR, eye.z + NEAR)):
-		var b: int = id * STRIDE
-		var d := Vector2(_ent[b] - eye.x, _ent[b + 2] - eye.z).length()
-		if d < NEAR:
-			found.append([d, id])
-	found.sort_custom(func(a: Array, c: Array) -> bool: return a[0] < c[0])
+	_near_seen = edit_base + edits.size()
+	_near_next = Time.get_ticks_msec() + 200
+	if not _fresh.is_empty():
+		tell()
+	var want: PackedInt32Array = Sim.native.solid_near(_near_at, NEAR, NEAR_MAX)
+	_near_reach = NEAR
+	if want.size() == NEAR_MAX:
+		var last: int = want[NEAR_MAX - 1] * STRIDE
+		_near_reach = Vector2(_ent[last] - _near_at.x, _ent[last + 2] - _near_at.z).length()
+	# one that has been moved since it was given its body is another box
 	for i in NEAR_MAX:
-		var sb: StaticBody3D = _near[i]
-		if i >= found.size():
-			sb.process_mode = Node.PROCESS_MODE_DISABLED
-			sb.position = Vector3(0.0, -100000.0, 0.0)
+		var id: int = _near_on[i]
+		if id >= 0 and _near_row[i] != _ent.slice(id * STRIDE, (id + 1) * STRIDE):
+			_near_of.erase(id)
+			_near_on[i] = -2
+	var others: Array = []
+	for e: Vector2i in _changes(_near_on, want):
+		var sb: StaticBody3D = _near[e.x]
+		_near_of.erase(_near_on[e.x])
+		_near_on[e.x] = e.y
+		others.append(sb)
+		if e.y < 0:
+			_put_away(sb)
 			continue
-		var id2: int = found[i][1]
-		var b2: int = id2 * STRIDE
+		var row: PackedFloat32Array = _ent.slice(e.y * STRIDE, (e.y + 1) * STRIDE)
+		_near_row[e.x] = row
+		_near_of[e.y] = sb
 		var cs := sb.get_child(0) as CollisionShape3D
-		var box := cs.shape as BoxShape3D
-		box.size = Vector3(_ent[b2 + 3] * 2.0, _ent[b2 + 4], _ent[b2 + 5] * 2.0)
-		cs.position = Vector3(0.0, _ent[b2 + 4] * 0.5, 0.0)
-		sb.position = Vector3(_ent[b2], _ent[b2 + 1], _ent[b2 + 2])
-		sb.rotation = Vector3(0.0, atan2(-_ent[b2 + 7], _ent[b2 + 6]), 0.0)
+		(cs.shape as BoxShape3D).size = Vector3(row[3] * 2.0, row[4], row[5] * 2.0)
+		cs.position = Vector3(0.0, row[4] * 0.5, 0.0)
+		sb.position = Vector3(row[0], row[1], row[2])
+		sb.rotation = Vector3(0.0, atan2(-row[7], row[6]), 0.0)
 		sb.process_mode = Node.PROCESS_MODE_INHERIT
 	# A box put down round a body already lying there -- a car, a hedge, a
 	# wall he fell against, given a body as the viewer came near -- threw him
 	# out of it in one step, into the air with nothing gone off.
-	Ragdoll.unstick(_near)
+	if not others.is_empty():
+		Ragdoll.unstick(others)
+
+## Whether any box near enough to have a body has changed since the pool was last
+## gone over; asked five times a second at most.
+func _changed_near() -> bool:
+	var upto: int = edit_base + edits.size()
+	if upto == _near_seen or Time.get_ticks_msec() < _near_next:
+		return false
+	var from: int = _near_seen - edit_base
+	_near_seen = upto
+	if from < 0:
+		return true
+	var at := Vector2(_near_at.x, _near_at.z)
+	for i in range(from, edits.size()):
+		if (edits[i] as Rect2).grow(_near_reach).has_point(at):
+			return true
+	return false
+
+## What has to change for a pool to stand for `want` between them, `on` being what
+## each stands for now (-1 nothing): [which, for what], or -1 for one there is
+## nothing for. Whatever stands for one of them already is left as it is: moving a
+## body is dear, and a step down a street changes a few of them.
+static func _changes(on: PackedInt32Array, want: PackedInt32Array) -> Array[Vector2i]:
+	var due := {}
+	for w in want:
+		due[w] = true
+	var spare := PackedInt32Array()
+	for i in on.size():
+		if not due.erase(on[i]):
+			spare.append(i)
+	var out: Array[Vector2i] = []
+	for w: int in due:
+		out.append(Vector2i(spare[out.size()], w))
+	for k in range(out.size(), spare.size()):
+		if on[spare[k]] != -1:
+			out.append(Vector2i(spare[k], -1))
+	return out
+
+## Out of the way, and whatever lay on it wakes and falls: told to the physics at
+## once, while it still is where they are.
+static func _put_away(sb: StaticBody3D) -> void:
+	var off := Vector3(0.0, -100000.0, 0.0)
+	PhysicsServer3D.body_set_state(sb.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, Transform3D(Basis(), off))
+	sb.position = off
+	sb.process_mode = Node.PROCESS_MODE_DISABLED
+
+## The bodies that stand for boxes within `r` of `p` each way on the flat.
+static func bodies_near(p: Vector3, r: float) -> Array:
+	var out: Array = []
+	for id in _ids_in(Vector2(p.x - r, p.z - r), Vector2(p.x + r, p.z + r)):
+		if _near_of.has(id):
+			out.append(_near_of[id])
+	return out
 
 ## Every span of every road bridge as a box: [centre, basis, length]. The deck
 ## is drawn station to station, each end panel lapping `Sim.roads.BRIDGE_LAP` past
@@ -1597,6 +1310,9 @@ func _index_spans() -> void:
 func _follow_spans(eye: Vector3) -> void:
 	if not is_same(_span_src, Sim.roads.road_bridges) or _span_gen != Sim.roads.cut_gen:
 		_index_spans()
+		for i in SPAN_MAX:
+			if _span_on[i] >= 0:
+				_span_on[i] = -2
 	var found: Array = []
 	for k in _span_all.size():
 		var sp: Array = _span_all[k]
@@ -1605,14 +1321,19 @@ func _follow_spans(eye: Vector3) -> void:
 		var d: float = maxf(Vector2(c.x - eye.x, c.z - eye.z).length() - float(sp[2]) * 0.5, 0.0)
 		if d < SPAN_NEAR:
 			found.append([d, k])
-	found.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-	for i in SPAN_MAX:
-		var sb: StaticBody3D = _spans[i]
-		if i >= found.size():
-			sb.process_mode = Node.PROCESS_MODE_DISABLED
-			sb.position = Vector3(0.0, -100000.0, 0.0)
+	if found.size() > SPAN_MAX:
+		found.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+		found.resize(SPAN_MAX)
+	var want := PackedInt32Array()
+	for f: Array in found:
+		want.append(f[1])
+	for e: Vector2i in _changes(_span_on, want):
+		var sb: StaticBody3D = _spans[e.x]
+		_span_on[e.x] = e.y
+		if e.y < 0:
+			_put_away(sb)
 			continue
-		var sp2: Array = _span_all[found[i][1]]
+		var sp2: Array = _span_all[e.y]
 		var box := (sb.get_child(0) as CollisionShape3D).shape as BoxShape3D
 		box.size = Vector3(Sim.roads.BRIDGE_HALF * 2.0, Sim.roads.BRIDGE_GIRDER, float(sp2[2]))
 		sb.global_transform = Transform3D(sp2[1], sp2[0])
@@ -1678,10 +1399,7 @@ static func make_frame(ids: PackedInt32Array, ramps: PackedInt32Array, xf: Trans
 			for k in STRIDE:
 				_laid[b + k] = _ent[b + k]
 		_fr_of[id] = fid
-		# filed again where it is now; where it was filed before it is passed
-		# over, being nowhere near
-		_file(id)
-		_file_band(id)
+		_fresh.append(id)
 	for rid in ramps:
 		var r: int = rid * RSTRIDE
 		if rid < 0 or r >= _ramp.size():
@@ -1745,25 +1463,32 @@ static func _frames_near(p: Vector3, pad := 0.0) -> Array:
 
 # ---- every question, asked in the world and in each frame near it
 
-static func hit(p: Vector3, r := 0.0) -> int:
-	var id: int = _hit0(p, r)
+static func _stands(p: Vector3, r: float, from: float, to: float, rails := true) -> int:
+	var id: int = _stands0(p, r, from, to, rails)
 	if id >= 0 or _frames.is_empty():
 		return id
-	for fid in _frames_near(p, r):
-		id = _hit0(to_frame(fid, p), r)
+	for fid in _frames_near(p, r + 2.0):
+		id = _stands0(to_frame(fid, p), r, from, to)
 		if id >= 0:
 			return id
 	return -1
 
-static func blocks(p: Vector3, r: float) -> int:
-	var id: int = _blocks0(p, r)
-	if id >= 0 or _frames.is_empty():
-		return id
-	for fid in _frames_near(p, r + 2.0):
-		id = _blocks0(to_frame(fid, p), r)
-		if id >= 0:
-			return id
-	return -1
+## The structure a point is inside, allowing `r` of clearance around it, or -1.
+## `r` is the radius of whatever is doing the asking -- a wing, a hull, a
+## warhead -- so a wingtip clipping a roof counts. `rails` false leaves out the
+## parapets of bridges (`RAIL`): for what drives.
+static func hit(p: Vector3, r := 0.0, rails := true) -> int:
+	return _stands(p, r, -r, r, rails)
+
+## The same question as `hit`, asked by something standing on the ground rather
+## than flying through the air. `hit` pads the box by `r` in every direction,
+## which is right for a wingtip and wrong for a man: it makes a waist-high wall
+## as tall as he can jump plus his own shoulder width, so nothing could ever be
+## vaulted. Here `r` is his width and his feet are a point: what can stop him
+## ends above them, and starts below his head. Under it by more than his own
+## height is walking beneath it, a crane's jib or a scaffold deck.
+static func blocks(p: Vector3, r: float, rails := true) -> int:
+	return _stands(p, r, 0.02, 1.85, rails)
 
 static func segment(from: Vector3, to_in: Vector3) -> float:
 	var t: float = _segment0(from, to_in)

@@ -861,7 +861,7 @@ func _clear_ahead(tk: Tank, at: int, road_r: Vector3, lane: float) -> float:
 		var i: int = mini(at + k, course.size() - 1)
 		var q: Vector3 = course[i] + road_r * lane
 		var probe := Vector3(q.x, q.y + 1.0, q.z)
-		if Obstacles.blocks(probe, 1.4) >= 0:
+		if Obstacles.blocks(probe, 1.4, false) >= 0:
 			return Vector2(q.x - pos.x, q.z - pos.z).length()
 		for o in _still:
 			var on: Node3D = o
@@ -1041,7 +1041,7 @@ func _line_the_route() -> void:
 		var gy: float = Sim.height_at(q.x, q.z)
 		# clear of this road and of any other -- a junction, the far
 		# carriageway, a street
-		if ok and Sim.roads.road_distance(q.x, q.z) < VERGE - 1.0:
+		if ok and Sim.roads.road_distance(q.x, q.z, VERGE) < VERGE - 1.0:
 			ok = false
 		if ok and absf(gy - p.y) < 3.0 and Sim.normal_at(q.x, q.z).y > 0.94 \
 				and Obstacles.blocks(Vector3(q.x, gy + 1.0, q.z), 5.0) < 0:

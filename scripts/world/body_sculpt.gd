@@ -445,7 +445,6 @@ static func mesh(shapes: PackedFloat32Array, box: AABB) -> Array:
 		return []
 	return sc.call(&"mesh", shapes, CELL, box.position, box.end, SOFT, 0.9)
 
-## The skinned body from what `mesh` made: [Skeleton3D, MeshInstance3D].
 ## The hands, sculpted finer than the body (a finger is a centimetre and a
 ## half across): for each, [shapes, box], to mesh with `HAND_CELL`.
 const HAND_CELL := 0.0034
@@ -500,44 +499,58 @@ static func hand_meshes(jobs: Array) -> Array:
 		out.append(sc.call(&"mesh", j[0], HAND_CELL, box.position, box.end, 0.006, 0.6))
 	return out
 
-static func _surface(m: Array) -> Array:
-	var arrays: Array = []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = m[0]
-	arrays[Mesh.ARRAY_NORMAL] = m[1]
-	arrays[Mesh.ARRAY_COLOR] = m[2]
-	arrays[Mesh.ARRAY_INDEX] = m[3]
-	arrays[Mesh.ARRAY_BONES] = m[4]
-	arrays[Mesh.ARRAY_WEIGHTS] = m[5]
-	# the pattern where it is at rest (see `Flesh`)
-	arrays[Mesh.ARRAY_TEX_UV] = m[6]
-	arrays[Mesh.ARRAY_TEX_UV2] = m[7]
-	return arrays
+## Pieces from `Sculpt.mesh` as one mesh, a surface to each, and what is drawn of
+## them from further off; null if there is nothing in any of them. `on_bones`: to be
+## hung on his bones, not on a joint. On a worker: a body is a hundred thousand
+## triangles, and working out its levels took the frame he was put on in fifty
+## milliseconds, and his head twenty.
+static func in_one(pieces: Array, mat: Material, on_bones: bool) -> ArrayMesh:
+	var im := ImporterMesh.new()
+	for m: Array in pieces:
+		if m.size() < 8:
+			continue
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = m[0]
+		arrays[Mesh.ARRAY_NORMAL] = m[1]
+		arrays[Mesh.ARRAY_COLOR] = m[2]
+		arrays[Mesh.ARRAY_INDEX] = m[3]
+		if on_bones:
+			arrays[Mesh.ARRAY_BONES] = m[4]
+			arrays[Mesh.ARRAY_WEIGHTS] = m[5]
+		# the pattern where it is at rest (see `Flesh`)
+		arrays[Mesh.ARRAY_TEX_UV] = m[6]
+		arrays[Mesh.ARRAY_TEX_UV2] = m[7]
+		im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, mat)
+	if im.get_surface_count() == 0:
+		return null
+	im.generate_lods(25.0, 60.0, [])
+	return im.get_mesh()
 
-static func dress(fig: Pilot, rest: Array, m: Array, mat: Material, hands: Array = []) -> Array:
-	if m.size() < 8:
-		return []
+## His bones at rest, with nothing on them yet.
+static func skeleton(fig: Pilot, rest: Array) -> Skeleton3D:
 	var skel := Skeleton3D.new()
 	skel.name = "BodySkel"
-	var skin := Skin.new()
 	var bl: Array = all_bones(fig)
 	for i in rest.size():
 		skel.add_bone(String(bl[i][0]))
 		skel.set_bone_rest(i, rest[i])
-		skin.add_bind(i, (rest[i] as Transform3D).affine_inverse())
-	var im := ImporterMesh.new()
-	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, _surface(m), [], {}, mat)
-	for h in hands:
-		if (h as Array).size() >= 8:
-			im.add_surface(Mesh.PRIMITIVE_TRIANGLES, _surface(h), [], {}, mat)
-	im.generate_lods(25.0, 60.0, [])
-	var mi := MeshInstance3D.new()
-	mi.name = "BodySculpt"
-	mi.mesh = im.get_mesh()
-	mi.skin = skin
-	skel.add_child(mi)
-	mi.skeleton = NodePath("..")
-	return [skel, mi]
+	return skel
+
+## `mesh` on the bones of `skel` as `nm`, in place of what was there by that name.
+static func hang(skel: Skeleton3D, nm: String, m: Mesh) -> MeshInstance3D:
+	var mi: MeshInstance3D = skel.get_node_or_null(nm)
+	if mi == null:
+		mi = MeshInstance3D.new()
+		mi.name = nm
+		# one binding for all there is on them
+		var other: MeshInstance3D = skel.get_child(0) if skel.get_child_count() > 0 else null
+		mi.skin = other.skin if other != null else skel.create_skin_from_rest_transforms()
+		mi.mesh = m
+		skel.add_child(mi)
+		mi.skeleton = NodePath("..")
+	mi.mesh = m
+	return mi
 
 # ------------------------------------------------------------------ the head
 ## The head is sculpted finer than the body, in the head joint's frame (the
@@ -812,25 +825,6 @@ static func head_meshes(l: Dictionary, dead: bool, hair_on: bool, holes: Array =
 	# and the strands over the hair (`HairStrands`)
 	out.append(HairStrands.build(out[1], String(l["hair_style"]), l["hair_col"], int(l.get("seed", 1))))
 	return out
-
-## A plain mesh (not skinned) from `Sculpt.mesh`'s arrays.
-static func plain(m: Array, mat: Material) -> MeshInstance3D:
-	if m.size() < 8:
-		return null
-	var arrays: Array = []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = m[0]
-	arrays[Mesh.ARRAY_NORMAL] = m[1]
-	arrays[Mesh.ARRAY_COLOR] = m[2]
-	arrays[Mesh.ARRAY_INDEX] = m[3]
-	arrays[Mesh.ARRAY_TEX_UV] = m[6]
-	arrays[Mesh.ARRAY_TEX_UV2] = m[7]
-	var im := ImporterMesh.new()
-	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, mat)
-	im.generate_lods(25.0, 60.0, [])
-	var mi := MeshInstance3D.new()
-	mi.mesh = im.get_mesh()
-	return mi
 
 # ----------------------------------------------------------------- clothes
 ## Clothes as clothes: each garment its own layer over him, not his skin

@@ -196,8 +196,50 @@ const RAMP_HALF := 20.0
 ## to a cell either side of it (`HEAD_REACH` in world.rs): the head's half
 ## width at its widest, 31 m, and its side slope.
 const RAMP_HEAD := 40.0
+
+## One length of a deck, from a station to the next, and what everything asked
+## about a deck needs of it. Each of the questions below used to work this out
+## again, from the stations, for every length of every bridge in the country
+## whose box the point was in -- and a car asks for every wheel and every
+## corner of its floor, a hundred and twenty times a second.
+class Span:
+	var bi: int                     # which bridge, and which length of it
+	var i: int
+	var head: bool                  # the first of the bridge, and the last:
+	var tail: bool                  # there is an end panel beyond it
+	var a: Vector2                  # its first station
+	var dir: Vector2                # the way along it, and across it to the left
+	var left: Vector2
+	var run: float                  # from the one station to the next
+	var back: float                 # how far it reaches past each of them
+	var on: float
+	var ya: float                   # its height at each, as designed
+	var yb: float
+	var laps: PackedFloat32Array    # how far the end panels fall, LAP_N places across each
+	## The same as something solid, for a line to meet: a box and its middle and
+	## the way it lies, running surface and girder, as `Obstacles` gives the
+	## physics.
+	var box: AABB
+	var mid: Vector3
+	var axes: Basis
+
+	## The height of the deck `u` metres on from the first station, before the
+	## planet's curve is taken off it.
+	func top(u: float) -> float:
+		return lerpf(ya, yb, clampf(u / run, 0.0, 1.0))
+
+	## How far along it the nearest point of its middle line is to `q`, no
+	## further past either station than it reaches.
+	func along(q: Vector2) -> float:
+		return clampf((q - a).dot(dir), -back, run + on)
+
 var _deck_src: Array = []
-var _deck_idx: Array = []           # {lo, hi, pts, ys, ramps, laps, bi}
+var _deck_idx: Array = []           # a bridge each: {lo, hi, ramps, spans}
+## The spans over each square of country, SPAN_CELL across: every one that any
+## point of the square is on, or within SPAN_BESIDE of.
+var _span_cells: Dictionary = {}    # Vector2i -> Array of Span
+const SPAN_CELL := 64.0
+const SPAN_BESIDE := 3.0
 
 ## The deck segments that have come down: Vector2i(bridge, segment) -> true,
 ## the segment from station `segment` to the next. A crater under a pier or an
@@ -214,6 +256,7 @@ func clear_cuts() -> void:
 		return
 	deck_cuts.clear()
 	cut_gen += 1
+	Sim.native.decks_cut(_cuts_told())
 
 func is_cut(bi: int, seg: int) -> bool:
 	return not deck_cuts.is_empty() and deck_cuts.has(Vector2i(bi, seg))
@@ -236,6 +279,15 @@ func cut_deck(bi: int, i0: int, i1: int) -> void:
 					deck_cuts[Vector2i(bj, s)] = true
 					break
 	cut_gen += 1
+	Sim.native.decks_cut(_cuts_told())
+
+## The lengths that are down, for the extension: bridge and length by turns.
+func _cuts_told() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for c: Vector2i in deck_cuts:
+		out.append(c.x)
+		out.append(c.y)
+	return out
 const CORR_CELL := 64.0
 
 ## Every corridor leg, and which cells of a coarse grid each one touches.
@@ -936,16 +988,19 @@ func _bridge_end(li: int, k: int) -> bool:
 	var after := k + 1 < flags.size() and flags[k + 1] == F_BRIDGE
 	return before != after
 
-## How far an end panel falls at `across` (0 the deck's left edge, 1 its
-## right), from the LAP_N heights starting at `at` in `laps`.
-static func _lap_dy(laps: PackedFloat32Array, at: int, across: float) -> float:
-	var f: float = clampf(across * float(LAP_N - 1), 0.0, float(LAP_N - 1))
-	var k: int = mini(int(f), LAP_N - 2)
-	return lerpf(laps[at + k], laps[at + k + 1], f - float(k))
-
 func _index_bridge_decks() -> void:
 	_deck_src = road_bridges
 	_deck_idx = []
+	_span_cells = {}
+	# How far the end panels fall to meet the road at their outer edge:
+	# `Scenery._deck_lap`, which draws them, and the same numbers.
+	# ...at LAP_N points across its outer edge, as it is drawn, so what a foot
+	# or a wheel stands on there is the panel that is seen: for each end, from
+	# the deck's left edge (looking along it from the first station to the last)
+	# to its right. Every bridge's asked for at once: a pair of asks a bridge
+	# was the whole pool woken twice for each.
+	var edges := PackedVector2Array()
+	var tops := PackedFloat32Array()
 	for bi in road_bridges.size():
 		var br: Dictionary = road_bridges[bi]
 		var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
@@ -956,41 +1011,142 @@ func _index_bridge_decks() -> void:
 		var lo := Vector2(INF, INF)
 		var hi := Vector2(-INF, -INF)
 		for q in pts:
-			lo = Vector2(minf(lo.x, q.x), minf(lo.y, q.y))
-			hi = Vector2(maxf(hi.x, q.x), maxf(hi.y, q.y))
-		var m := BRIDGE_HALF + BRIDGE_LAP + 1.0
-		lo -= Vector2(m, m)
-		hi += Vector2(m, m)
+			lo = lo.min(q)
+			hi = hi.max(q)
+		var m := Vector2.ONE * (BRIDGE_HALF + BRIDGE_LAP + 1.0)
+		lo -= m
+		hi += m
 		for r in ramps:
 			for q2 in (r as PackedVector2Array):
-				lo = Vector2(minf(lo.x, q2.x - RAMP_HEAD), minf(lo.y, q2.y - RAMP_HEAD))
-				hi = Vector2(maxf(hi.x, q2.x + RAMP_HEAD), maxf(hi.y, q2.y + RAMP_HEAD))
-		# How far the end panels fall to meet the road at their outer edge:
-		# `Scenery._deck_lap`, which draws them, and the same numbers.
-		# ...at LAP_N points across its outer edge, as it is drawn, so what a
-		# foot or a wheel stands on there is the panel that is seen: for each
-		# end, from the deck's left edge (looking along it from the first
-		# station to the last) to its right
-		var laps := PackedFloat32Array()
-		var along0: Vector2 = (pts[1] - pts[0]).normalized()
-		var left0 := Vector2(-along0.y, along0.x)
-		var along1: Vector2 = (pts[pts.size() - 1] - pts[pts.size() - 2]).normalized()
-		var left1 := Vector2(-along1.y, along1.x)
+				lo = lo.min(q2 - Vector2.ONE * RAMP_HEAD)
+				hi = hi.max(q2 + Vector2.ONE * RAMP_HEAD)
+		var last := pts.size() - 1
 		for e in 2:
-			var st: Vector2 = pts[0] if e == 0 else pts[pts.size() - 1]
-			var nx: Vector2 = pts[1] if e == 0 else pts[pts.size() - 2]
-			var tip: Vector2 = st + (st - nx).normalized() * BRIDGE_LAP
-			var lf: Vector2 = left0 if e == 0 else left1
-			var top: float = (ys[0] if e == 0 else ys[ys.size() - 1]) - Sim.planet_drop(st.x, st.y)
-			var edge := PackedVector2Array()
+			var st: Vector2 = pts[0] if e == 0 else pts[last]
+			var nx: Vector2 = pts[1] if e == 0 else pts[last - 1]
+			var off: Vector2 = (st - nx).normalized()
+			var lf: Vector2 = Vector2(off.y, -off.x) if e == 0 else Vector2(-off.y, off.x)
 			for k in LAP_N:
-				edge.append(tip + lf * BRIDGE_HALF * (1.0 - 2.0 * float(k) / float(LAP_N - 1)))
-			var got: PackedFloat32Array = Sim.native.surfaces_at(edge, Terrain.BASE_CELL)
-			for k in LAP_N:
-				var dy: float = got[k] + 0.03 - top if got.size() > k else 0.0
-				laps.append(clampf(dy, -BRIDGE_STEP, BRIDGE_STEP))
-		_deck_idx.append({"lo": lo, "hi": hi, "pts": pts, "ys": ys, "ramps": ramps,
-			"laps": laps, "bi": bi})
+				edges.append(st + off * BRIDGE_LAP
+					+ lf * BRIDGE_HALF * (1.0 - 2.0 * float(k) / float(LAP_N - 1)))
+			tops.append((ys[0] if e == 0 else ys[last]) - Sim.planet_drop(st.x, st.y))
+		_deck_idx.append({"lo": lo, "hi": hi, "ramps": ramps, "spans": _spans_of(bi, pts, ys)})
+	if _deck_idx.is_empty():
+		_tell_decks()
+		return
+	var got: PackedFloat32Array = Sim.native.surfaces_at(edges, Terrain.BASE_CELL)
+	for n in _deck_idx.size():
+		var laps := PackedFloat32Array()
+		for k in LAP_N * 2:
+			var at: int = n * LAP_N * 2 + k
+			var fall: float = got[at] + 0.03 - tops[n * 2 + (0 if k < LAP_N else 1)] if at < got.size() else 0.0
+			laps.append(clampf(fall, -BRIDGE_STEP, BRIDGE_STEP))
+		for sp: Span in _deck_idx[n]["spans"]:
+			sp.laps = laps
+			_file_span(sp)
+	_tell_decks()
+
+## The lengths of deck there are, for the extension, which answers the two
+## questions asked of them most: what a line meets (`deck_segment`) and the
+## floor (`bridge_floor`). A row to each, as `decks.rs` reads them.
+func _tell_decks() -> void:
+	var rows := PackedFloat64Array()
+	for b: Dictionary in _deck_idx:
+		for sp: Span in b["spans"]:
+			rows.append_array([sp.bi, sp.i, 1.0 if sp.head else 0.0, 1.0 if sp.tail else 0.0,
+				sp.a.x, sp.a.y, sp.dir.x, sp.dir.y, sp.run, sp.back, sp.on, sp.ya, sp.yb])
+			for v: Vector3 in [sp.mid, sp.axes.x, sp.axes.y, sp.axes.z, sp.box.size]:
+				rows.append_array([v.x, v.y, v.z])
+			for y in sp.laps:
+				rows.append(y)
+	Sim.native.decks_lay(rows, _cuts_told())
+
+func _spans_of(bi: int, pts: PackedVector2Array, ys: PackedFloat32Array) -> Array:
+	var out: Array = []
+	for i in pts.size() - 1:
+		var run: float = pts[i].distance_to(pts[i + 1])
+		if run < 0.5:
+			continue
+		var sp := Span.new()
+		sp.bi = bi
+		sp.i = i
+		sp.head = i == 0
+		sp.tail = i == pts.size() - 2
+		sp.a = pts[i]
+		sp.run = run
+		sp.dir = (pts[i + 1] - pts[i]) / run
+		sp.left = Vector2(-sp.dir.y, sp.dir.x)
+		sp.back = BRIDGE_LAP if sp.head else JOINT_LAP
+		sp.on = BRIDGE_LAP if sp.tail else JOINT_LAP
+		sp.ya = ys[i]
+		sp.yb = ys[i + 1]
+		# solid as far as its end panels and no further: at a joint the next
+		# length takes over from it
+		var p0: Vector2 = pts[i] - sp.dir * (BRIDGE_LAP if sp.head else 0.0)
+		var p1: Vector2 = pts[i + 1] + sp.dir * (BRIDGE_LAP if sp.tail else 0.0)
+		var t0 := Vector3(p0.x, sp.ya - Sim.planet_drop(p0.x, p0.y), p0.y)
+		var t1 := Vector3(p1.x, sp.yb - Sim.planet_drop(p1.x, p1.y), p1.y)
+		var fwd: Vector3 = (t1 - t0).normalized()
+		var across := Vector3(sp.dir.y, 0.0, -sp.dir.x)
+		sp.axes = Basis(across, fwd.cross(across).normalized(), fwd)
+		sp.mid = (t0 + t1) * 0.5 - sp.axes.y * BRIDGE_GIRDER * 0.5
+		var size := Vector3(BRIDGE_HALF * 2.0, BRIDGE_GIRDER, t0.distance_to(t1))
+		sp.box = AABB(size * -0.5, size)
+		out.append(sp)
+	return out
+
+func _file_span(sp: Span) -> void:
+	var p0: Vector2 = sp.a - sp.dir * sp.back
+	var p1: Vector2 = sp.a + sp.dir * (sp.run + sp.on)
+	var m := Vector2.ONE * (BRIDGE_HALF + SPAN_BESIDE)
+	var c0 := Vector2i(((p0.min(p1) - m) / SPAN_CELL).floor())
+	var c1 := Vector2i(((p0.max(p1) + m) / SPAN_CELL).floor())
+	for cz in range(c0.y, c1.y + 1):
+		for cx in range(c0.x, c1.x + 1):
+			var key := Vector2i(cx, cz)
+			if not _span_cells.has(key):
+				_span_cells[key] = []
+			(_span_cells[key] as Array).append(sp)
+
+const NO_SPANS: Array = []
+
+## The spans at (x, z), and those it is within SPAN_BESIDE of the side of.
+func _spans_at(x: float, z: float) -> Array:
+	index_bridges()
+	return _span_cells.get(Vector2i(floori(x / SPAN_CELL), floori(z / SPAN_CELL)), NO_SPANS)
+
+## The spans anywhere near the box from `lo` to `hi`; one of them may be in it
+## more than once. By the squares it covers, or, where it covers more of those
+## than there are bridges -- a sight line across a valley -- by the bridges.
+func _spans_in(lo: Vector2, hi: Vector2) -> Array:
+	index_bridges()
+	var c0 := Vector2i((lo / SPAN_CELL).floor())
+	var c1 := Vector2i((hi / SPAN_CELL).floor())
+	var out: Array = []
+	if (c1.x - c0.x + 1) * (c1.y - c0.y + 1) > _deck_idx.size():
+		for b in _deck_idx:
+			var blo: Vector2 = b["lo"]
+			var bhi: Vector2 = b["hi"]
+			if hi.x >= blo.x and lo.x <= bhi.x and hi.y >= blo.y and lo.y <= bhi.y:
+				out.append_array(b["spans"])
+		return out
+	for cz in range(c0.y, c1.y + 1):
+		for cx in range(c0.x, c1.x + 1):
+			out.append_array(_span_cells.get(Vector2i(cx, cz), NO_SPANS))
+	return out
+
+## Is any of a deck near enough to something `r` across at (x, z) to matter to
+## it? One question for the whole of a vehicle or an aircraft, before the one
+## for every wheel of it.
+func deck_near(x: float, z: float, r: float) -> bool:
+	if road_bridges.is_empty():
+		return false
+	index_bridges()
+	for cz in range(floori((z - r) / SPAN_CELL), floori((z + r) / SPAN_CELL) + 1):
+		for cx in range(floori((x - r) / SPAN_CELL), floori((x + r) / SPAN_CELL) + 1):
+			if _span_cells.has(Vector2i(cx, cz)):
+				return true
+	return false
 
 ## Build the deck index now, on this thread, so that workers can read it. It is
 ## otherwise built by whoever asks first, and two workers asking at once would
@@ -1038,45 +1194,28 @@ func bridge_headroom(x: float, z: float, r: float, ground := NAN, banks := true)
 	if road_bridges.is_empty():
 		return INF
 	index_bridges()
-	var best := INF
-	for b in _deck_idx:
-		var lo: Vector2 = b["lo"]
-		var hi: Vector2 = b["hi"]
-		if x < lo.x - r or x > hi.x + r or z < lo.y - r or z > hi.y + r:
-			continue
-		for rp in (b["ramps"] as Array):
-			var ramp: PackedVector2Array = rp
-			if not banks:
+	if banks:
+		for b in _deck_idx:
+			var lo: Vector2 = b["lo"]
+			var hi: Vector2 = b["hi"]
+			if x < lo.x - r or x > hi.x + r or z < lo.y - r or z > hi.y + r:
 				continue
-			# the head of the bank, wider than the rest of it
-			if q.distance_to(ramp[0]) < RAMP_HEAD + r:
-				return 0.0
-			for i in ramp.size() - 1:
-				if seg_dist(q, ramp[i], ramp[i + 1]) < RAMP_HALF + r:
+			for ramp: PackedVector2Array in b["ramps"]:
+				# the head of the bank, wider than the rest of it
+				if q.distance_to(ramp[0]) < RAMP_HEAD + r:
 					return 0.0
-		var pts: PackedVector2Array = b["pts"]
-		var ys: PackedFloat32Array = b["ys"]
-		var last := pts.size() - 2
-		for i in pts.size() - 1:
-			var a: Vector2 = pts[i]
-			var c: Vector2 = pts[i + 1]
-			var run := a.distance_to(c)
-			if run < 0.5:
-				continue
-			var dir := (c - a) / run
-			var a2 := a - dir * (BRIDGE_LAP if i == 0 else JOINT_LAP)
-			var c2 := c + dir * (BRIDGE_LAP if i == last else JOINT_LAP)
-			var t: float = clampf((q - a2).dot(dir), 0.0, a2.distance_to(c2))
-			if q.distance_to(a2 + dir * t) > BRIDGE_HALF + r:
-				continue
-			if is_cut(int(b["bi"]), i):
-				continue
-			if is_nan(ground):
-				ground = Sim.height_at(x, z)
-			var f: float = clampf((t - a.distance_to(a2)) / run, 0.0, 1.0)
-			var under: float = lerpf(ys[i], ys[i + 1], f) - Sim.planet_drop(x, z) \
-				- BRIDGE_GIRDER
-			best = minf(best, maxf(under - ground, 0.0))
+				for i in ramp.size() - 1:
+					if seg_dist(q, ramp[i], ramp[i + 1]) < RAMP_HALF + r:
+						return 0.0
+	var best := INF
+	for sp: Span in _spans_in(q - Vector2.ONE * r, q + Vector2.ONE * r):
+		var u: float = sp.along(q)
+		if q.distance_to(sp.a + sp.dir * u) > BRIDGE_HALF + r or is_cut(sp.bi, sp.i):
+			continue
+		if is_nan(ground):
+			ground = Sim.height_at(x, z)
+		var under: float = sp.top(u) - Sim.planet_drop(x, z) - BRIDGE_GIRDER
+		best = minf(best, maxf(under - ground, 0.0))
 	return best
 
 ## How far along the line from `from` to `to` (0 to 1) it first meets a road
@@ -1085,82 +1224,14 @@ func bridge_headroom(x: float, z: float, r: float, ground := NAN, banks := true)
 ## and sight lines are asked of `Obstacles.segment`, and the decks are not in
 ## the obstacle field, so a man under a viaduct was shot through it, and the
 ## men on it saw him through it and fired.
+##
+## A line that starts inside a deck is stopped where it starts: whoever is in
+## there sees nothing and hits nothing.
 func deck_segment(from: Vector3, to: Vector3) -> float:
-	if road_bridges.is_empty() or not from.is_finite() or not to.is_finite():
+	if road_bridges.is_empty():
 		return 1.0
-	if not is_same(_deck_src, road_bridges):
-		_index_bridge_decks()
-	var slo := Vector2(minf(from.x, to.x), minf(from.z, to.z))
-	var shi := Vector2(maxf(from.x, to.x), maxf(from.z, to.z))
-	var d := to - from
-	var best := 1.0
-	var half_h := BRIDGE_GIRDER * 0.5
-	for b in _deck_idx:
-		var lo: Vector2 = b["lo"]
-		var hi: Vector2 = b["hi"]
-		if shi.x < lo.x or slo.x > hi.x or shi.y < lo.y or slo.y > hi.y:
-			continue
-		var pts: PackedVector2Array = b["pts"]
-		var ys: PackedFloat32Array = b["ys"]
-		var bi: int = int(b["bi"])
-		var last := pts.size() - 2
-		for i in pts.size() - 1:
-			var a2: Vector2 = pts[i]
-			var c2: Vector2 = pts[i + 1]
-			var run := a2.distance_to(c2)
-			if run < 0.5:
-				continue
-			var dir := (c2 - a2) / run
-			if i == 0:
-				a2 -= dir * BRIDGE_LAP
-			if i == last:
-				c2 += dir * BRIDGE_LAP
-			# the flat box round the span first: most spans are nowhere near
-			var m := BRIDGE_HALF
-			if shi.x < minf(a2.x, c2.x) - m or slo.x > maxf(a2.x, c2.x) + m \
-					or shi.y < minf(a2.y, c2.y) - m or slo.y > maxf(a2.y, c2.y) + m:
-				continue
-			if is_cut(bi, i):
-				continue
-			var ta := Vector3(a2.x, ys[i] - Sim.planet_drop(a2.x, a2.y), a2.y)
-			var tc := Vector3(c2.x, ys[i + 1] - Sim.planet_drop(c2.x, c2.y), c2.y)
-			var fwd := (tc - ta).normalized()
-			var across := Vector3(dir.y, 0.0, -dir.x)
-			var up := fwd.cross(across).normalized()
-			var centre := (ta + tc) * 0.5 - up * half_h
-			var ext := Vector3(BRIDGE_HALF, half_h, ta.distance_to(tc) * 0.5)
-			# slab test in the span's own frame
-			var o := from - centre
-			var axes := [across, up, fwd]
-			var t0 := 0.0
-			var t1 := best
-			var miss := false
-			for k in 3:
-				var ax: Vector3 = axes[k]
-				var p: float = o.dot(ax)
-				var v: float = d.dot(ax)
-				var e: float = ext[k]
-				if absf(v) < 1e-9:
-					if absf(p) > e:
-						miss = true
-						break
-					continue
-				var u0: float = (-e - p) / v
-				var u1: float = (e - p) / v
-				if u0 > u1:
-					var sw := u0
-					u0 = u1
-					u1 = sw
-				t0 = maxf(t0, u0)
-				t1 = minf(t1, u1)
-				if t0 > t1:
-					miss = true
-					break
-			# a line that starts inside the deck is stopped where it starts:
-			# whoever is in there sees nothing and hits nothing
-			if not miss and t0 < best:
-				best = t0
-	return best
+	index_bridges()
+	return Sim.native.decks_line(from, to)
 
 ## Does a standing deck -- running surface and girder -- take up any of the
 ## column of radius `r` over (p.x, p.z) from `p.y + lo` to `p.y + hi`? A man's
@@ -1170,37 +1241,8 @@ func deck_segment(from: Vector3, to: Vector3) -> float:
 func deck_overlaps(p: Vector3, r: float, lo: float, hi: float) -> bool:
 	if road_bridges.is_empty():
 		return false
-	if not is_same(_deck_src, road_bridges):
-		_index_bridge_decks()
-	var q := Vector2(p.x, p.z)
-	for b in _deck_idx:
-		var blo: Vector2 = b["lo"]
-		var bhi: Vector2 = b["hi"]
-		if q.x < blo.x - r or q.x > bhi.x + r or q.y < blo.y - r or q.y > bhi.y + r:
-			continue
-		var pts: PackedVector2Array = b["pts"]
-		var ys: PackedFloat32Array = b["ys"]
-		var bi: int = int(b["bi"])
-		var last := pts.size() - 2
-		for i in pts.size() - 1:
-			var a: Vector2 = pts[i]
-			var c: Vector2 = pts[i + 1]
-			var run := a.distance_to(c)
-			if run < 0.5:
-				continue
-			var dir := (c - a) / run
-			var a2 := a - dir * (BRIDGE_LAP if i == 0 else JOINT_LAP)
-			var c2 := c + dir * (BRIDGE_LAP if i == last else JOINT_LAP)
-			var t: float = clampf((q - a2).dot(dir), 0.0, a2.distance_to(c2))
-			if q.distance_to(a2 + dir * t) > BRIDGE_HALF + r:
-				continue
-			if is_cut(bi, i):
-				continue
-			var f: float = clampf((t - a.distance_to(a2)) / run, 0.0, 1.0)
-			var top: float = lerpf(ys[i], ys[i + 1], f) - Sim.planet_drop(p.x, p.z)
-			if p.y + hi > top - BRIDGE_GIRDER and p.y + lo < top:
-				return true
-	return false
+	index_bridges()
+	return Sim.native.decks_overlap(p, r, lo, hi)
 
 ## How far each length of a deck reaches past a joint into the next, in the
 ## tests of where a deck is: square across its own ends, each length left a
@@ -1213,53 +1255,8 @@ const JOINT_LAP := 4.0
 func bridge_floor(x: float, z: float, y_ref: float) -> float:
 	if road_bridges.is_empty():
 		return -1e9
-	if not is_same(_deck_src, road_bridges):
-		_index_bridge_decks()
-	var best := -1e9
-	var q := Vector2(x, z)
-	for b in _deck_idx:
-		var lo: Vector2 = b["lo"]
-		var hi: Vector2 = b["hi"]
-		if x < lo.x or x > hi.x or z < lo.y or z > hi.y:
-			continue
-		var pts: PackedVector2Array = b["pts"]
-		var ys: PackedFloat32Array = b["ys"]
-		var last := pts.size() - 2
-		for i in pts.size() - 1:
-			var a: Vector2 = pts[i]
-			var c: Vector2 = pts[i + 1]
-			var run := a.distance_to(c)
-			if run < 0.5:
-				continue
-			var dir := (c - a) / run
-			var a2 := a - dir * (BRIDGE_LAP if i == 0 else JOINT_LAP)
-			var c2 := c + dir * (BRIDGE_LAP if i == last else JOINT_LAP)
-			var span := a2.distance_to(c2)
-			var t: float = (q - a2).dot(dir)
-			if t < 0.0 or t > span:
-				continue
-			var off: float = absf((q - a2).dot(Vector2(-dir.y, dir.x)))
-			if off > BRIDGE_HALF:
-				continue
-			if is_cut(int(b["bi"]), i):
-				continue
-			# along the station-to-station profile, as the deck is drawn
-			var f: float = clampf((t - (a.distance_to(a2))) / run, 0.0, 1.0)
-			var y: float = lerpf(ys[i], ys[i + 1], f) - Sim.planet_drop(x, z)
-			# ...and on an end panel, falling to the road at its outer edge,
-			# corner by corner across it
-			var laps: PackedFloat32Array = b["laps"]
-			var lead: float = a.distance_to(a2)
-			# 0 on the deck's left edge, 1 on its right
-			var across: float = clampf(0.5 - (q - a2).dot(Vector2(-dir.y, dir.x))
-				/ (BRIDGE_HALF * 2.0), 0.0, 1.0)
-			if i == 0 and t < lead:
-				y += _lap_dy(laps, 0, across) * (lead - t) / BRIDGE_LAP
-			elif i == last and t > lead + run:
-				y += _lap_dy(laps, LAP_N, across) * (t - lead - run) / BRIDGE_LAP
-			if y <= y_ref + BRIDGE_STEP and y > best:
-				best = y
-	return best
+	index_bridges()
+	return Sim.native.decks_floor(x, z, y_ref)
 
 ## Which way is up off a deck at a point on it, `y` being its height there
 ## (what `bridge_floor` answered): the deck's own grade and cross fall, from
@@ -1305,39 +1302,19 @@ func deck_normal(x: float, z: float, y: float) -> Vector3:
 func deck_side(x: float, z: float, y: float) -> Vector3:
 	if road_bridges.is_empty():
 		return Vector3.INF
-	if not is_same(_deck_src, road_bridges):
-		_index_bridge_decks()
 	var q := Vector2(x, z)
-	for b in _deck_idx:
-		var lo: Vector2 = b["lo"]
-		var hi: Vector2 = b["hi"]
-		if x < lo.x - 4.0 or x > hi.x + 4.0 or z < lo.y - 4.0 or z > hi.y + 4.0:
+	for sp: Span in _spans_at(x, z):
+		var u: float = (q - sp.a).dot(sp.dir)
+		# past the joints, as in `bridge_floor`, but not past the ends
+		if u < (0.0 if sp.head else -sp.back) or u > sp.run + (0.0 if sp.tail else sp.on):
 			continue
-		var pts: PackedVector2Array = b["pts"]
-		var ys: PackedFloat32Array = b["ys"]
-		for i in pts.size() - 1:
-			var a: Vector2 = pts[i]
-			var c: Vector2 = pts[i + 1]
-			var run := a.distance_to(c)
-			if run < 0.5:
-				continue
-			var dir := (c - a) / run
-			var t: float = (q - a).dot(dir)
-			# and past the joints, as in `bridge_floor`
-			var t0: float = 0.0 if i == 0 else -JOINT_LAP
-			var t1: float = run if i == pts.size() - 2 else run + JOINT_LAP
-			if t < t0 or t > t1:
-				continue
-			if is_cut(int(b["bi"]), i):
-				continue
-			var nrm := Vector2(-dir.y, dir.x)
-			var off: float = (q - a).dot(nrm)
-			if absf(off) > BRIDGE_HALF + 3.0:
-				continue
-			var dy: float = lerpf(ys[i], ys[i + 1], clampf(t / run, 0.0, 1.0)) - Sim.planet_drop(x, z)
-			if y < dy - 1.0 or y > dy + 2.5:
-				continue
-			return Vector3(nrm.x * signf(off), nrm.y * signf(off), absf(off))
+		var out: float = (q - sp.a).dot(sp.left)
+		if absf(out) > BRIDGE_HALF + SPAN_BESIDE or is_cut(sp.bi, sp.i):
+			continue
+		var dy: float = sp.top(u) - Sim.planet_drop(x, z)
+		if y < dy - 1.0 or y > dy + 2.5:
+			continue
+		return Vector3(sp.left.x * signf(out), sp.left.y * signf(out), absf(out))
 	return Vector3.INF
 
 ## The ground, or the deck of a bridge if he is up on one: what something
@@ -1650,14 +1627,17 @@ func _push_segments() -> void:
 	Sim.native.set_segments(flat)
 	segments_indexed = n
 
-## Distance in metres from (x, z) to the nearest road or street centreline.
-func road_distance(x: float, z: float) -> float:
-	return Sim.native.road_distance_at(x, z, ROAD_REACH)
+## Distance in metres from (x, z) to the nearest road or street centreline, or
+## `reach` where there is none nearer than that. What only wants to know that a
+## road is not close by should say how close: out in open country the search
+## goes on, square by square, until it has looked that far.
+func road_distance(x: float, z: float, reach := ROAD_REACH) -> float:
+	return Sim.native.road_distance_at(x, z, reach)
 
 ## The same, for a batch of points -- which is how anything scattering over the
 ## country should ask, so the whole set is answered across every core at once.
-func road_distances(pts: PackedVector2Array) -> PackedFloat32Array:
-	return Sim.native.road_distances_at(pts, ROAD_REACH)
+func road_distances(pts: PackedVector2Array, reach := ROAD_REACH) -> PackedFloat32Array:
+	return Sim.native.road_distances_at(pts, reach)
 
 func seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
 	var ab := b - a

@@ -277,9 +277,7 @@ func _want_patch(win: PackedFloat32Array) -> void:
 const CACHE := "user://map_patch_cache"
 
 func _cache_path(win: PackedFloat32Array) -> String:
-	if Planet._code_sig == "":
-		Planet._code_sig = WorldBake.signature()
-	var key := "map|%s|%d|%.5f,%.5f,%.5f,%.5f|%d" % [Planet._code_sig, MapView.PATCH_RES,
+	var key := "map|%s|%d|%.5f,%.5f,%.5f,%.5f|%d" % [WorldBake.ground(), MapView.PATCH_RES,
 		win[0], win[1], win[2], win[3], int(round(Sim.season * 10.0))]
 	return "%s/%s.bin" % [CACHE, key.sha256_text().substr(0, 24)]
 
@@ -435,6 +433,9 @@ func _globe_marks(org: Vector2, rad: float, b: Basis) -> void:
 			mv.draw_line(op + Vector2(-14, 0), op + Vector2(14, 0), oc, 1.4)
 			mv.draw_line(op + Vector2(0, -14), op + Vector2(0, 14), oc, 1.4)
 			mv._label(op + Vector2(12, -12), "OBJECTIVE", oc, 12)
+	MarksHud.on_map(mv, func(at: Vector3) -> Vector2:
+		var q: Vector3 = _globe_at(Vector2(at.x, at.z), org, rad, b)
+		return Vector2(q.x, q.y) if q.z > 0.0 else Vector2.INF, 1.0)
 	mv.draw_autoland(func(w: Vector2) -> Vector3:
 		return _globe_at(w, org, rad, b), mv.get_viewport_rect().size)
 	# the airfield, which is the pole and the origin of everything else
@@ -522,9 +523,9 @@ func _globe_marks(org: Vector2, rad: float, b: Basis) -> void:
 			col = Color(0.35, 0.75, 1.0)
 		elif z.owner_team == 1:
 			col = Color(1.0, 0.35, 0.3)
-		mv.draw_arc(Vector2(p.x, p.y),
-			maxf(float(z.radius) / Sim.PLANET_R * rad, 6.0), 0, TAU, 28, col, 1.8)
-		mv._label(Vector2(p.x, p.y) - Vector2(4, 8), str(z.label), col)
+		var wide: float = maxf(float(z.radius) / Sim.PLANET_R * rad, 6.0)
+		mv.draw_arc(Vector2(p.x, p.y), wide, 0, TAU, 28, col, 1.8)
+		mv._label(Vector2(p.x, p.y) + mv.letter_in(wide), str(z.label), col)
 	# Whatever the weapon camera is riding, so a shot can be followed on the
 	# map as well as over its shoulder. Lifted by its own altitude, because a
 	# round in flight is the one contact that is mostly not on the ground.

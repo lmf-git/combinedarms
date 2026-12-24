@@ -220,10 +220,7 @@ static func block_mesh(w: float, h: float, d: float, roof: Color, wall: Color) -
 	var st2 := MeshKit.begin()
 	var up := Vector3(0, h, 0)
 	MeshKit.quad_n(st2, c[0] + up, c[1] + up, c[2] + up, c[3] + up, Vector3.UP)
-	var arr: ArrayMesh = MeshKit.finish(st2, MeshKit.mat(roof, 0.95, 0.0))
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr.surface_get_arrays(0))
-	mesh.surface_set_material(1, MeshKit.mat(roof, 0.95, 0.0))
-	return mesh
+	return MeshKit.from_arrays(st2.commit_to_arrays(), MeshKit.mat(roof, 0.95, 0.0), mesh)
 
 static func hangar_mesh() -> ArrayMesh:
 	var st := MeshKit.begin()
@@ -287,10 +284,7 @@ static func leafy(trunk_r: float, trunk_h: float, canopy_r: float, canopy_h: flo
 			lo = minf(lo, z)
 			hi = maxf(hi, z)
 		MeshKit.loft(st2, rings, Vector3(0, 0, (lo + hi) * 0.5))
-	var leaves: ArrayMesh = MeshKit.finish(st2, MeshKit.mat(leaf_c, 0.96, 0.0))
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, leaves.surface_get_arrays(0))
-	m.surface_set_material(1, MeshKit.mat(leaf_c, 0.96, 0.0))
-	return upright(m)
+	return upright(MeshKit.from_arrays(st2.commit_to_arrays(), MeshKit.mat(leaf_c, 0.96, 0.0), m))
 
 static func _turned(ring: PackedVector3Array, a: float) -> PackedVector3Array:
 	var out := PackedVector3Array()
@@ -344,7 +338,8 @@ static func truck_mesh() -> ArrayMesh:
 	MeshKit.box(st, Vector3(2.2, 1.4, 2.0), Vector3(0, 2.6, -2.0))
 	for sx in [-1.0, 1.0]:
 		for zz in [-2.0, 1.2, 2.4]:
-			MeshKit.cone(st, 0.5, 0.5, -0.2, 0.2, Vector3(sx * 1.25, 0.5, zz), 6)
+			var hub := Vector3(sx * 1.25, 0.5, zz)
+			MeshKit.rod(st, hub - Vector3(0.2, 0, 0), hub + Vector3(0.2, 0, 0), 0.5, 0.5, 10)
 	return MeshKit.finish(st, MeshKit.mat(Color(0.24, 0.28, 0.20), 0.9, 0.1))
 
 static func wall_mesh() -> ArrayMesh:

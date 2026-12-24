@@ -156,6 +156,10 @@ static func modes_of(g: Dictionary) -> Array:
 			return ["auto", "semi"]
 	return ["auto", "burst", "semi"]
 
+## What each is called to him.
+static func mode_name(m: String) -> String:
+	return {"top": "TOP ATTACK", "direct": "DIRECT"}.get(m, m.to_upper())
+
 func mode_now() -> String:
 	var m: Array = modes_of(gun_spec())
 	var cur := String(fire_mode.get(kit_idx, m[0]))
@@ -235,8 +239,9 @@ func _through_armour(amount: float) -> float:
 	if armour <= 0.0:
 		Sim.report("armour spent" if juggernaut else "vest spent", Sim.Ev.BAD)
 	return amount - taken
-## Stun grenades, thrown with their own key: see `Firearm.Frag.flash`.
-var flashes := 2
+## What else he has to throw, on a key of its own (`Grenade.LOBS`), and how many.
+var lob := "flash"
+var lobs := 2
 ## When he can see again, by the clock, and how long he was blinded for, for
 ## the picture to fade back by.
 var _flash_until := 0.0
@@ -294,6 +299,7 @@ func apply_class(c: Dictionary) -> void:
 	# each as its owner left that weapon, not both as he left the class
 	equip = Charge.of(c)
 	equip_n = int(Charge.CARRY.get(equip, 2))
+	lob = Grenade.of(c)
 	var fit_a: Dictionary = Firearm.setup_for(c, String(c["primary"]))
 	_mods = {a: Firearm.fitted(String(c["primary"]), fit_a),
 		b: Firearm.fitted(String(c["second"]), Firearm.setup_for(c, String(c["second"])))}
@@ -303,6 +309,8 @@ func apply_class(c: Dictionary) -> void:
 	if sd != a and sd != b:
 		_mods[sd] = Firearm.fitted(side_id, Firearm.setup_for(c, side_id))
 	slots = [a, b, sd]
+	# (which way his missile goes, as the bench left it and not as he last had it)
+	fire_mode.erase(Firearm.index_of("javelin"))
 	suppressed = bool(fit_a.get("quiet", false))
 	slot = 0
 	rearm()
@@ -314,6 +322,22 @@ var lock_t := 0.0
 const LOCK_TIME := 1.3
 ## Half the angle the seeker sees, in degrees: what the ring in the sight is.
 const SEEK_CONE := 7.0
+
+func lock_time() -> float:
+	return float(gun_spec().get("lock", LOCK_TIME))
+
+## The same for what he has in his hands: the Javelin's is a gate in the middle of a
+## picture that he can bring closer, and goes by how close it is.
+func seek_cone() -> float:
+	return clampf(look_fov * 0.15, 0.8, 4.0) if _atgm() else SEEK_CONE
+
+func _atgm() -> bool:
+	return String(gun_spec().get("launcher", "")) == "atgm"
+
+## His face in the Javelin's launch unit: its picture is what he sees
+## (`FootHud._draw_unit`), and none of himself.
+func on_unit() -> bool:
+	return not third and _ads > 0.85 and not dead and _atgm()
 
 var cam: Camera3D
 ## Where the view would be with nobody looking round: what the rounds, the
@@ -336,7 +360,11 @@ var on_floor := true
 ## that needs a floor -- no jumping, crouching, going prone or sprinting.
 var swimming := false
 var crouching := false
-var target_jet: Node = null
+## The aircraft or the vehicle he is standing at. (Null once that has gone: one removed
+## beside him was asked what it was, every frame, by the line that offers him a seat.)
+var target_jet: Node = null:
+	get:
+		return target_jet if is_instance_valid(target_jet) else null
 var ammo := MAG
 var spare := 0
 var reloading := 0.0
@@ -369,6 +397,8 @@ var hold_ads := false
 var ads_latched := false
 ## How far into the sights he is, 0 hip and 1 shouldered.
 var _ads := 0.0
+## How far he is keeping it up through a reload, with the aim held (`Pilot.in_kept`).
+var _kept := 0.0
 ## How far the view is magnified for aiming: the camera's own field, or on a
 ## glass sight the field the scope's picture is worked to (`ScopeView`).
 var look_fov := BASE_FOV
@@ -397,14 +427,8 @@ func glass_range() -> float:
 func _range_glass() -> void:
 	var from: Vector3 = _aim_xf.origin
 	var dir: Vector3 = -_aim_xf.basis.z
-	var t := 4.0
-	_glass_rng = -1.0
-	while t < 12000.0:
-		var q := from + dir * t
-		if q.y <= maxf(Sim.height_at(q.x, q.z), Sim.sea_at(q.x, q.z)):
-			_glass_rng = t
-			break
-		t += maxf(2.0, t * 0.03)
+	var at: Vector3 = Sim.ground_along(from, dir, 12000.0, 4.0, 2.0, 0.03)
+	_glass_rng = from.distance_to(at) if at != Vector3.INF else -1.0
 	var wall: float = Obstacles.segment(from, from + dir * 600.0)
 	if wall < 1.0 and (_glass_rng < 0.0 or wall * 600.0 < _glass_rng):
 		_glass_rng = wall * 600.0
@@ -504,7 +528,9 @@ var rope := Vector3.INF
 const RAPPEL := 7.0
 signal roped_down()
 var frame_half := Vector3.ZERO
-var frame_owner: Node = null
+var frame_owner: Node = null:
+	get:
+		return frame_owner if is_instance_valid(frame_owner) else null
 
 func _ready() -> void:
 	body = Pilot.new()
@@ -549,7 +575,7 @@ func rearm() -> void:
 			_spare[i] = int(g["mag"]) * int(g["spare"]) if not g.get("shells", false) \
 				else int(g["spare"])
 	grenades = 2
-	flashes = 2
+	lobs = int(Grenade.CARRY.get(lob, 2))
 	equip_n = int(Charge.CARRY.get(equip, 2))
 	suppression = 0.0
 	_flash_until = 0.0
@@ -571,11 +597,85 @@ func _take_up(i: int, noisy := true) -> void:
 	if noisy and is_inside_tree():
 		Sfx.play_ui(get_tree().current_scene, "cloth", -10.0, randf_range(0.9, 1.1))
 
+## Going up out of an aeroplane in his seat (`Crew.eject`): how long until it
+## lets go of him and his canopy opens, or negative; and the seat, if there was
+## one to bring.
+var _seat_t := -1.0
+var _seat: Node3D = null
+## Long enough to be well over the fin when the air takes hold of him.
+const SEAT_FOR := 0.7
+
+## Away in `seat` -- out of the aeroplane, and still in its own measurements,
+## his hips in it at `hips` -- at whatever speed he has been given.
+func ride_seat(seat: Node3D, hips: Vector3) -> void:
+	_seat_t = SEAT_FOR
+	on_floor = false
+	var world: Node = get_tree().current_scene
+	var under: Vector3 = Vector3.UP * Pilot.SEAT_HIP * Pilot.STATURE
+	Effects.muzzle_flash(world, global_position, Vector3.DOWN, 2.4, self)
+	Sfx.play_at(world, "launch", global_position, 4.0, 1.7, 900.0)
+	_seat = seat
+	if seat == null:
+		return
+	add_child(seat)
+	seat.transform = Transform3D(Basis.IDENTITY, under - hips)
+	# the rocket under it, burning for the way up the rails and a little over
+	var smoke: Puffs = Effects.trail_particles(Color(0.93, 0.92, 0.90), 1.3, 260)
+	smoke.lifetime = 2.2
+	smoke.direction = Vector3.DOWN
+	smoke.speed = Vector2(4.0, 12.0)
+	smoke.position = hips - Vector3.UP * 0.2
+	smoke.emitting = true
+	seat.add_child(smoke)
+	get_tree().create_timer(SEAT_FOR * 0.6, false, true).timeout.connect(Effects.leave_smoke.bind(smoke, smoke.lifetime))
+
+func _tick_seat(delta: float) -> void:
+	_seat_t -= delta
+	if _seat_t > 0.0:
+		return
+	_seat_t = -1.0
+	set_chute(true)
+	Sim.report("canopy", Sim.Ev.GOOD)
+	if not is_instance_valid(_seat):
+		return
+	# let go of, and down from under him on its own
+	var xf: Transform3D = _seat.global_transform
+	remove_child(_seat)
+	AirframeDebris.throw(get_tree().current_scene, _seat, xf, global_position + Vector3.UP * 3.0, vel,
+		Vector3(randf_range(-2.0, 2.0), 0.0, randf_range(-2.0, 2.0)), 5.0, false)
+	_seat = null
+
 ## Put the canopy up or cut it away. The mesh is made the first time it is
 ## needed, so a pilot who never ejects never carries one.
 func set_chute(on: bool) -> void:
 	chute = on
 	if on and _canopy == null:
+		_canopy = MeshInstance3D.new()
+		_canopy.name = "Canopy"
+		_canopy.mesh = canopy()
+		_canopy.position = Vector3(0.0, 4.6, 0.0)
+		add_child(_canopy)
+	if _canopy != null:
+		_canopy.visible = on
+	if on and _rigging == null:
+		_rigging = MeshInstance3D.new()
+		_rigging.name = "Rigging"
+		_rigging.mesh = ImmediateMesh.new()
+		_rigging.top_level = true
+		_rigging.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_rigging.material_override = MeshKit.once(&"rigging", func() -> Material:
+			var lm := StandardMaterial3D.new()
+			lm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			lm.albedo_color = Color(0.82, 0.80, 0.74)
+			return lm)
+		add_child(_rigging)
+	if _rigging != null:
+		_rigging.visible = on
+		if not on:
+			(_rigging.mesh as ImmediateMesh).clear_surfaces()
+
+static func canopy() -> Mesh:
+	return MeshKit.once(&"canopy", func() -> Mesh:
 		var dome := SphereMesh.new()
 		dome.radius = 3.2
 		dome.height = 3.2
@@ -587,28 +687,7 @@ func set_chute(on: bool) -> void:
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mat.roughness = 0.9
 		dome.material = mat
-		_canopy = MeshInstance3D.new()
-		_canopy.name = "Canopy"
-		_canopy.mesh = dome
-		_canopy.position = Vector3(0.0, 4.6, 0.0)
-		add_child(_canopy)
-	if _canopy != null:
-		_canopy.visible = on
-	if on and _rigging == null:
-		_rigging = MeshInstance3D.new()
-		_rigging.name = "Rigging"
-		_rigging.mesh = ImmediateMesh.new()
-		_rigging.top_level = true
-		_rigging.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var lm := StandardMaterial3D.new()
-		lm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		lm.albedo_color = Color(0.82, 0.80, 0.74)
-		_rigging.material_override = lm
-		add_child(_rigging)
-	if _rigging != null:
-		_rigging.visible = on
-		if not on:
-			(_rigging.mesh as ImmediateMesh).clear_surfaces()
+		return dome)
 
 ## The rigging under the canopy: the suspension lines fanned down from the
 ## skirt to a riser each side, and the risers down through his hands to the
@@ -966,8 +1045,21 @@ func _wish() -> Vector3:
 		wish = wish.normalized()
 	return wish
 
+## The view is away on a round he has fired. He stands where he was; but his hands go on
+## with the bolt, or the magazine, and R still means R: all of it stood still until the view
+## came back to him, and he had the whole of it to do then.
+func _tick_away(delta: float) -> void:
+	var v := get_viewport().get_camera_3d() as ChaseCamera
+	if v == null or not v.riding() or _trav != "" or _wall >= 0 or chute or _seat_t > 0.0 \
+			or is_instance_valid(ride) or post != null or rope != Vector3.INF or building:
+		return
+	arms.go_on(delta)
+	_animate(delta, Vector3.ZERO, frame == null and (not _on_ramp or is_instance_valid(_stairs_owner)))
+
 func _tick_walk_p(delta: float) -> void:
 	if not cam.current or dead:
+		if not dead:
+			_tick_away(delta)
 		return
 	if frame != null:
 		if not is_instance_valid(frame):
@@ -976,6 +1068,8 @@ func _tick_walk_p(delta: float) -> void:
 			swimming = false
 			_step_in_frame(delta)
 			return
+	# pointing something out to the others, and sending his men (`Marks`)
+	Marks.key(cam, global_position, delta)
 	if is_instance_valid(ride):
 		_tick_ride(delta)
 		return
@@ -987,6 +1081,8 @@ func _tick_walk_p(delta: float) -> void:
 	if rope != Vector3.INF:
 		_tick_rope(delta)
 		return
+	if _seat_t > 0.0:
+		_tick_seat(delta)
 	# Falling out of a transport: a few seconds of freefall, then the canopy.
 	if _chute_at >= 0.0:
 		var agl2: float = global_position.y - maxf(
@@ -1098,6 +1194,9 @@ func _tick_walk_p(delta: float) -> void:
 		var glide: float = 6.5 + ahead_in * 3.5
 		flat = flat.lerp(Vector3(-sin(yaw), 0, -cos(yaw)) * glide, clampf(delta * 1.8, 0.0, 1.0))
 		_chute_sink = CHUTE_FALL * (1.0 + ahead_in * 0.45) * (1.0 + absf(_chute_turn) * 0.35)
+	elif _seat_t > 0.0:
+		# strapped in, and still going as fast as the aeroplane was
+		flat *= 1.0 - 0.5 * delta
 	elif _slide > 0.0:
 		# carried, not walked: the speed bleeds off and he can barely steer it
 		var k: float = _slide / 0.85
@@ -1668,7 +1767,8 @@ func _take(item: Node3D) -> void:
 		if int(slots[into]) != id:
 			var old: int = int(slots[into])
 			Firearm.drop(world, String(Firearm.KIT[old]["id"]), int(_rounds[old]),
-				global_position + Vector3(-sin(yaw), 0, -cos(yaw)) * 0.9)
+				global_position + Vector3(-sin(yaw), 0, -cos(yaw)) * 0.9,
+				body.gun_node if into == slot and body.has_gun() else null)
 			_spare[old] = 0
 			_rounds[old] = 0
 		slots[into] = id
@@ -1767,6 +1867,8 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		want_ads = 0.0
 	_bino = move_toward(_bino, 1.0 if binos else 0.0, delta * 5.0)
 	_ads = move_toward(_ads, want_ads, delta * (7.5 if not g.get("scope", false) else 5.0))
+	var keeps: bool = reloading > 0.0 and (Sim.held(&"ads") or hold_ads or ads_latched) and not _sprint and not chute
+	_kept = move_toward(_kept, 1.0 if keeps else 0.0, delta * 6.0)
 	# Leaning out round a corner. Q and E are the rudder in a cockpit and
 	# nothing at all on the ground.
 	var want_lean: float = 0.0 if (_sprint or not on_floor or prone) else \
@@ -1781,7 +1883,8 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 			zoom = maxf(zoom, 44.0)
 		# the world opens out a little at a run
 		var open: float = BASE_FOV + 6.0 * _sprint_s
-		var up_k: float = _ads * _ads * (3.0 - 2.0 * _ads)
+		# (loading with the aim held he goes on looking where he was: not all the way back)
+		var up_k: float = maxf(_ads * _ads * (3.0 - 2.0 * _ads), 0.25 * _kept)
 		look_fov = lerpf(open, zoom, up_k)
 		cam.fov = look_fov
 		if not third and g.get("scope", false):
@@ -1818,6 +1921,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		_canopy.rotation = Vector3(0.0, 0.0, -_chute_turn * 0.28)
 	body.in_reload = (1.0 - clampf(reloading / _reload_span, 0.0, 1.0)) if reloading > 0.0 else -1.0
 	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
+	body.in_kept = _kept
 	body.in_clip_again = arms.clip_again
 	body.in_clip_more = reloading > 0.0 and arms.clip_more(gun_spec())
 	body.in_drum = arms.drum_stage if reloading > 0.0 else ""
@@ -1835,6 +1939,9 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		elif _slide > 0.0:
 			body.in_action = "slide"
 			body.in_action_t = 1.0 - _slide / 0.85
+		elif _seat_t > 0.0:
+			# (strapped in: see below)
+			body.in_action = "seat"
 		elif chute:
 			body.in_action = "chute"
 		elif is_instance_valid(ride):
@@ -1853,6 +1960,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 			body.in_action_t = _melee_t
 		else:
 			body.in_action = ""
+	body.in_strapped = _seat_t > 0.0
 	body.in_turn = Vector2(wrapf(yaw - _yaw_was, -PI, PI), pitch - _pitch_was) / maxf(delta, 0.001)
 	body.in_foot_ik = on_ground_ik
 	_yaw_was = yaw
@@ -1860,7 +1968,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.position = Vector3.ZERO
 	# chest and head with mass, on his own two feet in the open: not in the
 	# belly of something doing Mach 1, where the world's boxes are not his
-	body.in_physical = frame == null and not is_instance_valid(ride) and not chute and not dead \
+	body.in_physical = frame == null and not is_instance_valid(ride) and not chute and _seat_t <= 0.0 and not dead \
 		and not swimming
 	body.animate(delta)
 	_rig_lines()
@@ -1885,7 +1993,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 ## the world, or the hold of whatever he is riding in.
 func _view(delta: float, ref: Basis) -> void:
 	# through the glasses there is no rifle in the way, and no shoulder either
-	var glass: bool = _bino > 0.5
+	var glass: bool = _bino > 0.5 or on_unit()
 	body.visible = not glass
 	body.set_head_visible(third and not glass)
 	_jolt_step(delta)
@@ -2023,6 +2131,11 @@ func _boom_end(pivot: Vector3, arm: Vector3) -> Vector3:
 
 func hit_radius() -> float:
 	return 0.9
+
+## Where his head is, for whoever is looking for it: out to the side he is leaning.
+func head_at() -> Vector3:
+	return global_position + Vector3(cos(yaw), 0.0, -sin(yaw)) * _lean * 0.35 \
+		+ Vector3(0.0, EYE_CROUCH if crouching else EYE, 0.0)
 
 func is_alive() -> bool:
 	return not dead

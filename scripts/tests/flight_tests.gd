@@ -1469,19 +1469,17 @@ func tick_fx() -> bool:
 				print("[fx] %-6s has no wingtips" % id)
 				continue
 			var p := Effects.vortex_particles(Color(1, 1, 1), 3.2, 40)
-			var qm := p.draw_pass_1 as QuadMesh
-			var mat := qm.material as StandardMaterial3D
-			var pm := p.process_material as ParticleProcessMaterial
-			var aspect: float = qm.size.y / maxf(qm.size.x, 0.0001)
-			var spun: float = absf(pm.angle_max - pm.angle_min)
-			var lined: bool = mat.billboard_mode == BaseMaterial3D.BILLBOARD_PARTICLES
-			var wrong: bool = aspect < 6.0 or spun > 1.0 or not lined
+			var across: Vector2 = Puffs.LOOKS[p.look][3]
+			var aspect: float = across.y / maxf(across.x, 0.0001)
+			var lined: bool = Puffs.LOOKS[p.look][4]
+			var wrong: bool = aspect < 6.0 or not lined
 			if wrong:
 				bad += 1
-			print("[fx] %-6s %d tip(s): quad %.2f x %.2f (aspect %.1f), spin %.0f deg, %s%s" % [
-				id, tips.size(), qm.size.x, qm.size.y, aspect, spun,
-				"aligned to travel" if lined else "camera facing only",
+			print("[fx] %-6s %d tip(s): %.2f x %.2f m (aspect %.1f), %s%s" % [
+				id, tips.size(), across.x * p.size, across.y * p.size, aspect,
+				"laid along the way it goes" if lined else "camera facing only",
 				"   <- READS AS A BALL" if wrong else ""])
+			p.free()
 			jet.free()
 		print("[fx] RESULT: %s" % ("ok" if bad == 0 else "FAILED"))
 		world.get_tree().quit()
@@ -1788,7 +1786,7 @@ func tick_seat(delta: float) -> void:
 	if _seat_test and is_instance_valid(world.player) and is_instance_valid(world.pilot):
 		_seat_t += delta
 		# only once he is actually down on the pan, not part way down the rail
-		if _seat_t > 1.0 and world.pilot.global_position.distance_to(world.crew._board_seat) < 0.02:
+		if _seat_t > 1.0 and not world.boarding:
 			_seat_test = false
 			var inv := world.player.global_transform.affine_inverse()
 			var seat: Vector3 = world.player.seat_offset()

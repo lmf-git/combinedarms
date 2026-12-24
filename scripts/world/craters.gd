@@ -21,8 +21,6 @@ extends Node3D
 
 ## Lip beyond the bowl, as a share of its radius.
 const LIP := 0.35
-## The deepest the ground goes under any one point, however many land there.
-const DEEPEST := 90.0
 ## Kept, at most; past this, a new one only deepens the nearest.
 const MAX := 700
 ## How many the terrain shader leaves holes for, nearest the eye first.
@@ -55,38 +53,20 @@ static func clear() -> void:
 			(c[MI] as Node).queue_free()
 	list.clear()
 	_hash.clear()
+	Sim.native.craters_clear()
 	generation += 1
 	if is_instance_valid(current):
 		current._dirty = true
 
-## What the craters do to the ground at (x, z): nought, or how far down (or,
-## on a lip, up) it goes.
+## What the craters do to the ground at (x, z): nought, or how far down it goes.
+## Worked out in native/src/dips.rs, which is told of each as it is filed: every
+## height asked for has this in it (`Sim.height_at`).
+##
+## (No lip thrown up round it: drawn proud of the ground, it stood off the
+## terrain round every crater as a ring. The thrown earth is in the colour, out
+## to the end of LIP, and nothing is raised.)
 static func dip(x: float, z: float) -> float:
-	if list.is_empty():
-		return 0.0
-	var cell: Variant = _hash.get(Vector2i(floori(x / HASH), floori(z / HASH)))
-	if cell == null:
-		return 0.0
-	var dy := 0.0
-	for i in (cell as PackedInt32Array):
-		var c: Array = list[i]
-		var at: Vector3 = c[AT]
-		var r: float = c[R]
-		var dx: float = x - at.x
-		var dz: float = z - at.z
-		var d2: float = dx * dx + dz * dz
-		var out: float = r * (1.0 + LIP)
-		if d2 >= out * out:
-			continue
-		var s: float = sqrt(d2) / r
-		var depth: float = c[DEPTH]
-		if s < 1.0:
-			var b: float = 1.0 - s * s
-			dy -= depth * b * b
-		# (No lip thrown up round it: drawn proud of the ground, it stood off
-		# the terrain round every crater as a ring. The thrown earth is in the
-		# colour, out to the end of LIP, and nothing is raised.)
-	return maxf(dy, -DEEPEST)
+	return 0.0 if list.is_empty() else Sim.native.dip(x, z)
 
 ## What one crater (an entry of `list`, or a copy of one) does to the ground
 ## at (x, z) on its own.
@@ -147,6 +127,7 @@ static func _near(x: float, z: float, pad: float) -> Array:
 static func _file(i: int) -> void:
 	var c: Array = list[i]
 	var at: Vector3 = c[AT]
+	Sim.native.crater(i, at.x, at.z, c[R], c[DEPTH])
 	var reach: float = float(c[R]) * (1.0 + LIP)
 	for j in range(floori((at.z - reach) / HASH), floori((at.z + reach) / HASH) + 1):
 		for k in range(floori((at.x - reach) / HASH), floori((at.x + reach) / HASH) + 1):
@@ -158,6 +139,7 @@ static func _file(i: int) -> void:
 
 static func _refile() -> void:
 	_hash.clear()
+	Sim.native.craters_clear()
 	for i in list.size():
 		_file(i)
 
@@ -285,6 +267,7 @@ static func dig(at: Vector3, r: float, depth: float) -> void:
 	var reach2: float = maxf(reach, float(was[R]) * (1.0 + LIP) if not was.is_empty() else 0.0)
 	_settle(now[AT], reach2, func(x: float, z: float) -> float:
 		return _bowl(now, x, z) - (_bowl(was, x, z) if not was.is_empty() else 0.0))
+	FallenRubble.ground_moved(now[AT], reach2)
 
 static func _near_idx(x: float, z: float, pad: float) -> Array:
 	var out: Array = []
@@ -310,7 +293,7 @@ static func _undermine(at: Vector3, r: float, reach: float) -> void:
 	# the town's own first: its props go as props, not as heaps of rubble
 	for t in TownSet.live:
 		if is_instance_valid(t):
-			(t as TownSet).undermine(at, r, reach)
+			(t as TownSet).undermine(at, r)
 	for t in TownSet.live:
 		if not is_instance_valid(t):
 			continue
@@ -321,7 +304,7 @@ static func _undermine(at: Vector3, r: float, reach: float) -> void:
 	if Scenery.current != null and is_instance_valid(Scenery.current):
 		var sc: Scenery = Scenery.current
 		sc.bury(at, reach)
-		sc.undermine_bridges(at, r, Effects.credit if is_instance_valid(Effects.credit) else null)
+		sc.undermine_bridges(at, r, Effects.credit)
 		if not down.is_empty():
 			var fell_r := reach
 			for id in down:
@@ -659,20 +642,13 @@ func _build(i: int, depth: int, _eye: Vector3) -> void:
 func _push_uniforms() -> void:
 	if terrain == null or terrain._mat == null:
 		return
-	var arr: Array = []
-	var lo := Vector2(INF, INF)
-	var hi := Vector2(-INF, -INF)
+	var holes: Array = []
+	var over := Rect2()
 	for i in _cut:
 		var c: Array = list[i]
 		var at: Vector3 = c[AT]
 		var cut: float = float(c[R]) * (1.0 + LIP) - 0.08
-		arr.append(Vector4(at.x, at.z, cut * cut, 0.0))
-		lo = Vector2(minf(lo.x, at.x - cut), minf(lo.y, at.z - cut))
-		hi = Vector2(maxf(hi.x, at.x + cut), maxf(hi.y, at.z + cut))
-	while arr.size() < SHADER_N:
-		arr.append(Vector4.ZERO)
-	var m: ShaderMaterial = terrain._mat
-	m.set_shader_parameter("craters", arr)
-	m.set_shader_parameter("crater_n", _cut.size())
-	m.set_shader_parameter("crater_box", Vector4(lo.x, lo.y, hi.x, hi.y) if not _cut.is_empty()
-		else Vector4.ZERO)
+		holes.append(Vector4(at.x, at.z, cut * cut, 0.0))
+		var its := Rect2(at.x - cut, at.z - cut, cut * 2.0, cut * 2.0)
+		over = its if holes.size() == 1 else over.merge(its)
+	terrain.set_holes(holes, over)

@@ -138,8 +138,8 @@ func _sculpted(figs: Array, eye: Vector3, at: Vector3) -> void:
 	for f in figs:
 		var p: Pilot = f
 		if is_instance_valid(p) and not p._skinned:
-			print("[body] not sculpted: task %d, skel %s, look %d keys, near %s, sculpting now %d" % [p._sc_task,
-				str(p._skel), p.civilian_look.size(), str(p._skin_near()), Pilot._sculpting])
+			print("[body] not sculpted: task %d, skel %s, look %d keys, near %s, sculpting now %d" % [int(p.sculpting()),
+				str(p._skel), p.civilian_look.size(), str(p._skin_near()), Errand.under_way(&"body")])
 	cam.queue_free()
 
 func _gore_run(dir: String) -> void:
@@ -763,9 +763,9 @@ func _skin_perf_run(n: int) -> void:
 	for f in figs:
 		if (f as Pilot)._skinned:
 			skinned += 1
-		if (f as Pilot)._sc_task >= 0:
+		if (f as Pilot).sculpting():
 			tasks += 1
-	print("[skinperf] sculpting now %d (static), %d of these with a task" % [Pilot._sculpting, tasks])
+	print("[skinperf] sculpting now %d in all, %d of these" % [Errand.under_way(&"body"), tasks])
 	var done0: int = Pilot.sculpts_done
 	# then timed
 	var frames := 0
@@ -965,15 +965,15 @@ func _wound_run(dir: String) -> void:
 		await world.get_tree().process_frame
 		var pending := false
 		for f in figs:
-			if (f as Pilot)._resculpt or (f as Pilot)._sc_task >= 0:
+			if (f as Pilot)._resculpt or (f as Pilot).sculpting():
 				pending = true
 		if not pending:
 			print("[wound] carved after %d frames" % i)
 			break
 	for f in figs:
 		var p: Pilot = f
-		print("[wound]   resculpt %s task %d skinned %s near %s sculpting %d" % [str(p._resculpt), p._sc_task,
-			str(p._skinned), str(p._skin_near()), Pilot._sculpting])
+		print("[wound]   resculpt %s task %d skinned %s near %s sculpting %d" % [str(p._resculpt), int(p.sculpting()),
+			str(p._skinned), str(p._skin_near()), Errand.under_way(&"body")])
 	wcam.queue_free()
 	# a decal on the ground beside them, big: are decals drawn at all
 	var td := Decal.new()
@@ -1752,7 +1752,8 @@ func _wreck_run(dir: String) -> void:
 		await world.get_tree().physics_frame
 	var folded: int = mr["state"]
 	await _photo(dir, "mirror_folded", mat + bx * 1.4 - bz * 0.8 + Vector3(0, 0.3, 0), mat)
-	car.damage_fx.dent(mat, -bx, 9.0)
+	# (the car may have rolled on since: where the mirror is now)
+	car.damage_fx.dent(cp.to_global(mr["at"]), -bx, 9.0)
 	for i in 20:
 		await world.get_tree().physics_frame
 	print("[wreck] mirror: folded %s, then off %s" % [str(folded == 1), str(int(mr["state"]) == 2)])
@@ -2464,7 +2465,7 @@ func _range_bodies_run(dir: String) -> void:
 		if not rd.holes.is_empty():
 			holed += 1
 		print("[rbody] .50 ragdoll: lost %s, %d holes, sculpting again %s" % [str(rd.lost), rd.holes.size(),
-			str(rd._rs_task >= 0)])
+			str(rd.sculpting())])
 	if aims.size() == 2 and legs_off < 1:
 		bad.append("a .50 into the thigh did not take the leg off")
 	if aims.size() == 2 and holed < 1:
@@ -2475,7 +2476,7 @@ func _range_bodies_run(dir: String) -> void:
 		await world.get_tree().physics_frame
 	var lying: Ragdoll = null
 	for r in Ragdoll.live:
-		if is_instance_valid(r) and not (r as Ragdoll)._rs.is_empty() and (r as Ragdoll).bodies.has("torso"):
+		if is_instance_valid(r) and (r as Ragdoll)._sitting != null and (r as Ragdoll).bodies.has("torso"):
 			lying = r
 			break
 	if lying == null:
@@ -2535,6 +2536,10 @@ func tick_cqb_die() -> void:
 	_cqb_die_run()
 
 func _cqb_die_run() -> void:
+	# on his own feet: nobody near is near while the ground is being chosen from above
+	world.street_fight._on_cqb_deploy("foot")
+	for i in 60:
+		await world.get_tree().process_frame
 	var w: Walker = world.walker
 	# one of theirs, put in front of him, shot through the chest
 	var foe: Soldier = null
@@ -2568,7 +2573,7 @@ func _cqb_die_run() -> void:
 		var bp: Pilot = foe.body
 		print("[cqbdie]   look %d, skinning %s, near %s, visible %s, processing %s, skel %s, task %d, sculpting %d, cam %s" % [
 			bp.civilian_look.size(), str(Pilot.skinning), str(bp._skin_near()), str(bp.is_visible_in_tree()),
-			str(bp.can_process()), str(bp._skel), bp._sc_task, Pilot._sculpting,
+			str(bp.can_process()), str(bp._skel), int(bp.sculpting()), Errand.under_way(&"body"),
 			str(bp.get_viewport().get_camera_3d())])
 		var c: Vector3 = foe.body.torso.to_global(Vector3(0, 0.3, 0))
 		var t := Effects.bullet(world, c + Vector3(0, 0, 3), Vector3(0, 0, -900), w, 26.0, 0, 1.0, 1.0, 0.0011, 0.6)
@@ -2586,7 +2591,7 @@ func _cqb_die_run() -> void:
 		for r in Ragdoll.live:
 			if is_instance_valid(r) and (r as Ragdoll)._sk != null:
 				shown += 1
-				if (r as Ragdoll)._rs_out.is_empty() and (r as Ragdoll)._rs_task < 0:
+				if not (r as Ragdoll).sculpting():
 					carved += 1
 		print("[cqbdie] ragdolls with a sculpted body: %d, carved again: %d" % [shown, carved])
 	if not is_instance_valid(foe):
@@ -2825,7 +2830,7 @@ func _run() -> void:
 	world.crew.leave_tank()
 	await _frames(5)
 	var w: Walker = world.walker
-	_check(is_instance_valid(w) and w.slots == [pistol], "out of the car, carrying a pistol and nothing else (%s)" % str(w.slots))
+	_check(is_instance_valid(w) and w.slots.size() == 1 and int(w.slots[0]) == pistol, "out of the car, carrying a pistol and nothing else (%s)" % str(w.slots))
 	_check(w.ammo + w.spare == 2 * int(Firearm.KIT[pistol]["mag"]), "and two magazines for it (%d + %d)" % [w.ammo, w.spare])
 	_check(not w.regen and w.arena == land, "his wounds do not heal by themselves; the dead hear him")
 	w.ammo -= 5

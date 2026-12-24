@@ -160,6 +160,7 @@ func share(by: Node, r: Node) -> void:
 		d["b"] = sh.blast
 		d["r"] = sh.rocket
 		d["d"] = sh.drag
+		d["n"] = sh.direct
 	elif r is Missile:
 		var m := r as Missile
 		d["k"] = "missile"
@@ -168,6 +169,8 @@ func share(by: Node, r: Node) -> void:
 		d["q"] = m.global_transform.basis.get_rotation_quaternion()
 		d["v"] = m.vel
 		d["t"] = _target_ref(m.target)
+		if m.tank_killer != null and not m.tank_killer.over:
+			d["direct"] = true
 		var prog: Array = []
 		for p in m.programmed:
 			if p is Vector3:
@@ -201,12 +204,12 @@ func share_round(r: Node) -> void:
 			or r.get("picture") == true:
 		return
 	var d := {}
-	if r is Firearm.Frag:
-		var f := r as Firearm.Frag
+	if r is Grenade:
+		var f := r as Grenade
 		_frags += 1
 		f.key = "%d:%d" % [link.my_id, _frags]
 		d = {"k": "frag", "o": f.global_position, "v": f.vel, "fuse": f.fuse,
-			"flash": f.flash, "team": link.lt(f.team), "key": f.key}
+			"kind": f.kind, "team": link.lt(f.team), "key": f.key}
 		if f.hold != null and f.hold_owner is Starship:
 			# thrown aboard the starship: it is the ship's already
 			d["o"] = f.position
@@ -223,7 +226,9 @@ func share_round(r: Node) -> void:
 			"delay": mr.delay, "blow": mr.blow, "blow_r": mr.blow_r}
 	else:
 		return
-	d["by"] = _who_of(link.world.get("walker"))
+	# (the host's own men throw grenades too: `Soldier._throw`)
+	var by: Variant = r.get("thrower") if r is Grenade else null
+	d["by"] = _who_of(by if is_instance_valid(by) else link.world.get("walker"))
 	_send(d)
 
 ## Grenades thrown here and shared, for their keys.
@@ -263,7 +268,7 @@ func share_charge_pop(c: Charge) -> void:
 
 ## One of ours was shot and went off early: everyone's picture of it goes off
 ## where it was, rather than flying on to its fuse.
-func share_pop(f: Firearm.Frag) -> void:
+func share_pop(f: Grenade) -> void:
 	if not link.active or not is_instance_valid(f) or f.key == "":
 		return
 	var aboard: bool = f.hold != null and f.hold_owner is Starship
@@ -360,12 +365,13 @@ func net_launch(d: Dictionary) -> void:
 			sh.damage = 0.0
 			sh.rocket = bool(d.get("r", false))
 			sh.drag = float(d.get("d", 0.0))
+			sh.direct = bool(d.get("n", false))
 			sh.team = team
 			sh.shooter = by
 			scn.add_child(sh)
 			sh.global_position = at
 			var dir: Vector3 = (sh.vel as Vector3).normalized()
-			Effects.muzzle_flash(scn, at, dir, 2.2 if sh.rocket else 3.4)
+			Effects.muzzle_flash(scn, at, dir, 2.2 if sh.rocket else 3.4, by as Node3D)
 			Effects.dust(scn, at, 4.5)
 			Sfx.play_at(scn, "launch" if sh.rocket else "boom", at, -2.0,
 				1.0 if sh.rocket else 0.7, 4000.0)
@@ -373,6 +379,7 @@ func net_launch(d: Dictionary) -> void:
 			var tgt := _target_node(d.get("t", {}))
 			var m := Missile.new()
 			m.harmless = true
+			m.direct = bool(d.get("direct", false))
 			var q: Quaternion = d.get("q", Quaternion.IDENTITY)
 			m.launch(String(d["w"]), Transform3D(Basis(q), at), d.get("v", Vector3.ZERO),
 				by, tgt)
@@ -385,9 +392,11 @@ func net_launch(d: Dictionary) -> void:
 			Effects.dust(scn, at, 3.0)
 			Sfx.play_at(scn, "launch", at, 0.0, 1.0, 3000.0)
 		"frag":
-			var fg := Firearm.Frag.new()
+			var fg := Grenade.new()
 			fg.harmless = true
-			fg.flash = bool(d.get("flash", false))
+			fg.kind = String(d.get("kind", "frag"))
+			if by is Soldier:
+				(by as Soldier).ghost_throw()
 			fg.fuse = float(d.get("fuse", 2.9))
 			fg.team = team
 			fg.vel = d.get("v", Vector3.ZERO)
@@ -400,6 +409,7 @@ func net_launch(d: Dictionary) -> void:
 			else:
 				scn.add_child(fg)
 				fg.global_position = at
+			fg.let_go()
 		"charge":
 			var ch := Charge.new()
 			ch.harmless = true
@@ -421,7 +431,7 @@ func net_launch(d: Dictionary) -> void:
 		"frag_pop":
 			var k := String(d.get("key", ""))
 			for g in scn.get_tree().get_nodes_in_group(&"grenades"):
-				var pf := g as Firearm.Frag
+				var pf := g as Grenade
 				if pf != null and pf.key == k:
 					pf.global_position = at
 					pf.shot_off()

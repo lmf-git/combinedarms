@@ -347,8 +347,13 @@ func _get_out(_r: Dictionary, tk: Tank) -> void:
 		o.name = "%s officer %d" % [tk.name, seat]
 		var b: AABB = tk.bounds
 		var x: float = b.position.x - 0.6 if seat == 0 else b.end.x + 0.6
-		var at: Vector3 = tk.global_transform * Vector3(x, 0.0, b.get_center().z)
-		at.y = Sim.height_at(at.x, at.z)
+		# (on the deck of a bridge he is on it, and not over its side)
+		var at: Vector3 = Crew.room_beside(tk, Vector3(x, 0.3, b.get_center().z))
+		if at == Vector3.INF:
+			at = Crew.room_beside(tk, Vector3(-x, 0.3, b.get_center().z + 0.8))
+		if at == Vector3.INF:
+			at = tk.global_transform * Vector3(x, 0.0, b.get_center().z)
+			at.y = Sim.height_at(at.x, at.z)
 		var face: Vector3 = me.global_position - at
 		o.yaw = atan2(-face.x, -face.z)
 		world.add_child(o)

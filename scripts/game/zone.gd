@@ -12,6 +12,8 @@ var radius := 220.0
 var owner_team := NEUTRAL
 var progress := 0.0          # -1 = fully hostile, +1 = fully friendly
 var contested := false
+## Whose men are turning it, just now: 1 ours, -1 theirs, 0 nobody's.
+var taking := 0
 var locked := false          # Rush / Warlords gate zones until they are live
 var assets: Array = []
 var _flag: MeshInstance3D
@@ -23,6 +25,16 @@ var _mat_ring: StandardMaterial3D
 var place := ""
 ## Command points a minute this sector pays whoever holds it.
 var income := 30.0
+## One in a street, for men to stand in (`CqbMatch.by_points`), rather than one out in
+## the country for armour: a pole and a ring they can see across, and it changes hands
+## as they do it in a town. It is whoever's it was until it has been taken down to
+## nothing, and left alone it goes back up for them.
+var street := false
+## How fast it goes one way or the other, for each of up to so many standing in it.
+const PACE := 0.22
+const PACE_STREET := 0.11
+const HEADS_STREET := 3
+const BACK_UP := 0.05
 ## Garrisons are built when the sector matters, not when the match starts.
 ## Twenty sectors laid out at once meant a hundred and twenty crewed assets
 ## standing in fields nobody had flown over yet.
@@ -53,32 +65,48 @@ func has_garrison() -> bool:
 
 func _build_mast() -> void:
 	var st := MeshKit.begin()
-	MeshKit.box(st, Vector3(6.0, 1.0, 6.0), Vector3(0, 0.5, 0))
-	MeshKit.cone(st, 0.30, 0.22, 0.0, 18.0, Vector3.ZERO, 6)
-	add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.55, 0.55, 0.52), 0.9, 0.2)), "Mast"))
 	var f := MeshKit.begin()
-	MeshKit.box(f, Vector3(0.12, 2.4, 4.0), Vector3(0, 15.4, 2.1))
+	if street:
+		MeshKit.rod(st, Vector3.ZERO, Vector3(0, TALL, 0), 0.06, 0.045, 8)
+		MeshKit.rod(st, Vector3.ZERO, Vector3(0, 0.25, 0), 0.16, 0.12, 8)
+		MeshKit.box(f, Vector3(0.03, 1.1, 1.8), Vector3(0, TALL - 0.6, 0.95))
+	else:
+		MeshKit.box(st, Vector3(6.0, 1.0, 6.0), Vector3(0, 0.5, 0))
+		MeshKit.rod(st, Vector3.ZERO, Vector3(0, 18.0, 0), 0.30, 0.22, 6)
+		MeshKit.box(f, Vector3(0.12, 2.4, 4.0), Vector3(0, 15.4, 2.1))
+	add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.55, 0.55, 0.52), 0.9, 0.2)), "Mast"))
 	_mat_flag = MeshKit.mat(Color(0.6, 0.6, 0.6), 0.9, 0.0)
 	_flag = MeshKit.mi(MeshKit.finish(f, _mat_flag), "Flag")
 	add_child(_flag)
 
+## How tall the pole in a street is.
+const TALL := 7.0
+
+## How high the ring lies at `x`, `z` from the middle, from the middle's own height: on
+## the street, a kerb or a step up from it, but not up on a car.
+func _lie(x: float, z: float) -> float:
+	var g: float = Sim.height_at(global_position.x + x, global_position.z + z)
+	if not street:
+		return g - global_position.y + 0.5
+	return maxf(g, Obstacles.floor_under(global_position.x + x, global_position.z + z, g + 0.4)) \
+		- global_position.y + 0.05
+
 func _build_ring() -> void:
 	var st := MeshKit.begin()
 	var seg := 48
+	var wide: float = 0.35 if street else 4.0
 	for i in seg:
 		var a0 := TAU * float(i) / float(seg)
 		var a1 := TAU * float(i + 1) / float(seg)
-		for pair in [[radius - 4.0, radius]]:
+		for pair in [[radius - wide, radius]]:
 			var r0: float = pair[0]
 			var r1: float = pair[1]
 			var p := [
 				Vector3(cos(a0) * r0, 0, sin(a0) * r0), Vector3(cos(a0) * r1, 0, sin(a0) * r1),
 				Vector3(cos(a1) * r1, 0, sin(a1) * r1), Vector3(cos(a1) * r0, 0, sin(a1) * r0)]
 			for v in [p[0], p[1], p[2], p[0], p[2], p[3]]:
-				var y := Sim.height_at(global_position.x + v.x, global_position.z + v.z) \
-					- global_position.y + 0.5
 				st.set_normal(Vector3.UP)
-				st.add_vertex(Vector3(v.x, y, v.z))
+				st.add_vertex(Vector3(v.x, _lie(v.x, v.z), v.z))
 	_mat_ring = MeshKit.mat(Color.BLACK, 0.6, 0.0, Color(0.6, 0.6, 0.6))
 	_mat_ring.emission_energy_multiplier = 2.5
 	_ring = MeshKit.mi(MeshKit.finish(st, _mat_ring), "Ring")
@@ -181,8 +209,15 @@ func tick(delta: float, holders: Array) -> void:
 	var rate := 0.0
 	if wrecked and owner_team != 0:
 		rate = 0.45
+	elif street and not contested:
+		var heads: int = mini(maxi(friendly, hostile), HEADS_STREET)
+		if heads > 0:
+			rate = PACE_STREET * heads * (1.0 if friendly > 0 else -1.0)
+		elif owner_team != NEUTRAL:
+			rate = BACK_UP * (1.0 if owner_team == 0 else -1.0)
 	elif not contested:
-		rate = (0.22 * friendly) if friendly > 0 else (-0.22 * hostile)
+		rate = (PACE * friendly) if friendly > 0 else (-PACE * hostile)
+	taking = 0 if rate == 0.0 or friendly + hostile == 0 else int(signf(rate))
 	if rate != 0.0:
 		var was := owner_team
 		progress = clampf(progress + rate * delta, -1.0, 1.0)
@@ -190,6 +225,9 @@ func tick(delta: float, holders: Array) -> void:
 			owner_team = 0
 		elif progress <= -1.0:
 			owner_team = 1
+		elif street:
+			if (owner_team == 0 and progress <= 0.0) or (owner_team == 1 and progress >= 0.0):
+				owner_team = NEUTRAL
 		elif absf(progress) < 0.999:
 			owner_team = NEUTRAL
 		if owner_team != was and owner_team != NEUTRAL:
@@ -208,5 +246,8 @@ func _paint() -> void:
 		c = Color(0.35, 0.35, 0.38)
 	_mat_flag.albedo_color = c
 	_mat_ring.emission = c
-	if _flag:
+	if _flag and street:
+		# up as far as whoever it is, or is becoming, has got it
+		_flag.position.y = -(TALL - 1.6) * (1.0 - absf(progress))
+	elif _flag:
 		_flag.position.y = lerpf(-14.0, 0.0, (progress + 1.0) * 0.5) if owner_team == CaptureZone.NEUTRAL else 0.0

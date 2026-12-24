@@ -76,6 +76,11 @@ pub fn chart() -> Chart {
     unsafe { *p }
 }
 
+/// Which chart this is, by where it was put: see `world::Edition`.
+pub fn chart_address() -> usize {
+    CHART.load(Ordering::Acquire) as usize
+}
+
 #[inline]
 fn norm(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();

@@ -7,6 +7,13 @@ extends RigidBody3D
 
 ## See `TankLaunchers`.
 var launchers := TankLaunchers.new(self)
+## Its smoke dischargers, and what its crew know of a missile coming.
+var smoke := TankSmoke.new(self)
+var radar := TankRadar.new(self)
+## What it is following on that, by the name everything with a radar has it.
+var ai_target: Node3D:
+	get:
+		return radar.mark
 
 signal died(who)
 signal dismount_requested()
@@ -96,7 +103,7 @@ func _drop_wreck_box() -> void:
 	_wreck_box = -1
 	Effects.wake_debris(Transform3D(Basis(Vector3.UP, yaw), c), h, -INF)
 var _burn := 0.0
-var _fire: GPUParticles3D
+var _fire: Puffs
 var _mantlet: Node3D
 var _muzzle: Node3D
 var _model := TankModel.new(self)
@@ -163,6 +170,10 @@ var laying := false               # laid on? false once the piece is on target
 var _gun_cd := 0.0
 var cam: Camera3D
 var gunner := false
+## Where he looks from, against what his gun is on: over a barrel and to one side of it,
+## or on the front of the lid of a box of tubes. (It was the one side for them all, and
+## the gunner of a rocket lorry looked out from in between his rockets.)
+var sight_at := Vector3(0.55, 0.55, -0.4)
 var aim_yaw := 0.0
 var aim_pitch := 0.0
 var _cam_yaw := 0.0
@@ -194,6 +205,7 @@ var _w_wp := PackedVector3Array()    # and in the world, this step
 var _w_r := PackedFloat64Array()     # wheel radius
 var _w_side := PackedFloat32Array()  # -1 for the left track, +1 for the right
 var _w_steer := PackedByteArray()    # does this one turn with the wheel
+var _w_turns := PackedByteArray()    # and is it drawn turning (the second axle of a bogie is not)
 var _w_comp := PackedFloat32Array()  # travel used, which is what the visuals ride
 ## Wheels bent in a crash (`CarParts`): index to how it now leans and toes.
 var wheel_tilt := {}
@@ -212,6 +224,7 @@ func _plan_wheels() -> void:
 	_w_r.resize(n)
 	_w_side.resize(n)
 	_w_steer.resize(n)
+	_w_turns.resize(n)
 	_w_comp.resize(n)
 	tyre_slide.resize(n)
 	tyre_road.resize(n)
@@ -225,6 +238,7 @@ func _plan_wheels() -> void:
 			float(w["rest_y"]), float(w["z"]))
 		_w_r[i] = float(w.get("r", WHEEL_R))
 		_w_steer[i] = 1 if bool(w.get("steer", false)) else 0
+		_w_turns[i] = 1 if bool(w.get("turns", w.get("steer", false))) else 0
 		_w_comp[i] = 0.0
 		_n_front += _w_steer[i]
 
@@ -252,6 +266,7 @@ func setup(t := 0, k := "m1a2") -> void:
 	# a launcher carries canisters, not a salvo of rockets
 	rounds_left = int(kd.get("rounds", kd.get("salvo", 1)))
 	sam_left = int(kd.get("sam_rounds", 0))
+	radar.reach = float(kd.get("radar", 0.0))
 	# A launcher is a lorry with a canister on it, not a main battle tank. At a
 	# tank's 62 tonnes the suspension had to be wound up to hold it, and every
 	# bump then threw it.
@@ -383,6 +398,8 @@ func setup(t := 0, k := "m1a2") -> void:
 	add_child(shape)
 	_model.build()
 	_cache_bounds()
+	far_self = _model.far_off()
+	far_self.woke = _pose_wheels.bind(1.0)
 	# a car shows what it has hit: dents, broken glass, smoke (`CarDamage`)
 	if is_civil():
 		damage_fx = CarDamage.new(self)
@@ -408,15 +425,18 @@ func setup(t := 0, k := "m1a2") -> void:
 	# An air defence vehicle carries its own search set — the battery has the
 	# panel modelled on the back of it — so it contributes to what its side can
 	# see, the same way an early warning aircraft does.
-	if float(VehicleSpec.KINDS[kind].get("radar", 0.0)) > 0.0:
+	if radar.reach > 0.0:
 		add_to_group("air_radar")
 	add_to_group("boardable")
 	cam = Camera3D.new()
 	cam.far = 45000.0
 	cam.near = 0.15
 	cam.fov = 70.0
+	# placed for each picture where that has it (`_process`), and carried by nothing
 	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	cam.top_level = true
 	add_child(cam)
+	set_process(false)
 
 
 # --------------------------------------------------------------------------
@@ -574,6 +594,10 @@ func _ai_drive(delta: float) -> void:
 	in_throttle = 0.0
 	in_steer = 0.0
 	in_brake = false
+	if smoke.stay > 0.0:
+		# under its own smoke, with something on its way down onto it
+		in_brake = absf(speed) > 1.0
+		return
 	# Backing off something it has driven into: a building, a bank, another
 	# hull. Reverse on the other lock, then try again.
 	if _unstick_t > 0.0:
@@ -720,8 +744,10 @@ func _ai_think(delta: float) -> void:
 				var n: Variant = nodes[i]
 				if not is_instance_valid(n) or n == self:
 					continue
-				# what it is to this crew, as well as how near: see `threat_to_armour`
-				var score: float = d / Tank.threat_to_armour(n)
+				# what it is to this crew, as well as how near: see `threat_to_armour`.
+				# The one the gun is on already, unless another is a good deal more: it
+				# swung to and fro between two that were much the same.
+				var score: float = d / Tank.threat_to_armour(n) * (0.6 if n == had else 1.0)
 				if score >= best:
 					continue
 				if n.has_method("is_alive") and not n.is_alive():
@@ -745,12 +771,12 @@ func _ai_think(delta: float) -> void:
 						and not can_engage_air(pos[i], (n as Aircraft).linear_velocity):
 					continue
 				# A gun crew cannot shoot what a building is standing in front
-				# of. Asked last, and only of something already in reach: it is
+				# of, or a bank of smoke. Asked last, and only of something already in reach: it is
 				# the one expensive question here, and asked of every contact
 				# on the map it was asked about targets in other countries.
 				if not _indirect and not _air_def and not flying \
-						and d < 4000.0 and Obstacles.segment(here + Vector3(0, 2.2, 0),
-							pos[i] + Vector3(0, 1.5, 0)) < 1.0:
+						and d < 4000.0 and not Firearm.can_see(here + Vector3(0, 2.2, 0),
+							pos[i] + Vector3(0, 1.5, 0)):
 					continue
 				best = score
 				_ai_target = n
@@ -802,34 +828,73 @@ func _ai_think(delta: float) -> void:
 	if not flying_t:
 		tp.y += 1.0                       # the middle of it, not where it stands
 	var from: Vector3 = _mantlet.global_position
-	var v0: float = maxf(float(VehicleSpec.KINDS[kind].get("muzzle", 1500.0)), 100.0)
-	var drag: float = shell_drag()
-	var mark: Vector3 = tp
-	var tof := 0.0
-	for it in 2:
-		var d2: float = from.distance_to(mark)
-		tof = d2 / v0 * (1.0 + 0.5 * drag * d2)
-		mark = tp + tv * tof
+	var mark: Vector3 = lay_for(tp, tv)
 	var rng: float = from.distance_to(mark)
 	# no crew is perfect: about a mil and a quarter, a new error for each target
 	mark += _ai_err * (rng * 0.00125)
-	mark.y += 0.5 * Ballistics.G0 * tof * tof
 	var want: Vector3 = (mark - from).normalized()
-	var local: Vector3 = global_transform.basis.orthonormalized().inverse() * want
-	turret_yaw = -(rotation.y + atan2(-local.x, -local.z))
-	turret_pitch = asin(clampf(local.y, -1.0, 1.0))
+	_lay_on(want)
 	aim_yaw = turret_yaw
 	aim_pitch = turret_pitch
 	var off: float = (-_muzzle.global_transform.basis.z).angle_to(want)
 	# as close as the target is wide, and never finer than the drive can hold;
 	# something crossing the sky is hosed rather than sniped
 	var fine: float = 0.05 if flying_t else clampf(2.0 / maxf(rng, 1.0), 0.004, 0.05)
-	if off < fine and _gun_cd <= 0.0:
+	var near: float = global_position.distance_to(_ai_target.global_position)
+	var main: bool = off < fine and _gun_cd <= 0.0
+	var coax: bool = has_coax() and off < maxf(fine, 0.03) and near < 1400.0
+	if not main and not coax:
+		return
+	# And there is a way for it to go: from the gun and not from the sight over it, and
+	# now, not when the crew last looked round. Nothing of the kind was asked, and a tank
+	# put its rounds into the corner of whatever had come between.
+	if not flying_t and near < 4000.0:
+		_ai_way_t -= delta
+		if _ai_way_t <= 0.0:
+			_ai_way_t = 0.15
+			_ai_way = _way_open(tp)
+		if not _ai_way:
+			# round to where there is one: it drives on when it has nobody to shoot at
+			_ai_shut += delta
+			if _ai_shut > 1.0:
+				_ai_shut = 0.0
+				_ai_target = null
+				_ai_scan = 1.5
+			return
+		_ai_shut = 0.0
+	if main:
 		fire_main(get_tree().current_scene)
 		_ai_err = Vector3(randfn(0.0, 1.0), randfn(0.0, 0.6), randfn(0.0, 1.0))
-	if has_coax() and off < maxf(fine, 0.03) \
-			and global_position.distance_to(_ai_target.global_position) < 1400.0:
+	if coax:
 		fire_coax(get_tree().current_scene)
+
+## Whether there is a way from the gun to what the crew is on, as of its last look, when it
+## is next asked, and how long there has not been one.
+var _ai_way := true
+var _ai_way_t := 0.0
+var _ai_shut := 0.0
+
+func _way_open(at: Vector3) -> bool:
+	var from: Vector3 = _muzzle.global_position
+	# (over the ground as the round goes, a little higher than the straight line)
+	var rise := Vector3(0.0, from.distance_to(at) * 0.004, 0.0)
+	return Firearm.can_see(from, at) and Sim.ground_line(from + rise, at + rise) >= 1.0
+
+## Where the barrel has to point to hit something at `p` that goes at `v`: as far on as
+## that will be when the round gets there, and as much over it as the round falls. Worked
+## out `times` over, for the way there is not known until the time is.
+func lay_for(p: Vector3, v: Vector3, times := 2) -> Vector3:
+	var from: Vector3 = _mantlet.global_position
+	var v0: float = maxf(float(VehicleSpec.KINDS[kind].get("muzzle", 1500.0)), 100.0)
+	var drag: float = shell_drag()
+	var at: Vector3 = p
+	var tof := 0.0
+	for it in times:
+		var d: float = from.distance_to(at)
+		tof = d / v0 * (1.0 + 0.5 * drag * d)
+		at = p + v * tof
+	at.y += 0.5 * Ballistics.G0 * tof * tof
+	return at
 
 ## How high the gun will go.
 func max_elevation() -> float:
@@ -892,10 +957,14 @@ func _asat_think(delta: float) -> void:
 
 func mount(on: bool) -> void:
 	occupied = on
+	set_process(on)
 	if on:
-		cam.current = true
 		aim_yaw = -(rotation.y + _turret.rotation.y)
-		_cam_yaw = rotation.y
+		if lays_direct():
+			# he starts from where the gun has been left
+			_aim_along(-_mantlet.global_basis.z.normalized())
+		look_now()
+		cam.current = true
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func display_name() -> String:
@@ -906,7 +975,9 @@ func _unhandled_input(e: InputEvent) -> void:
 		return
 	if not occupied or not alive:
 		return
-	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	# (riding a round, the hand on the mouse is not laying the gun: it went round with
+	# nobody looking, and the view came back pointed somewhere else)
+	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and cam.current:
 		aim_mouse(Sim.mouse_rel(e as InputEventMouseMotion))
 
 ## Lay the piece with the mouse. Split out of the input handler so the guard
@@ -918,27 +989,153 @@ func aim_mouse(rel: Vector2) -> void:
 	if sight_active:
 		return
 	_look_idle = 0.0
+	# Through the sight the same hand moves it as far across the glass as it does from
+	# behind, and not three times as far: laid by what the hand does on the open view, the
+	# cross jumped from one side of a target to the other.
+	var fine := 1.0
+	if through_sight():
+		fine = tan(deg_to_rad(cam.fov) * 0.5) / tan(deg_to_rad(35.0))
+	var gun: Vector3 = -_mantlet.global_basis.z.normalized()
+	var ahead: float = gun.angle_to(aim_way()) if through_sight() else 0.0
 	# Plus. `aim_yaw` is a bearing -- the laid direction is sin(yaw) east of
 	# north -- so it grows to the right, while the mouse also reads positive to
 	# the right. Subtracting one from the other swung the turret the opposite
 	# way to the hand moving it.
-	aim_yaw += rel.x * 0.0026
+	aim_yaw += rel.x * 0.0026 * fine
 	if is_indirect():
 		# pushing away walks the fall of shot out, pulling back brings it in
 		arty_range = clampf(arty_range - rel.y * 18.0, 300.0, 32000.0)
 		map_target = Vector3.INF
+		return
+	# From the horizon, and not from the hull: as high and as low as the gun goes with the
+	# hull lying as it is that way.
+	var flat: float = 0.0 if is_civil() else _deck_slope(aim_yaw)
+	aim_pitch = clampf(aim_pitch - rel.y * 0.0022 * fine, flat + GUN_LOW, flat + max_elevation())
+	# No further ahead of the barrel than the glass shows, or than it was already.
+	if through_sight():
+		var way: Vector3 = aim_way()
+		var off: float = gun.angle_to(way)
+		var most: float = maxf(SIGHT_LEAD, ahead)
+		if off > most:
+			_aim_along(gun.slerp(way, most / off))
+
+## The gun's lowest, radians against the hull.
+const GUN_LOW := deg_to_rad(-9.0)
+## How fast the player's gun is raised and lowered, radians a second.
+const GUN_RATE := 0.7
+
+## Laid straight at what it is fired at, by hand: neither a howitzer's bearing and range
+## nor rails that find it for themselves -- nor a car, which has nothing to lay.
+func lays_direct() -> bool:
+	return not is_civil() and not is_indirect() and vclass() != "sam" and vclass() != "asat"
+
+## Which way he is aiming, in the world: a bearing, and an angle from the horizon.
+func aim_way() -> Vector3:
+	return Basis(Vector3.UP, -aim_yaw) * Basis(Vector3.RIGHT, aim_pitch) * Vector3.FORWARD
+
+## And that put to `way`.
+func _aim_along(way: Vector3) -> void:
+	aim_yaw += wrapf(atan2(way.x, -way.z) - aim_yaw, -PI, PI)
+	aim_pitch = asin(clampf(way.y, -1.0, 1.0))
+
+## How far up from the horizon the deck itself points on that bearing.
+func _deck_slope(bearing: float) -> float:
+	var up: Vector3 = global_basis.y
+	return -atan2(up.x * sin(bearing) - up.z * cos(bearing), maxf(up.y, 0.1))
+
+## Turret and gun asked for `way`, whatever the hull is standing on.
+func _lay_on(way: Vector3) -> void:
+	var local: Vector3 = global_transform.basis.orthonormalized().inverse() * way
+	turret_yaw = -(rotation.y + atan2(-local.x, -local.z))
+	turret_pitch = asin(clampf(local.y, -1.0, 1.0))
+
+# ------------------------------------------------------------------- the view
+## How far ahead of the gun he may look through its sight, radians.
+const SIGHT_LEAD := 0.1
+const SIGHT_FOV := 24.0
+
+## His eye is on the gun's sight.
+func through_sight() -> bool:
+	return gunner and lays_direct() and hold == null
+
+func _process(delta: float) -> void:
+	if occupied and alive and cam.current:
+		# (by the clock on the wall: slow motion does not slow the man at the sight)
+		_look(delta / maxf(Engine.time_scale, 0.001))
+
+## The view where it belongs at once: as he gets in, and as he gets it back from a round
+## he has been riding.
+func look_now() -> void:
+	_look(10.0)
+
+## Where `n`, a part of this, is drawn in the picture being made.
+func _drawn(n: Node3D) -> Transform3D:
+	if hold == null or not is_instance_valid(hold):
+		return n.get_global_transform_interpolated()
+	# (in an aircraft's hold it is not smoothed itself, and goes where that is drawn)
+	return hold.get_global_transform_interpolated() * hold.global_transform.affine_inverse() * n.global_transform
+
+## What the crew sees, `dt` on from the last picture: from behind it, from the driver's seat
+## of a car, or through the gun's sight.
+##
+## Worked out for each picture from where things are drawn in it. It was done in the
+## physics, a tick ahead of the picture and a hundred and twenty times a second whatever the
+## screen was doing, so the hull and the barrel shivered against the view; and the sight
+## was bolted to the gun, so it was thrown about by every bump in the ground, by the kick
+## of its own shot and by the drive hunting for the mark.
+func _look(dt: float) -> void:
+	var ease_k: float = clampf(dt * 6.0, 0.0, 1.0)
+	if hold != null and not gunner:
+		_hold_camera(dt)
+		return
+	var xf: Transform3D = _drawn(self)
+	if gunner and is_civil():
+		# from the driver's seat, looking where the mouse puts his head:
+		# round from the way the car points, and up and down a little
+		var look: float = wrapf(-aim_yaw - xf.basis.get_euler().y, -PI, PI)
+		var eye: Vector3 = eye_local
+		if car_guns != null and car_guns.player_seat == 1:
+			# from the other seat, and out of its window as he leans out
+			eye = car_guns.passenger_eye()
+		else:
+			look = clampf(look, -deg_to_rad(140.0), deg_to_rad(140.0))
+			if car_guns != null and car_guns.player_seat == 0:
+				# out of his window as he comes up on the sights
+				eye = car_guns.driver_eye()
+		cam.global_transform = Transform3D(xf.basis.orthonormalized() * Basis(Vector3.UP, look) \
+			* Basis(Vector3.RIGHT, clampf(aim_pitch, -0.5, 0.5)), xf * eye)
+		var want_fov: float = 75.0 if car_guns == null else lerpf(75.0, 52.0, car_guns.ads_k)
+		cam.fov = lerpf(cam.fov, want_fov, ease_k)
+	elif gunner:
+		var gun: Transform3D = _drawn(_mantlet)
+		var b: Basis = gun.basis.orthonormalized()
+		if lays_direct():
+			# A sight that holds itself on what he is aiming at, level whatever the hull
+			# does: the gun is what has to come to it. As far from the barrel as the glass
+			# goes, and no further.
+			var way: Vector3 = aim_way()
+			var off: float = (-b.z).angle_to(way)
+			if off > SIGHT_LEAD:
+				way = (-b.z).slerp(way, SIGHT_LEAD / off)
+			b = Basis.looking_at(way, Vector3.UP if absf(way.y) < 0.995 else b.y)
+		cam.global_transform = Transform3D(b, gun * sight_at)
+		cam.fov = lerpf(cam.fov, SIGHT_FOV, ease_k)
 	else:
-		var el_max := deg_to_rad(20.0)
-		match vclass():
-			"lav":
-				el_max = deg_to_rad(58.0)
-			"spaag":
-				el_max = deg_to_rad(85.0)
-			"ifv":
-				el_max = deg_to_rad(55.0)
-			"sam":
-				el_max = deg_to_rad(80.0)
-		aim_pitch = clampf(aim_pitch - rel.y * 0.0022, deg_to_rad(-9.0), el_max)
+		_cam_yaw = lerp_angle(_cam_yaw, aim_yaw, clampf(dt * 3.0, 0, 1))
+		# Sit the camera BEHIND the bearing the turret is laid on. Built with a
+		# positive sine the rig ended up looking along the mirror image of it:
+		# tubes on 010, camera on 349. The gun then appeared to swing the
+		# opposite way to the cursor.
+		var back := Vector3(-sin(_cam_yaw), 0, cos(_cam_yaw))
+		# further off a long one
+		var far: float = maxf(11.0, bounds.size.z * 1.55) if is_civil() else 11.0
+		var want: Vector3 = xf.origin + Vector3(0, 4.2 + (far - 11.0) * 0.3, 0) + back * far
+		want.y = maxf(want.y, Sim.height_at(want.x, want.z) + 2.2)
+		var on: Vector3 = xf.origin + Vector3(0, 1.8, 0)
+		cam.look_at_from_position(cam.global_position.lerp(want, clampf(dt * 8.0, 0, 1)), on, Vector3.UP)
+		# a car's opens out a little with its speed
+		var wide: float = 70.0 + (clampf((absf(speed) - 12.0) / 30.0, 0.0, 1.0) * 9.0 if is_civil() else 0.0)
+		cam.fov = lerpf(cam.fov, wide, ease_k)
 
 func _drive_input(delta: float) -> void:
 	in_throttle = Sim.strength(&"pitch_down") - Sim.strength(&"pitch_up")
@@ -986,10 +1183,17 @@ func _drive_input(delta: float) -> void:
 			# heading while the tubes swung to the map target is why the
 			# displayed bearing disagreed with where the launcher was facing.
 			aim_yaw = turret_yaw
+	elif lays_direct():
+		_lay_on(aim_way())
 	else:
 		turret_pitch = aim_pitch
 	if Sim.tapped(&"camera"):
 		gunner = not gunner
+	Marks.key(cam, global_position, delta)
+	if radar.reach > 0.0 and Sim.tapped(&"cycle_target"):
+		radar.next()
+	if smoke.fitted and Sim.tapped(&"smoke_screen") and not smoke.pop() and smoke.loaded <= 0:
+		Sim.report("smoke: loading, %d s" % ceili(smoke.loading), Sim.Ev.INFO)
 	# Weapon select works the way it does in the air: cycle, or pick directly.
 	# The trigger is then just a trigger, whichever weapon is up.
 	if Sim.tapped(&"cycle_weapon"):
@@ -1037,53 +1241,6 @@ func _drive_input(delta: float) -> void:
 			dismount_requested.emit()
 		else:
 			Sim.report("slow down to get out", Sim.Ev.INFO)
-	# camera — unless the weapon camera has the screen, in which case putting
-	# the view back on the vehicle every physics frame is what stopped a round
-	# out of the tubes from ever being followed. Same fault the ships had.
-	if not cam.current:
-		return
-	if hold != null and not gunner:
-		_hold_camera(delta)
-		return
-	if gunner and is_civil():
-		# from the driver's seat, looking where the mouse puts his head:
-		# round from the way the car points, and up and down a little
-		var look: float = wrapf(-aim_yaw - global_rotation.y, -PI, PI)
-		look = clampf(look, -deg_to_rad(140.0), deg_to_rad(140.0))
-		cam.global_position = global_transform * eye_local
-		if car_guns != null and car_guns.player_seat == 0:
-			# out of his window as he comes up on the sights
-			cam.global_position = global_transform * car_guns.driver_eye()
-		if car_guns != null and car_guns.player_seat == 1:
-			# from the other seat, and out of its window as he leans out
-			look = wrapf(-aim_yaw - global_rotation.y, -PI, PI)
-			cam.global_position = global_transform * car_guns.passenger_eye()
-		cam.global_transform.basis = global_transform.basis.orthonormalized() \
-			* Basis(Vector3.UP, look) * Basis(Vector3.RIGHT, clampf(aim_pitch, -0.5, 0.5))
-		var want_fov: float = 75.0 if car_guns == null else lerpf(75.0, 52.0, car_guns.ads_k)
-		cam.fov = lerpf(cam.fov, want_fov, clampf(delta * 6.0, 0, 1))
-	elif gunner:
-		var sight: Vector3 = _mantlet.global_transform * Vector3(0.55, 0.55, -0.4)
-		cam.global_position = sight
-		cam.global_transform.basis = _mantlet.global_transform.basis
-		cam.fov = lerpf(cam.fov, 24.0, clampf(delta * 6.0, 0, 1))
-	else:
-		_cam_yaw = lerp_angle(_cam_yaw, aim_yaw, clampf(delta * 3.0, 0, 1))
-		# Sit the camera BEHIND the bearing the turret is laid on. Built with a
-		# positive sine the rig ended up looking along the mirror image of it:
-		# tubes on 010, camera on 349. The gun then appeared to swing the
-		# opposite way to the cursor.
-		var back := Vector3(-sin(_cam_yaw), 0, cos(_cam_yaw))
-		# further off a long one
-		var off: float = maxf(11.0, bounds.size.z * 1.55) if is_civil() else 11.0
-		var want := global_position + Vector3(0, 4.2 + (off - 11.0) * 0.3, 0) + back * off
-		want.y = maxf(want.y, Sim.height_at(want.x, want.z) + 2.2)
-		cam.global_position = cam.global_position.lerp(want, clampf(delta * 8.0, 0, 1)) \
-			if cam.global_position.length() > 0.1 else want
-		cam.look_at(global_position + Vector3(0, 1.8, 0), Vector3.UP)
-		# a car's opens out a little with its speed
-		var wide: float = 70.0 + (clampf((absf(speed) - 12.0) / 30.0, 0.0, 1.0) * 9.0 if is_civil() else 0.0)
-		cam.fov = lerpf(cam.fov, wide, clampf(delta * 6.0, 0, 1))
 
 ## A car's view goes with the car. It stayed on the compass bearing the mouse
 ## had last left it on, so every corner had to be driven with one hand on the
@@ -1268,6 +1425,10 @@ func _tick_tank_p(delta: float) -> void:
 		rounds_left = 1
 	if not alive:
 		return
+	if smoke.fitted:
+		smoke.tick(delta)
+	if radar.reach > 0.0:
+		radar.tick(delta)
 	# turret slew, rate limited like a real drive
 	# A node rotated about +Y by theta points its -Z axis at bearing -theta, so
 	# the yaw command has to be negated to drive the barrel to a world bearing.
@@ -1311,9 +1472,13 @@ func _tick_tank_p(delta: float) -> void:
 	else:
 		var yaw_err := wrapf(-turret_yaw - (rotation.y + _turret.rotation.y), -PI, PI)
 		_turret.rotation.y += clampf(yaw_err, -TRAVERSE * delta, TRAVERSE * delta)
-		var max_el: float = max_elevation()
-		_mantlet.rotation.x = lerp_angle(_mantlet.rotation.x,
-			clampf(turret_pitch, deg_to_rad(-9.0), max_el), clampf(delta * 2.2, 0, 1))
+		var el: float = clampf(turret_pitch, GUN_LOW, max_elevation())
+		if occupied and lays_direct():
+			# straight there and stopped: easing toward it, the gun was still coming up
+			# half a second after he had it on the mark
+			_mantlet.rotation.x = move_toward(_mantlet.rotation.x, el, GUN_RATE * delta)
+		else:
+			_mantlet.rotation.x = lerp_angle(_mantlet.rotation.x, el, clampf(delta * 2.2, 0, 1))
 	# The steered axle follows the wheel, not the stick: a road wheel takes about
 	# a third of a second to come off lock.
 	if _max_steer > 0.0:
@@ -1339,9 +1504,20 @@ func _tick_tank_p(delta: float) -> void:
 		_steer = move_toward(_steer, to_lock + steer_pull,
 			_max_steer * 3.0 * delta)
 	_wheel_spin += speed / maxf(_wheel_r, 0.05) * delta
+	if not far_self.on:
+		_pose_wheels(clampf(delta * 14.0, 0.0, 1.0))
+		if cockpit != null:
+			cockpit.update(delta, _steer / maxf(_max_steer, 0.01))
+
+## This, as it is drawn when it is small on the screen.
+var far_self: FarModel = null
+
+## The road wheels turned and steered, and `lift` of the way to where the
+## suspension has them: a picture, and not worked while it is too far off to be
+## drawn in its parts.
+func _pose_wheels(lift: float) -> void:
 	if _w_node.size() != _road_wheels.size():
 		_plan_wheels()
-	var lift := clampf(delta * 14.0, 0, 1)
 	var spin := Basis(Vector3(1, 0, 0), _wheel_spin) \
 		* Basis(Vector3(0, 0, 1), PI * 0.5)
 	var turn := Basis(Vector3(0, 1, 0), _steer) if absf(_steer) > 0.0001 \
@@ -1349,11 +1525,9 @@ func _tick_tank_p(delta: float) -> void:
 	for i in _w_node.size():
 		var n := _w_node[i]
 		n.position.y = lerpf(n.position.y, _w_lp[i].y + _w_comp[i], lift)
-		n.transform.basis = (turn * spin) if _w_steer[i] != 0 else spin
+		n.transform.basis = (turn * spin) if _w_turns[i] != 0 else spin
 		if not wheel_tilt.is_empty() and wheel_tilt.has(i):
 			n.transform.basis = (wheel_tilt[i] as Basis) * n.transform.basis
-	if cockpit != null:
-		cockpit.update(delta, _steer / maxf(_max_steer, 0.01))
 
 ## Wheel `i` knocked: `camber` more lean out at the top, `toe` more turn
 ## out at the front, radians, up to what a wheel still on its car can take.
@@ -1559,7 +1733,7 @@ func _gearbox(dt: float) -> void:
 const PARAPET_IN := 8.5 - 0.35     # `Scenery.DECK_HALF` less `PARAPET_THICK`
 
 func _parapets(state: PhysicsDirectBodyState3D, xf: Transform3D) -> void:
-	if Sim.roads == null or Sim.roads.road_bridges.is_empty():
+	if not _by_deck:
 		return
 	var b: AABB = bounds
 	var worst := 0.0
@@ -1660,7 +1834,7 @@ func _crashed(at: Vector3, n: Vector3, hit: float, building: bool) -> float:
 	var weight: float = clampf(sqrt(maxf(mass, 1.0) / 1400.0), 0.8, 2.0)
 	var blow: float = hit * weight
 	if blow > 7.0:
-		TownSet.glass_blast(at, clampf(blow * 0.12, 1.2, 4.0))
+		Glass.blast(at, clampf(blow * 0.12, 1.2, 4.0))
 		Effects.dust(world, at + Vector3(0, 0.6, 0), clampf(blow * 0.08, 0.8, 3.0))
 	var n_bays := 0
 	# By what it brings: half its mass by its speed squared. It went by the
@@ -1694,6 +1868,10 @@ var _floor_r := PackedFloat64Array()
 ## The camera, when this is near enough to it to stand on the ground as it
 ## is drawn; INF otherwise (`Sim.vehicle_eye`). Set each step with the wheels.
 var _eye := Vector3.INF
+## Whether there is a bridge's deck anywhere near it: asked once a step, and
+## only where there is one is it asked for every wheel and corner. Nearly
+## always there is not.
+var _by_deck := false
 
 func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: float) -> void:
 	if _floor_pts.is_empty():
@@ -1718,7 +1896,6 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 	for i in _floor_pts.size():
 		_floor_wp[i] = xf * _floor_pts[i]
 	var gnd := Sim.wheel_ground(_floor_wp, _floor_r, _eye)
-	var decks: bool = not Sim.roads.road_bridges.is_empty()
 	var deepest: float = bottomed
 	var hits := 0
 	var up: Vector3 = xf.basis.y
@@ -1733,7 +1910,7 @@ func _body_floor(state: PhysicsDirectBodyState3D, xf: Transform3D, bottomed: flo
 	for i in _floor_pts.size():
 		var p: Vector3 = _floor_wp[i]
 		var g: float = gnd[i * 5]
-		if decks:
+		if _by_deck:
 			g = maxf(g, Sim.roads.bridge_floor(p.x, p.z, p.y + 0.4))
 		var d: float = g - p.y
 		if d <= 0.0:
@@ -1838,7 +2015,8 @@ func _bump_others(state: PhysicsDirectBodyState3D, r_hull: float) -> void:
 			_bump_man(state, n as Node3D, r_hull)
 	for j in Sim.man_nodes.size():
 		var m: Variant = Sim.man_nodes[j]
-		if is_instance_valid(m) and not (m is Walker) \
+		# (a gun behind sandbags is not to be pushed along: the bags stop a vehicle)
+		if is_instance_valid(m) and not (m is Walker) and not (m is GunPost) \
 				and Sim.man_pos[j].distance_squared_to(me) < (span + 1.0) * (span + 1.0):
 			_bump_man(state, m as Node3D, r_hull)
 
@@ -2122,7 +2300,7 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 			var sp: Vector3 = xf * Vector3(0.0, 0.0, lz) + moved
 			# up off the ground a little: a kerb is not a wall
 			sp += xf.basis.y * 0.6
-			var id: int = Obstacles.hit(sp, r_hull)
+			var id: int = Obstacles.hit(sp, r_hull, false)
 			if id >= 0 and (_flattens(id) or id == _wreck_box):
 				id = -1
 			# a door is no wall to a car: it goes, and the car through it
@@ -2163,6 +2341,8 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 				state.linear_velocity = v_in * keeps
 				state.angular_velocity = w_in
 	_bump_others(state, r_hull)
+	_by_deck = Sim.roads.deck_near(xf.origin.x, xf.origin.z,
+		bounds.position.abs().max(bounds.end.abs()).length() + 1.0)
 	_parapets(state, xf)
 
 	var contacts := 0
@@ -2206,7 +2386,7 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 	# and a bridge deck under any wheel that is up at its level: the field
 	# does not know about decks, so without this a tank that reached the
 	# abutment drove off into the air and down to the valley floor
-	if not Sim.roads.road_bridges.is_empty():
+	if _by_deck:
 		for wi in _w_wp.size():
 			var wq: Vector3 = _w_wp[wi]
 			var deck: float = Sim.roads.bridge_floor(wq.x, wq.z, wq.y)
@@ -2431,7 +2611,10 @@ func _yaw_limit() -> float:
 
 ## How far this vehicle's search radar reaches, for the side's picture.
 func radar_range() -> float:
-	return float(VehicleSpec.KINDS[kind].get("radar", 0.0))
+	return radar.reach
+
+func gun_reach() -> float:
+	return float(VehicleSpec.KINDS[kind].get("reach", 2600.0))
 
 ## Settled once in `setup`. It was read out of the table every time it was
 ## asked -- a dictionary lookup, a default and a string made from it -- and a
@@ -2465,7 +2648,7 @@ static func threat_to_armour(n: Variant) -> float:
 		return 2.0
 	if n is Soldier:
 		var l: String = (n as Soldier).launcher
-		if l == "law":
+		if l in ["law", "rpg", "javelin"]:
 			return 3.0
 		if l != "":
 			return 2.0
@@ -2488,7 +2671,7 @@ static func threat_to_aircraft(n: Variant) -> float:
 		var l: String = (n as Soldier).launcher
 		if l == "stinger":
 			return 3.0
-		if l == "law":
+		if l == "law" or l == "javelin":
 			return 2.0
 	return 1.0
 
@@ -2634,13 +2817,7 @@ func _ground_aim_now() -> Vector3:
 		var p := origin + flat * arty_range
 		return Vector3(p.x, Sim.height_at(p.x, p.z), p.z)
 	var dir := Vector3(sin(aim_yaw), tan(clampf(-aim_pitch, -1.2, -0.02)), -cos(aim_yaw)).normalized()
-	var t := 15.0
-	while t < 26000.0:
-		var q := origin + dir * t
-		if q.y <= Sim.height_at(q.x, q.z):
-			return Vector3(q.x, Sim.height_at(q.x, q.z), q.z)
-		t += maxf(t * 0.05, 12.0)
-	return Vector3.INF
+	return Sim.ground_along(origin, dir, 26000.0, 15.0, 12.0, 0.05)
 
 ## Firing solution onto a ground point. Real artillery does not use the lofted
 ## root of the ballistic equation - that gives near vertical mortar arcs - it
@@ -2745,7 +2922,7 @@ func fire_main(world: Node) -> bool:
 		Effects.tracer(world, _muzzle.global_position - adir * 1.5,
 			adir * float(kd["muzzle"]) + linear_velocity, self,
 			float(kd["gun"]), team, float(kd.get("blast", 3.0)) * 0.4)
-		Effects.muzzle_flash(world, _muzzle.global_position - adir * 1.2, adir, 1.7)
+		Effects.muzzle_flash(world, _muzzle.global_position - adir * 1.2, adir, 1.7, _muzzle)
 		shots_main += 1
 		# Its own clip, not "gun": the gun clip is a looping buzzsaw meant to be
 		# started and stopped, and firing it as a one-shot sixteen times a
@@ -2789,7 +2966,7 @@ func fire_main(world: Node) -> bool:
 		return true
 	_gun_cd = float(kd["reload"])
 	_lob(world, -_muzzle.global_transform.basis.z * float(kd["muzzle"]),
-		float(kd["gun"]), float(kd["blast"]), 3.4)
+		float(kd["gun"]), float(kd["blast"]), 3.4, Vector3.INF, 12.0, false, true)
 	unpark()                    # a frozen hull would not rock to its own gun
 	apply_central_impulse(_muzzle.global_transform.basis.z * 34000.0)
 	return true
@@ -2883,9 +3060,10 @@ func _fire_indirect(world: Node, kd: Dictionary) -> bool:
 	return true
 
 func _lob(world: Node, vel: Vector3, dmg: float, blast: float, flash: float,
-		aim := Vector3.INF, arm := 12.0, as_rocket := false) -> void:
+		aim := Vector3.INF, arm := 12.0, as_rocket := false, direct := false) -> void:
 	var shell := GunShell.new()
 	shell.arm_dist = arm
+	shell.direct = direct
 	shell.rocket = as_rocket
 	shell.drag = shell_drag()
 	if aim != Vector3.INF:
@@ -2898,8 +3076,11 @@ func _lob(world: Node, vel: Vector3, dmg: float, blast: float, flash: float,
 	shell.team = team
 	world.add_child(shell)
 	shell.global_position = _muzzle.global_position
-	Effects.muzzle_flash(world, _muzzle.global_position, vel.normalized(), flash)
-	Effects.dust(world, _muzzle.global_position, 4.5)
+	# (his own, down his own sight: a flash, and not the whole glass white and then brown)
+	var at_sight: bool = through_sight() and cam.current
+	Effects.muzzle_flash(world, _muzzle.global_position, vel.normalized(), flash * (0.4 if at_sight else 1.0), _muzzle)
+	if not at_sight:
+		Effects.dust(world, _muzzle.global_position, 4.5)
 	Sfx.play_at(world, "boom", _muzzle.global_position, -2.0, 0.7, 4000.0)
 	# The weapon camera can ride this too. Only launchers announced their rounds,
 	# so a rocket battery -- the one thing whose whole point is watching where
@@ -2940,7 +3121,7 @@ func ghost_fire(world: Node, main: bool) -> void:
 		var r := Effects.mg_round(world, port, dir * float(kd.get("muzzle", 900.0)), null, 0.0, team)
 		if r != null:
 			r.harmless = true
-		Effects.muzzle_flash(world, port + dir * 0.2, dir, 0.35)
+		Effects.muzzle_flash(world, port + dir * 0.2, dir, 0.35, _muzzle)
 		Sfx.play_at(world, "mg", port, -8.0,
 			randf_range(0.78, 0.84) if vclass() == "lav" else randf_range(0.96, 1.06), 700.0)
 		return
@@ -2949,7 +3130,7 @@ func ghost_fire(world: Node, main: bool) -> void:
 			dir * float(kd["muzzle"]), null, 0.0, team, float(kd.get("blast", 3.0)) * 0.4)
 		if t != null:
 			t.harmless = true
-		Effects.muzzle_flash(world, _muzzle.global_position - dir * 1.2, dir, 1.7)
+		Effects.muzzle_flash(world, _muzzle.global_position - dir * 1.2, dir, 1.7, _muzzle)
 		Sfx.play_at(world, "autocannon", _muzzle.global_position, -3.0,
 			randf_range(0.94, 1.06), 2400.0)
 		return
@@ -2979,7 +3160,7 @@ func fire_coax(world: Node) -> bool:
 		dir * float(kd.get("muzzle", 900.0)) + linear_velocity,
 		self, float(kd.get("mg_damage", 26.0)), team)
 	shots_coax += 1
-	Effects.muzzle_flash(world, port + dir * 0.2, dir, 0.35)
+	Effects.muzzle_flash(world, port + dir * 0.2, dir, 0.35, _muzzle)
 	# The roof gun on a patrol car is a .50: the same rattle, lower and slower.
 	Sfx.play_at(world, "mg", port, -8.0,
 		randf_range(0.78, 0.84) if vclass() == "lav" else randf_range(0.96, 1.06), 700.0)
@@ -2987,6 +3168,10 @@ func fire_coax(world: Node) -> bool:
 
 func hit_radius() -> float:
 	return 1.8 if vclass() == "lav" else 3.4
+
+## Nothing of any vehicle, nor anybody in it, is further than this from its
+## middle: a round that passes further off has nothing to do with it.
+const REACH := 12.0
 
 func is_alive() -> bool:
 	return alive and not crew_dead
@@ -3177,11 +3362,15 @@ func _leave_hold() -> void:
 	global_transform = Transform3D(Basis(Vector3.UP, yaw_w), global_position + Vector3(0, 0.05, 0))
 	hold = null
 	hold_owner = null
+	_h_eye = Vector3.INF
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
 	freeze = false
 	linear_velocity = carry + Vector3(fwd.x, 0.0, fwd.z).normalized() * _h_speed
 	angular_velocity = Vector3.ZERO
 	_rest_t = 0.0
+
+## Where the view of it in there is, in the hold.
+var _h_eye := Vector3.INF
 
 ## Inside, the camera stays inside: behind and above it, held within the
 ## walls. Eleven metres back, as outside, put it through the fuselage.
@@ -3192,9 +3381,12 @@ func _hold_camera(delta: float) -> void:
 	lp.x = clampf(lp.x, -half.x + 0.3, half.x - 0.3)
 	lp.y = minf(lp.y, half.y - 0.3)
 	lp.z = clampf(lp.z, -half.z + 0.3, half.z + float(hold.get_meta("ramp_len", half.z * 0.62)))
-	var want: Vector3 = hold.global_transform * lp
-	cam.global_position = cam.global_position.lerp(want, clampf(delta * 8.0, 0, 1))
-	cam.look_at(hold.global_transform * (_h_pos + Vector3(0, 0.8, 0)), hold.global_transform.basis.y)
+	# eased along inside the hold, which may be doing two hundred metres a second itself
+	if _h_eye == Vector3.INF or delta > 1.0:
+		_h_eye = lp
+	_h_eye = _h_eye.lerp(lp, clampf(delta * 8.0, 0, 1))
+	var at: Transform3D = hold.get_global_transform_interpolated()
+	cam.look_at_from_position(at * _h_eye, at * (_h_pos + Vector3(0, 0.8, 0)), at.basis.y)
 	cam.fov = lerpf(cam.fov, 72.0, clampf(delta * 6.0, 0, 1))
 
 # ------------------------------------------------------------------ crew
@@ -3323,6 +3515,11 @@ func _show_crew() -> void:
 ## runs before the vehicle is in the tree.
 func _cache_bounds() -> void:
 	bounds = MeshKit.local_bounds(self)
+	if not is_civil():
+		_body_shapes()
+	if vclass() in ["mlrs", "tel", "asat", "sam"]:
+		var tubes := MeshKit.local_bounds(_mantlet)
+		sight_at = Vector3(0.0, tubes.end.y + 0.3, tubes.position.z + 0.5)
 
 func hull_distance(p: Vector3) -> float:
 	return MeshKit.box_distance(bounds, global_transform.affine_inverse() * p)
@@ -3331,8 +3528,13 @@ func hull_distance(p: Vector3) -> float:
 func manned() -> bool:
 	return occupied or ai or driven
 
-## Where a line from `a` to `b` (world) meets the body of a car, van or lorry:
-## [how far along it, which way the face points], or nothing if it misses.
+## ...or aboard it on the machine it is run from, of which this is a picture.
+func crewed() -> bool:
+	return manned() or has_meta(&"net_unit") or has_meta(&"net_id") or has_meta(&"zone_asset")
+
+## Where a line from `a` to `b` (world) meets the body of it: [how far along it, which
+## way the face points], or nothing if it misses. A fighting vehicle is the box its hull
+## is in, and those its turret and its launcher are, turned as they are.
 ##
 ## Everything on wheels was a ball a metre and eighty across about its origin,
 ## which is on the road between the axles: a round into a lorry's box or a
@@ -3346,10 +3548,21 @@ func hull_cross(a: Vector3, b: Vector3) -> Array:
 	var best := 2.0
 	var n := Vector3.ZERO
 	for bx in _body_shapes():
-		var r: Array = _box_cross(p, q, bx[0], bx[1])
+		var u: Vector3 = p
+		var v: Vector3 = q
+		var on := Transform3D.IDENTITY
+		if bx.size() > 2:
+			var part: Node3D = bx[2]
+			if not part.is_visible_in_tree():
+				continue
+			on = inv * part.global_transform
+			var back: Transform3D = on.affine_inverse()
+			u = back * p
+			v = back * q
+		var r: Array = _box_cross(u, v, bx[0], bx[1])
 		if not r.is_empty() and float(r[0]) < best:
 			best = r[0]
-			n = r[1]
+			n = on.basis * (r[1] as Vector3)
 	if cargo != null:
 		var r2: Array = _drum_cross(p, q)
 		if not r2.is_empty() and float(r2[0]) < best:
@@ -3357,10 +3570,45 @@ func hull_cross(a: Vector3, b: Vector3) -> Array:
 			n = r2[1]
 	return [] if best > 1.0 else [best, (global_transform.basis * n).normalized()]
 
+## Is there a hull across the way from `a` to `b`, whoever's it is? Nobody sees through
+## one, or shoots at somebody beyond it.
+static func hull_between(a: Vector3, b: Vector3) -> bool:
+	Sim.hit_scan()
+	var mid: Vector3 = (a + b) * 0.5
+	var reach: float = a.distance_to(b) * 0.5 + 6.0
+	for i in Sim.hit_pos.size():
+		var p: Vector3 = Sim.hit_pos[i]
+		if p.distance_squared_to(mid) > reach * reach or not is_instance_valid(Sim.hit_nodes[i]) \
+				or not Sim.hit_nodes[i] is Tank:
+			continue
+		if Geometry3D.get_closest_point_to_segment(p, a, b).distance_squared_to(p) < 49.0 \
+				and not (Sim.hit_nodes[i] as Tank).hull_cross(a, b).is_empty():
+			return true
+	return false
+
 var _shapes: Array = []
 
 func _body_shapes() -> Array:
 	if not _shapes.is_empty():
+		return _shapes
+	if not is_civil():
+		# (a mast, an aerial and a gun's barrel are not what a thing thrown bounces off)
+		var hull := AABB()
+		for c in get_children():
+			var m := c as MeshInstance3D
+			if m != null and m != radar.aerial:
+				var at: AABB = m.transform * m.get_aabb()
+				hull = at if hull.size == Vector3.ZERO else hull.merge(at)
+		_shapes.append([hull.position, hull.end])
+		var held: Array = [_turret]
+		if _cls in ["mlrs", "sam", "tel", "asat"]:
+			held.append(_mantlet)
+		for on: Node3D in held:
+			for c in on.get_children():
+				var m := c as MeshInstance3D
+				if m != null and m != radar.aerial:
+					var box: AABB = m.transform * m.get_aabb()
+					_shapes.append([box.position, box.end, on])
 		return _shapes
 	var style: String = String(VehicleSpec.KINDS[kind].get("style", "saloon"))
 	var d: Dictionary = StreetCars.dims("saloon" if style == "police" else style)
@@ -3438,8 +3686,10 @@ static func _drum_cross(p: Vector3, q: Vector3) -> Array:
 				n = Vector3(0.0, 0.0, s)
 	return [] if best > 1.0 else [best, n]
 
-## Who hit it last and with what, for the kill feed.
-var last_by: Node = null
+## Who hit it last, while he is about, and with what, for the kill feed.
+var last_by: Node = null:
+	get:
+		return last_by if is_instance_valid(last_by) else null
 var last_cause := ""
 
 func take_hit(amount: float, from: Node = null) -> void:
@@ -3491,6 +3741,8 @@ func apply_damage(amount: float) -> void:
 		return
 	unpark()
 	health -= amount
+	if health > 0.0:
+		smoke.struck(amount, last_by)
 	if damage_fx != null:
 		damage_fx.refresh()
 	if health <= 0.0:
@@ -3518,7 +3770,7 @@ func apply_damage(amount: float) -> void:
 		if has_meta("street_key") and (not cargo.hurts if cargo != null else CarSync.applying):
 			Effects.mute_blast = true
 		var was_credit: Node = Effects.credit
-		if cargo != null and is_instance_valid(last_by):
+		if cargo != null and last_by != null:
 			Effects.credit = last_by
 		# (a tanker's fireball is drawn by `TankerLoad.Fireball`)
 		Effects.boom_k = 0.12 if cargo != null else 1.0
@@ -3552,6 +3804,9 @@ func _wreck() -> void:
 		cpw.wreck(Vector3.ZERO)
 	_burn = 0.0
 	var parent := get_parent()
+	# the hull on its own from here on, however far off it is seen from
+	far_self.shed(_turret)
+	var thrown_off: Array = []
 	if is_instance_valid(_turret) and parent != null:
 		# Off the hull and onto a piece of debris, so it flies, lands and stays
 		# where it fell rather than continuing to track the gun.
@@ -3564,6 +3819,7 @@ func _wreck() -> void:
 			if c is MeshInstance3D or c == _mantlet:
 				_turret.remove_child(c)
 				thrown.add_child(c)
+		thrown_off = _all_meshes(thrown)
 		parent.add_child(thrown)
 		thrown.global_transform = keep
 		# up, over the side, and spinning
@@ -3574,16 +3830,14 @@ func _wreck() -> void:
 		_turret.visible = false
 		if not is_civil():
 			Effects.SMOKE.rise(get_tree().current_scene, Vector3.ZERO, 0.5, 45.0, thrown, false)
-	# scorch whatever is left standing
-	for n in _all_meshes(self):
+	# scorch whatever is left standing, and the turret where it goes. The
+	# paint too: only plain materials were, which left the tracks a blacker
+	# black and the hull over them as it came out of the paint shop.
+	for n in _all_meshes(self) + thrown_off:
 		var mi := n as MeshInstance3D
-		var mat := mi.get_active_material(0)
-		if mat is StandardMaterial3D:
-			var burnt := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-			burnt.albedo_color = burnt.albedo_color.darkened(0.72)
-			burnt.metallic = 0.0
-			burnt.roughness = 0.95
-			mi.material_override = burnt
+		if mi.mesh != null and mi.mesh.get_surface_count() > 0:
+			mi.material_override = MeshKit.burnt(mi.get_active_material(0))
+	far_self.burnt = true
 	_fire = Effects.ember_particles(Color(1.0, 0.5, 0.12), 1.6, 26)
 	_fire.emitting = true
 	_fire.position = Vector3(0, 1.6, 0.4)

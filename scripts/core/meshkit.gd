@@ -67,6 +67,21 @@ static func globe(rings: PackedFloat64Array, segs: int, r: float, outward: bool,
 					_globe_tri(st, a, c, d)
 	return st
 
+## A plain unit ball for something in the sky when it is too small there for
+## anybody to count its sides: a thousand triangles. The planets were a hundred
+## and thirteen thousand between them, to draw a few dots, and the moon sixty-five.
+static var _dot: ArrayMesh = null
+
+static func dot() -> ArrayMesh:
+	if _dot == null:
+		_dot = globe(even_rings(16), 32, 1.0, true, true).commit()
+	return _dot
+
+## Whether a ball `rad` across from its middle, as an angle, is that small in
+## the closest view there is: forty pixels, or a corner a fifth of a pixel out.
+static func is_dot(rad: float, on: Viewport) -> bool:
+	return rad * on.get_visible_rect().size.y / deg_to_rad(70.0) * Effects.magnified() < 40.0
+
 ## `n` rings evenly spaced from pole to pole, for `globe`.
 static func even_rings(n: int) -> PackedFloat64Array:
 	var out := PackedFloat64Array()
@@ -82,6 +97,28 @@ static func _globe_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> v
 	for v in [a, b, c]:
 		st.set_normal((v as Vector3).normalized())
 		st.add_vertex(v)
+
+## `like` over again, to be moved about without moving `like`; its things in
+## the places `at`, if it was asked for those already.
+##
+## One at a time, and not the lot as its `buffer`, which is also what
+## `duplicate` does. Filled that way, or not filled at all, they are on the card
+## and nowhere else, and as the batch goes into the tree the engine, which draws
+## one part way between two ticks, wants the places here as well: it asks the
+## card, which means waiting for everything the card has to do. Twelve
+## milliseconds for ten cartridges, for every man who took up a weapon or let
+## one fall. So: any batch that goes into the tree in the middle of a game has
+## had one of its things put somewhere first, by `set_instance_transform`, or
+## has its `physics_interpolation_mode` off.
+static func own_batch(like: MultiMesh, at: Array[Transform3D] = []) -> MultiMesh:
+	var own := MultiMesh.new()
+	own.transform_format = like.transform_format
+	own.mesh = like.mesh
+	own.instance_count = like.instance_count
+	for i in like.instance_count:
+		own.set_instance_transform(i, at[i] if i < at.size() else like.get_instance_transform(i))
+	own.visible_instance_count = like.visible_instance_count
+	return own
 
 ## One mesh drawn at every transform in `xforms`, as a single batch.
 static func multimesh(mesh: Mesh, xforms: Array, nm: String) -> MultiMeshInstance3D:
@@ -129,10 +166,113 @@ static func begin() -> SurfaceTool:
 	return st
 
 static func finish(st: SurfaceTool, surface: Material = null) -> ArrayMesh:
-	var m: ArrayMesh = st.commit()
-	if surface and m.get_surface_count() > 0:
-		m.surface_set_material(0, surface)
+	if OS.get_thread_caller_id() != _noting:
+		var m: ArrayMesh = st.commit()
+		if surface and m.get_surface_count() > 0:
+			m.surface_set_material(0, surface)
+		return m
+	return from_arrays(st.commit_to_arrays(), surface)
+
+## A mesh of the arrays `a`, or one more surface of `m`: what it was made from
+## is kept while that is wanted (`note`).
+static func from_arrays(a: Array, surface: Material = null, m: ArrayMesh = null) -> ArrayMesh:
+	if m == null:
+		m = ArrayMesh.new()
+	if not (a[Mesh.ARRAY_VERTEX] is PackedVector3Array) or (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).is_empty():
+		return m
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	if surface:
+		m.surface_set_material(m.get_surface_count() - 1, surface)
+	if m.get_surface_count() == 1 and OS.get_thread_caller_id() == _noting:
+		_noted[m] = a
 	return m
+
+## The arrays the meshes of a machine are made from, kept while it is being made
+## (`note`) for its far self to be made from as well (`FarModel.make`). Asked for
+## back they are read out of the card's memory, which stops the frame until the
+## card has finished everything it was given. Only of the thread that is making
+## it: whatever any other is at meanwhile is none of this.
+static var _noting := -1
+static var _noted := {}
+
+static func note(yes: bool) -> void:
+	_noting = OS.get_thread_caller_id() if yes else -1
+	_noted.clear()
+
+static func noting() -> bool:
+	return OS.get_thread_caller_id() == _noting
+
+## `finish`, and what it was made from kept with it for good: for something small
+## that is made once and hung on many different things.
+static func finish_kept(st: SurfaceTool, surface: Material = null) -> ArrayMesh:
+	var a: Array = st.commit_to_arrays()
+	return keep(from_arrays(a, surface), [a])
+
+## `m`, with the arrays its surfaces were made of, one after another, kept with
+## it for good. Whoever asks for them (`arrays_of`) is not to change them.
+static func keep(m: ArrayMesh, surfaces: Array) -> ArrayMesh:
+	m.set_meta(&"arrays", surfaces)
+	return m
+
+## Surface `s` of `m` as arrays, without asking the card for them if it can be
+## helped.
+static func arrays_of(m: Mesh, s := 0) -> Array:
+	if m.has_meta(&"arrays"):
+		return m.get_meta(&"arrays")[s]
+	if s == 0:
+		if _noted.has(m):
+			return _noted[m]
+		if m is BoxMesh or m is CylinderMesh or m is SphereMesh or m is CapsuleMesh:
+			return _shape(m)
+	asked += 1
+	return m.surface_get_arrays(s)
+
+## The same where they were kept with it, or it is one of the engine's own shapes;
+## nothing otherwise. This may be asked off the main thread.
+static func known_arrays(m: Mesh) -> Array:
+	if m.has_meta(&"arrays"):
+		return m.get_meta(&"arrays")[0]
+	if m is BoxMesh or m is CylinderMesh or m is SphereMesh or m is CapsuleMesh:
+		return _shape(m)
+	return []
+
+## How many times it could not be helped: for the tests.
+static var asked := 0
+
+## One of the engine's own shapes in triangles, roughly: for something seen from
+## a long way off.
+static func _shape(m: Mesh) -> Array:
+	var st := begin()
+	var turn := Basis.IDENTITY
+	if m is BoxMesh:
+		box(st, (m as BoxMesh).size, Vector3.ZERO)
+	else:
+		# drawn along z, and stood up on y
+		turn = Basis(Vector3.RIGHT, PI * 0.5)
+		if m is CylinderMesh:
+			var c := m as CylinderMesh
+			cone(st, c.top_radius, c.bottom_radius, -c.height * 0.5, c.height * 0.5, Vector3.ZERO,
+				mini(c.radial_segments, 10))
+		elif m is CapsuleMesh:
+			var p := m as CapsuleMesh
+			var ends: Array = []
+			for k in 6:
+				var a: float = [0.25, 0.9, PI * 0.5, PI * 0.5, PI - 0.9, PI - 0.25][k]
+				var mid: float = (p.height * 0.5 - p.radius) * (-1.0 if k < 3 else 1.0)
+				ends.append(ring(p.radius * sin(a), p.radius * sin(a), 0.0, mid - p.radius * cos(a), 2.0, 8))
+			loft(st, ends, Vector3.ZERO)
+		else:
+			var b := m as SphereMesh
+			var rings: Array = []
+			for k in 5:
+				var a: float = lerpf(0.12, PI * 0.5 if b.is_hemisphere else PI - 0.12, float(k) / 4.0)
+				rings.append(ring(b.radius * sin(a), b.radius * sin(a), 0.0, -b.radius * cos(a), 2.0, 8))
+			loft(st, rings, Vector3(0, 0, -b.radius * 0.5 if b.is_hemisphere else 0.0))
+	var arr: Array = st.commit_to_arrays()
+	var t := Transform3D(turn, Vector3.ZERO)
+	for w in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL]:
+		arr[w] = t * (arr[w] as PackedVector3Array)
+	return arr
 
 ## Add one triangle, oriented so its normal points away from `centre`.
 static func tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, centre: Vector3) -> void:
@@ -432,6 +572,27 @@ static func box(st: SurfaceTool, size: Vector3, at: Vector3) -> void:
 	for q in f:
 		quad(st, v[q[0]], v[q[1]], v[q[2]], v[q[3]], at)
 
+## A tapered tube from `a` to `b`, capped: a mast, a tank on its end, an axle, a strut.
+## (`cone`, below, only ever runs along z: what was meant to stand up lay on its side.)
+static func rod(st: SurfaceTool, a: Vector3, b: Vector3, r0: float, r1: float, seg := 10) -> void:
+	var ax: Vector3 = (b - a).normalized()
+	var u: Vector3 = ax.cross(Vector3.UP if absf(ax.y) < 0.9 else Vector3.RIGHT).normalized()
+	var v: Vector3 = ax.cross(u)
+	var ra := PackedVector3Array()
+	var rb := PackedVector3Array()
+	for i in seg:
+		var t: float = TAU * float(i) / float(seg)
+		var d: Vector3 = u * cos(t) + v * sin(t)
+		ra.append(a + d * r0)
+		rb.append(b + d * r1)
+	for i in seg:
+		var j: int = (i + 1) % seg
+		var t: float = TAU * (float(i) + 0.5) / float(seg)
+		quad_n(st, ra[i], ra[j], rb[j], rb[i], u * cos(t) + v * sin(t))
+	for i in range(1, seg - 1):
+		tri_n(st, ra[0], ra[i], ra[i + 1], -ax)
+		tri_n(st, rb[0], rb[i], rb[i + 1], ax)
+
 ## Tapered tube along -Z (nozzles, missile bodies, gear struts).
 static func cone(st: SurfaceTool, r0: float, r1: float, z0: float, z1: float,
 		at: Vector3, seg := 10, caps := true) -> void:
@@ -456,6 +617,85 @@ static func cone_in(st: SurfaceTool, r0: float, r1: float, z0: float, z1: float,
 		rings[i] = r
 	loft(st, rings, at + Vector3(0, 0, (z0 + z1) * 0.5), false, false, true)
 
+static var _shared := {}
+
+## `mat`, but the same one every time it is asked for: for paint that nobody
+## means to change afterwards. Things alike in the same one are drawn together.
+static func shared(albedo: Color, rough := 0.55, metal := 0.25, emis := Color.BLACK) -> StandardMaterial3D:
+	var key := [albedo, rough, metal, emis]
+	if not _shared.has(key):
+		_shared[key] = mat(albedo, rough, metal, emis)
+	return _shared[key]
+
+static var _once := {}
+
+## What `make` makes, made the first time it is asked for and kept for good: the
+## look of something that turns up in a fight and is gone again a moment later.
+##
+## The engine has one program between all the materials that are set up alike, and
+## lets go of it with the last of them. A shell, a flare or a leak of petrol made
+## itself a mesh and a material each time, and whichever was the only one of its
+## kind just then had its program built all over again in the frame that made it:
+## a millisecond or two of it at the best of times, and eighty at the worst.
+static func once(what: StringName, make: Callable) -> Resource:
+	var r: Resource = _once.get(what)
+	if r == null:
+		r = make.call()
+		_once[what] = r
+	return r
+
+static var _tyres := {}
+
+## A wheel, or anything else as plain: a cylinder about y, one mesh for all of
+## its size there are.
+static func tyre(r: float, wide: float, seg: int, paint: Material) -> MeshInstance3D:
+	var key := Vector3(r, wide, seg)
+	if not _tyres.has(key):
+		var c := CylinderMesh.new()
+		c.top_radius = r
+		c.bottom_radius = r
+		c.height = wide
+		c.radial_segments = seg
+		_tyres[key] = c
+	var n := MeshInstance3D.new()
+	n.mesh = _tyres[key]
+	n.material_override = paint
+	return n
+
+static var _worn := {}
+
+## `m` as it is after it has been through something: `dark` of its colour gone,
+## `rough` rougher, and `bright` of what metal there was in it left. One for
+## everything painted alike, and `m` itself if it is no paint.
+static func worn(m: Material, dark: float, rough: float, bright := 1.0) -> Material:
+	var key := [m, dark, rough, bright]
+	if m == null or _worn.has(key):
+		return _worn.get(key, m)
+	var w: Material = m
+	if m is StandardMaterial3D:
+		var s := m.duplicate() as StandardMaterial3D
+		s.albedo_color = s.albedo_color.darkened(dark)
+		s.metallic *= bright
+		s.roughness = minf(s.roughness + rough, 0.95)
+		w = s
+	elif m is ShaderMaterial:
+		# the panelled paint, and a street thing's (`PropSkin`)
+		for names: Array in [["base_col", "rough_v", "metal_v"], ["base", "rough", "metal"]]:
+			var c: Variant = (m as ShaderMaterial).get_shader_parameter(names[0])
+			if c is Color:
+				var p := m.duplicate() as ShaderMaterial
+				p.set_shader_parameter(names[0], (c as Color).darkened(dark))
+				p.set_shader_parameter(names[1], minf(float(p.get_shader_parameter(names[1])) + rough, 0.95))
+				p.set_shader_parameter(names[2], float(p.get_shader_parameter(names[2])) * bright)
+				w = p
+				break
+	_worn[key] = w
+	return w
+
+## `m` with the paint burnt off it: what a wreck is left in.
+static func burnt(m: Material) -> Material:
+	return worn(m, 0.72, 1.0, 0.0)
+
 static func mat(albedo: Color, rough := 0.55, metal := 0.25, emis := Color.BLACK) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = albedo
@@ -468,6 +708,9 @@ static func mat(albedo: Color, rough := 0.55, metal := 0.25, emis := Color.BLACK
 	return m
 
 static var _paint_shader: Shader = null
+## What the panel lines and the mottling come to on average, as a shade of the
+## colour under them: what is left of them from further off than they show.
+const PANELLED_MEAN := 0.972
 
 ## Painted surface with procedural panel lines and mottling. Everything in this
 ## project is untextured geometry, so this is what stops large flat areas like a
@@ -491,15 +734,28 @@ void vertex() {
 	mnorm = NORMAL;
 }
 void fragment() {
-	// panel seams on a model space grid, weighted away from the face normal so
-	// lines run along the surface instead of crawling over it
-	vec3 g = abs(fract(mpos / panel_size) - 0.5);
-	vec3 w = 1.0 - abs(normalize(mnorm));
-	float seam = max(max(g.x * w.x, g.y * w.y), g.z * w.z);
-	float line = smoothstep(0.42, 0.499, seam);
-	// coarse mottling and a fine grain so big surfaces are not dead flat
-	float m = hash13(floor(mpos * 1.4));
-	float f = hash13(floor(mpos * 9.0));
+	// How much of a panel one pixel covers. Past a third of one its lines are
+	// not lines but a crawl of dots, and past a hand's breadth neither is its
+	// grain: from there on, the shade they come to and none of the working out.
+	float px = max(length(dFdx(mpos)), length(dFdy(mpos)));
+	float lined = 1.0 - smoothstep(0.08, 0.30, px / panel_size);
+	float grained = 1.0 - smoothstep(0.05, 0.16, px);
+	float line = 0.149;
+	float m = 0.5;
+	float f = 0.5;
+	if (lined > 0.0) {
+		// panel seams on a model space grid, weighted away from the face normal
+		// so lines run along the surface instead of crawling over it
+		vec3 g = abs(fract(mpos / panel_size) - 0.5);
+		vec3 w = 1.0 - abs(normalize(mnorm));
+		float seam = max(max(g.x * w.x, g.y * w.y), g.z * w.z);
+		line = mix(line, smoothstep(0.42, 0.499, seam), lined);
+		// coarse mottling and a fine grain so big surfaces are not dead flat
+		m = mix(m, hash13(floor(mpos * 1.4)), lined);
+	}
+	if (grained > 0.0) {
+		f = mix(f, hash13(floor(mpos * 9.0)), grained);
+	}
 	vec3 c = base_col.rgb * (1.0 - line * 0.17) * (0.93 + m * 0.10 + f * 0.035);
 	ALBEDO = c;
 	ROUGHNESS = clamp(rough_v + line * 0.18 + m * 0.06, 0.0, 1.0);
@@ -513,6 +769,27 @@ void fragment() {
 	m.set_shader_parameter("metal_v", metal)
 	m.set_shader_parameter("panel_size", panel)
 	return m
+
+## Under this across, a part of something is left out where nobody could make it
+## out: an eyelid, a trigger, a door's handle.
+const SMALL := 0.06
+
+## The small parts of what is under `root` thinned out, once, when it has been
+## made. Those under `SMALL` are not drawn from further off than they are a pixel
+## through a six-power sight, and nothing under `shade` across throws a shadow of
+## its own: it stands in, or on, something that throws a bigger one. A man across
+## the street was fifty-four things to draw, and forty-five of them again into the
+## sun's shadows, his eyelids among them.
+static func thin(root: Node, shade := SMALL) -> void:
+	for c in root.find_children("*", "MeshInstance3D", true, false):
+		var m := c as MeshInstance3D
+		if m.mesh == null:
+			continue
+		var across: float = (m.transform * m.get_aabb()).get_longest_axis_size()
+		if across < SMALL:
+			m.visibility_range_end = across * 4000.0
+		if across < shade:
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 static func mi(mesh: Mesh, name := "Mesh") -> MeshInstance3D:
 	var n := MeshInstance3D.new()
@@ -529,3 +806,9 @@ static func mi(mesh: Mesh, name := "Mesh") -> MeshInstance3D:
 ## street props from 225 to 287. Assembling the packed array element by element
 ## in script costs more than the calls it saves. Left written down so it is not
 ## tried again.
+##
+## Where the buffer comes from the native side ready made it does pay
+## (`Undergrowth._batch`), but such a batch must have its physics interpolation
+## off before it goes into the tree, and must not have one of its instances
+## changed by itself afterwards: either has the engine read the whole of it
+## back from the card, which is a wait of ten milliseconds and more.

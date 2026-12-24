@@ -27,7 +27,7 @@ var landed := false
 var resting := false
 
 var _has_smoke := false
-var _trail: GPUParticles3D
+var _trail: Puffs
 var _inv := Vector3.ONE          # one over its inertia about each axis, a kilogram of it
 var _quiet := 0.0
 var _touch_t := 0.0
@@ -93,23 +93,43 @@ static func _corners_of(node: Node3D) -> PackedVector3Array:
 		var mi := n as MeshInstance3D
 		if mi == null or mi.mesh == null:
 			continue
-		for s in mi.mesh.get_surface_count():
-			var vs: PackedVector3Array = mi.mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX]
-			var step: int = maxi(int(float(vs.size()) / 500.0), 1)
-			for i in range(0, vs.size(), step):
-				var p: Vector3 = (e[1] as Transform3D) * vs[i]
-				any = true
-				for k in ways.size():
-					var q: float = p.dot(ways[k])
-					if q > far[k]:
-						far[k] = q
-						best[k] = p
+		for p: Vector3 in (e[1] as Transform3D) * _some_of(mi.mesh):
+			any = true
+			for k in ways.size():
+				var q: float = p.dot(ways[k])
+				if q > far[k]:
+					far[k] = q
+					best[k] = p
 	var out := PackedVector3Array()
 	if any:
 		for p in best:
 			if not out.has(p):
 				out.append(p)
 	return out
+
+## Up to a thousand or so of the corners of each surface of `m`. Kept with it: a
+## mesh is every aircraft's of its kind, and asking for its corners reads them
+## back from the card, which stops the frame -- eight or ten times over as an
+## aeroplane broke up.
+static func _some_of(m: Mesh) -> PackedVector3Array:
+	if m.has_meta(&"corners"):
+		return m.get_meta(&"corners")
+	var out := PackedVector3Array()
+	for s in m.get_surface_count():
+		var vs: PackedVector3Array = MeshKit.arrays_of(m, s)[Mesh.ARRAY_VERTEX]
+		for i in range(0, vs.size(), maxi(int(float(vs.size()) / 500.0), 1)):
+			out.append(vs[i])
+	m.set_meta(&"corners", out)
+	return out
+
+## Ask for them now, of everything under `node`, while they are to be had for
+## nothing (`MeshKit.note`).
+static func learn(node: Node3D) -> void:
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
+		_some_of((node as MeshInstance3D).mesh)
+	for c in node.get_children():
+		if c is Node3D:
+			learn(c)
 
 func _light_up() -> void:
 	# only if the world can afford another plume

@@ -26,7 +26,7 @@ const GLASS := 3
 const STONE := 4
 const PLASTER := 5
 
-static var _shader: Shader = null
+static var _shaders: Array[Shader] = []
 static var _block_mat: ShaderMaterial = null
 static var _walls: Dictionary = {}
 
@@ -67,7 +67,7 @@ static func window_pitch(s: Color) -> float:
 static func block_material() -> ShaderMaterial:
 	if _block_mat == null:
 		_block_mat = ShaderMaterial.new()
-		_block_mat.shader = _get_shader()
+		_block_mat.shader = _shader_for(false)
 		_block_mat.set_shader_parameter("use_instance", true)
 		_block_mat.set_shader_parameter("windows", true)
 	return _block_mat
@@ -93,7 +93,7 @@ static func wall_material(s: Color, roof := Color(0, 0, 0, 0), ext := Vector3.ZE
 		key += ":%s:%.2f:%.3f" % [str(ext), base, storey]
 	if not _walls.has(key):
 		var m := ShaderMaterial.new()
-		m.shader = _get_shader()
+		m.shader = _shader_for(false)
 		m.set_shader_parameter("use_instance", false)
 		m.set_shader_parameter("windows", false)
 		m.set_shader_parameter("style_u", Vector4(s.r, s.g, s.b, s.a))
@@ -107,12 +107,25 @@ static func wall_material(s: Color, roof := Color(0, 0, 0, 0), ext := Vector3.ZE
 		_walls[key] = m
 	return _walls[key]
 
-static func _get_shader() -> Shader:
-	if _shader != null:
-		return _shader
-	_shader = Shader.new()
-	_shader.code = """
-shader_type spatial;
+## The faces' shader; or, for a length of a block that is `falling`
+## (`BuildingShell._block_length`), the same with the foot of it that has gone
+## cut away. Only for that: a shader that can drop a pixel has to be run
+## before the card knows what hides what, for every wall in the street.
+static func _shader_for(falling: bool) -> Shader:
+	if _shaders.is_empty():
+		for def in ["", "#define FALLING\n"]:
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\n" + def + SHADER
+			_shaders.append(sh)
+	return _shaders[1 if falling else 0]
+
+## A block's material of its own, for a length of it that is falling.
+static func falling_material() -> ShaderMaterial:
+	var m: ShaderMaterial = block_material().duplicate()
+	m.shader = _shader_for(true)
+	return m
+
+const SHADER := """
 render_mode cull_back;
 
 uniform bool use_instance = true;
@@ -134,6 +147,8 @@ uniform float foot_u = 0.0;
 uniform float tall_u = 0.0;
 uniform float cut_u = -1000.0;
 uniform float broken = 0.0;
+// its lights, 0 once the building has lost its power (`BuildingShell`)
+uniform float lit_u = 1.0;
 
 varying vec3 lpos;
 varying vec3 lnrm;
@@ -183,9 +198,11 @@ vec3 pick(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
 }
 
 void fragment() {
-	if (tall_u > 0.0 && lpos.y < cut_u) {
+#ifdef FALLING
+	if (lpos.y < cut_u) {
 		discard;
 	}
+#endif
 	vec3 glow = vec3(0.0);
 	int style = clamp(int(sty.r * 8.0), 0, 5);
 	float seed = sty.g;
@@ -420,7 +437,6 @@ void fragment() {
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	SPECULAR = spec;
-	EMISSION = glow * city_night * 1.6;
+	EMISSION = glow * city_night * 1.6 * lit_u;
 }
 """
-	return _shader

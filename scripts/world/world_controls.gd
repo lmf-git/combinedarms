@@ -459,6 +459,10 @@ func shell_input(e: InputEvent) -> void:
 			Sim.warp_step(1 if k == KEY_PERIOD else -1)
 			Sim.report("time warp x%d — applies above the air, in free fall" % int(Sim.space_warp),
 				Sim.Ev.INFO)
+		elif (k == KEY_EQUAL or k == KEY_MINUS) and world.running and is_instance_valid(world.tank) \
+				and world.tank.radar.reach > 0.0:
+			Sim.scope_step = clampi(Sim.scope_step + (1 if k == KEY_MINUS else -1), 0, Sim.SCOPE_STEPS - 1)
+			Sim.report("radar range %.1f km" % (world.tank.radar.shown() * 0.001), Sim.Ev.INFO)
 		elif k == KEY_EQUAL and world.running:
 			Sim.radar_range_idx = mini(Sim.radar_range_idx + 1, Sim.RADAR_RANGES.size() - 1)
 			Sim.report("radar range %d km" % int(Sim.radar_range() * 0.001), Sim.Ev.INFO)
@@ -466,8 +470,12 @@ func shell_input(e: InputEvent) -> void:
 			Sim.radar_range_idx = maxi(Sim.radar_range_idx - 1, 0)
 			Sim.report("radar range %d km" % int(Sim.radar_range() * 0.001), Sim.Ev.INFO)
 		elif (k == KEY_BRACKETLEFT or k == KEY_BRACKETRIGHT) and world.running \
-				and (world.on_foot or is_instance_valid(world.tank)):
-			# on the ground there is one panel, the map, and either key turns it
+				and is_instance_valid(world.tank):
+			var side: int = 0 if k == KEY_BRACKETLEFT else 1
+			Sim.report("%s panel: %s" % ["left" if side == 0 else "right",
+				DriverPanels.turn_over(world.tank, side)], Sim.Ev.INFO)
+		elif (k == KEY_BRACKETLEFT or k == KEY_BRACKETRIGHT) and world.running and world.on_foot:
+			# on foot there is one panel, the map, and either key turns it
 			Sim.ground_map = not Sim.ground_map
 			Sim.report("map %s" % ("on" if Sim.ground_map else "off"), Sim.Ev.INFO)
 		elif k == KEY_BRACKETLEFT and world.running:

@@ -125,39 +125,6 @@ func show_round(on: bool) -> void:
 		if c != _round and c is MeshInstance3D:
 			(c as MeshInstance3D).visible = not on
 
-## How far along a step the round meets the ground, as a fraction of it, or
-## 2.0 if it does not.
-##
-## The ground was asked about once a step, at its end -- seven metres on
-## for a rifle round. A round that skimmed a hump in the middle went
-## through it, and one that went into the road was put into it at the end
-## of the step, metres past where it struck: lying down, where every line
-## of sight grazes the road, the strike landed well beyond the mark. Looked
-## for along the step, then pinned down by halving.
-func _ground_t(from: Vector3, to: Vector3) -> float:
-	var c0: float = from.y - Sim.height_at(from.x, from.z)
-	var c1: float = to.y - Sim.height_at(to.x, to.z)
-	# well clear at both ends: no hump in a few metres reaches it
-	if c0 > 3.0 and c1 > 3.0:
-		return 2.0
-	var n: int = clampi(int(ceil(from.distance_to(to) / 1.25)), 1, 16)
-	var lo := 0.0
-	for i in range(1, n + 1):
-		var t: float = float(i) / float(n)
-		var p: Vector3 = from.lerp(to, t)
-		if p.y < Sim.height_at(p.x, p.z):
-			var hi: float = t
-			for k in 6:
-				var m: float = (lo + hi) * 0.5
-				var q: Vector3 = from.lerp(to, m)
-				if q.y < Sim.height_at(q.x, q.z):
-					hi = m
-				else:
-					lo = m
-			return hi
-		lo = t
-	return 2.0
-
 func _ready() -> void:
 	var mi := MeshInstance3D.new()
 	# A cross of two quads along the flight axis. Billboarding fought the
@@ -291,6 +258,31 @@ var _head_w := 0.9
 ## appearing full length across it.
 var _born := Vector3.INF
 
+## Where the barrel is, from where the round set out.
+##
+## They are not always one place. With something low in front of the barrel and
+## not of his eyes, a man's round is sent from his line of sight (`WalkerArms`),
+## and with the view over his shoulder that is the middle of the screen, a pace
+## from the weapon. It is still drawn coming out of the barrel, and is on its
+## own line by the time it has gone `_ease` metres.
+var _aside := Vector3.ZERO
+var _ease := EASE
+const EASE := 12.0
+## An arrow, drawn instead of the line (`Arrows.dress`).
+var arrow: Node3D = null
+const ARROW_AT := Vector3(0.0, 0.0, -0.05)
+
+## Drawn as if it came out of a barrel ending at `mouth`. Said once, as it is
+## fired.
+func out_of(mouth: Vector3) -> void:
+	_aside = mouth - global_position
+	# and on its line before it is at the first thing it could meet
+	_ease = clampf(Firearm.sight_range(global_position, vel.normalized(), EASE) * 0.9, 0.5, EASE)
+
+## How far off its line it is drawn `gone` metres on, in its own frame.
+func _off_line(gone: float) -> Vector3:
+	return _aside * global_basis * clampf(1.0 - gone / _ease, 0.0, 1.0)
+
 ## Kept a few pixels wide however far off it is. A metre and a half of
 ## streak is a sliver at a kilometre and nothing at two, and a tracer is
 ## a thing you see from a long way: the eye picks out the glare, not the
@@ -298,6 +290,11 @@ var _born := Vector3.INF
 ## it travels in a frame, and that is what makes it read as a line.
 func _process(_dt: float) -> void:
 	if _mi == null:
+		return
+	var gone: float = 0.0 if _born == Vector3.INF else _born.distance_to(global_position)
+	if arrow != null:
+		arrow.position = ARROW_AT + _off_line(gone)
+		set_process(gone < _ease)
 		return
 	var eye := get_viewport().get_camera_3d()
 	if eye == null:
@@ -308,8 +305,17 @@ func _process(_dt: float) -> void:
 		s = clampf(far / 160.0, 1.0, 9.0)
 	if small:
 		s = clampf(far / 22.0, 1.0, 24.0)
-	var gone: float = 0.0 if _born == Vector3.INF else _born.distance_to(global_position)
-	_mi.scale = Vector3(s, s, clampf(gone / _len, 0.001, 1.0))
+	var long: float = clampf(gone / _len, 0.001, 1.0)
+	_mi.scale = Vector3(s, s, long)
+	if _aside != Vector3.ZERO:
+		# its head as far off the line as it is by now, and its tail as far as
+		# it was back there
+		var head: Vector3 = _off_line(gone)
+		var tail: Vector3 = _off_line(gone - long * _len)
+		_mi.transform = Transform3D(Basis(Vector3(s, 0.0, 0.0), Vector3(0.0, s, 0.0),
+			Vector3(0.0, 0.0, long) + (tail - head) / _len), head)
+		if gone - long * _len > _ease:
+			_aside = Vector3.ZERO
 	if _head != null:
 		# it flickers as it burns
 		_head.scale = Vector3.ONE * _head_w * s * randf_range(0.8, 1.15)
@@ -323,19 +329,127 @@ var walled := false
 
 func _physics_process(delta: float) -> void:
 	var _pb := Sim.prof_at()
-	var was_cause: String = KillFeed.cause
-	var was_wall: bool = KillFeed.wall
-	if cause != "":
-		KillFeed.cause = cause
-	KillFeed.wall = walled
-	_fly(delta)
-	KillFeed.cause = was_cause
-	KillFeed.wall = was_wall
+	if not _through_air(delta):
+		var was_cause: String = KillFeed.cause
+		var was_wall: bool = KillFeed.wall
+		if cause != "":
+			KillFeed.cause = cause
+		KillFeed.wall = walled
+		_fly(delta)
+		KillFeed.cause = was_cause
+		KillFeed.wall = was_wall
 	Sim.prof_end(&"fx.bullet", _pb)
+
+# --------------------------------------------------------- nothing but air
+#
+# Nearly every tick of nearly every round is through empty air, and the long way
+# round (`_fly`) asked a dozen things in turn to find that out: seventy rounds
+# in a street were the most the game's own code did. The extension keeps where
+# everything is that a round could have anything to do with, and answers for
+# all of it at once (`air_fly`, in `flight.rs`). It never says a round is clear
+# when it is not; it may say it is not when it is, and then `_fly` decides.
+
+## The tick `_look_about` last looked for.
+static var _looked := -1
+## Something is about that is not a matter of how near it is, and every round
+## goes the long way: a starship, with its own frame to fly in.
+static var _long_way := false
+
+## A tick with nothing in the way of the round, flown: false if there may be
+## something, and nothing has been done.
+func _through_air(delta: float) -> bool:
+	# not one fired in a hold, or by somebody who is in one
+	if _hold() != null or _riding != null or _aboard() != null:
+		return false
+	if Engine.get_physics_frames() != _looked:
+		_look_about()
+	if _long_way:
+		return false
+	if not Obstacles._fresh.is_empty():
+		Obstacles.tell()
+	if not StreetLamps._laid_out:
+		StreetLamps._lay_out()
+	var from: Vector3 = global_position
+	if _born == Vector3.INF:
+		_born = from
+	var on: Vector4 = Sim.native.air_fly(from, vel, drag, delta, _flown, team, Sim.G_ALL)
+	if on.w < 1.0:
+		return false
+	life -= delta
+	vel = Vector3(on.x, on.y, on.z)
+	_flown += vel.length() * delta
+	var to: Vector3 = from + vel * delta
+	if vel.length_squared() > 1.0:
+		global_transform = Transform3D(Basis.looking_at(vel), to)
+	else:
+		global_position = to
+	if life <= 0.0:
+		if small:
+			ended_at = to
+		queue_free()
+	return true
+
+static func _ball(at: Vector3, r: float) -> Vector4:
+	return Vector4(at.x, at.y, at.z, r)
+
+## Where everything is that comes and goes, for this tick's rounds: a place and
+## how near it a round has to be looked at the long way.
+static func _look_about() -> void:
+	_looked = Engine.get_physics_frames()
+	var tree := Engine.get_main_loop() as SceneTree
+	_long_way = tree == null or not Sim.globe or Sim.space_frame or Starship.live != null
+	if _long_way:
+		return
+	Sim.hit_scan()
+	Sim.roads.index_bridges()
+	var rest := PackedVector4Array()
+	# whoever is listening for it going by; and he may have moved a bit since
+	var eye: Camera3D = tree.root.get_camera_3d()
+	if eye != null:
+		rest.append(_ball(eye.global_position, 12.0))
+	for n in tree.get_nodes_in_group(&"holds"):
+		var ac := n as Aircraft
+		if ac != null and ac.alive:
+			rest.append(_ball(ac.global_position, ac.bounds.size.length() * 0.5 + 10.0))
+	for p in Ragdoll.cores():
+		rest.append(_ball(p, 2.5))
+	if Grenade.live > 0:
+		for g in tree.get_nodes_in_group(&"grenades"):
+			rest.append(_ball((g as Node3D).global_position, 2.0))
+	if Charge.live > 0:
+		for g in tree.get_nodes_in_group(&"charges"):
+			rest.append(_ball((g as Node3D).global_position, 1.0))
+	var pools := PackedVector4Array()
+	if not Effects.TANKER_LOAD.Spill.all.is_empty():
+		for s in Effects.TANKER_LOAD.Spill.all:
+			if is_instance_valid(s) and not s.lit:
+				# (it spreads while it is being shot at)
+				pools.append(_ball((s as Node3D).global_position, float(s.radius()) + 0.4))
+		for l in Effects.TANKER_LOAD.leaking:
+			if is_instance_valid(l) and not l.burning and l.litres > 0.0:
+				for h: Array in l.holes:
+					if (h[2] as GPUParticles3D).emitting:
+						rest.append(_ball((l.tank as Node3D).to_global(h[0]), 5.0))
+	for d: Dictionary in Sim.decks:
+		var o: Vector3 = d["origin"]
+		rest.append(_ball(Vector3(o.x, float(d["y"]) - Sim.planet_drop(o.x, o.z), o.z), (d["half"] as Vector2).length() + 20.0))
+	for f: Array in Obstacles._frames:
+		if bool(f[5]):
+			rest.append(_ball((f[0] as Transform3D).origin, float(f[3]) + 10.0))
+	Sim.native.air_about(Ballistics.spin(), Sim.man_pos, Sim.man_team, Effects.REACH_MAN,
+		Sim.hit_pos, Sim.hit_team, Sim.hit_reach, rest, pools)
 
 func _through() -> void:
 	walled = true
 	KillFeed.wall = true
+
+## In at one side of a piece of furniture and out at the other (`Furnish.met`),
+## on its way from `from` to `to`.
+func _splinter(m: Array, from: Vector3, to: Vector3) -> void:
+	var world := get_tree().current_scene
+	var dir: Vector3 = vel.normalized()
+	Effects.bullet_impact(world, from.lerp(to, m[0]) - dir * 0.01, true, dir, m[3], null, Firearm.heft(kit), m[5])
+	Effects.bullet_impact(world, from.lerp(to, m[1]) + dir * 0.03, true, dir, m[4], null, Firearm.heft(kit), m[5])
 
 ## A round fired aboard a starship goes with the ship. It is flown in the
 ## ship's own frame -- moved and turned each tick by however the ship has been
@@ -373,7 +487,7 @@ func _fly(delta: float) -> void:
 	_flown += vel.length() * delta
 	# through a window on the way: the pane goes, the round carries on
 	if not harmless:
-		TownSet.glass_hit(from, to)
+		Glass.hit(from, to)
 		StreetLamps.shot(from, to)
 	if small:
 		if _small_step(from, to):
@@ -381,13 +495,7 @@ func _fly(delta: float) -> void:
 		global_position = to
 		if vel.length_squared() > 1.0:
 			look_at(to + vel, Vector3.UP)
-		if to.y < Sim.height_at(to.x, to.z):
-			ended_at = to
-			var gnd := Vector3(to.x, Sim.height_at(to.x, to.z), to.z)
-			Effects.bullet_impact(get_tree().current_scene, gnd, false, vel.normalized(), Vector3.UP,
-				null, Firearm.heft(kit))
-			queue_free()
-		elif life <= 0.0:
+		if life <= 0.0:
 			ended_at = to
 			queue_free()
 		return
@@ -396,13 +504,18 @@ func _fly(delta: float) -> void:
 	# against targets and nothing else: a coaxial, an aeroplane's cannon,
 	# the chin gun and the anti-aircraft guns all fired straight through
 	# houses, and the man behind the wall was hit through it.
-	var wall_t: float = Obstacles.segment(from, to)
+	#
+	# (What bursts, bursts on a wardrobe. What does not goes through the
+	# contents of a room as though they were not there.)
+	var wall_t: float = Furnish.segment(from, to, he > 0.0)
 	var wall_id: int = Obstacles.seg_id
-	var dirt_t: float = _ground_t(from, to)
+	for m: Array in Furnish.through:
+		_splinter(m, from, to)
+	var dirt_t: float = Sim.ground_line(from, to)
 	var end: Vector3 = to if minf(wall_t, dirt_t) >= 1.0 else from.lerp(to, minf(wall_t, dirt_t))
 	if not harmless:
 		Effects.TANKER_LOAD.fuel_shot(from, end, shooter if is_instance_valid(shooter) else null)
-	Firearm.Frag.struck(get_tree(), from, end)
+	Grenade.struck(get_tree(), from, end)
 	Charge.struck(get_tree(), from, end)
 	global_position = end
 	if vel.length_squared() > 1.0:
@@ -495,9 +608,13 @@ func _fly(delta: float) -> void:
 		var face: Vector3 = end - vel.normalized() * 0.08
 		if he > 0.0:
 			_he(face, he * 0.85, dmg)
+			if not harmless:
+				TownSet.car_gunned(wall_id, end, dmg)
 		else:
 			Effects.bullet_impact(get_tree().current_scene, face, true, Vector3.ZERO, Vector3.ZERO,
 				null, Firearm.heft(kit))
+			if not harmless:
+				_chew(wall_id, end, vel.normalized())
 		queue_free()
 		return
 	if dirt_t < 1.0 or end.y < Sim.height_at(end.x, end.z):
@@ -606,13 +723,15 @@ func _small_step(from: Vector3, to_in: Vector3) -> bool:
 func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	var world := get_tree().current_scene
 	var stop := to_in
-	var wall: float = Obstacles.segment(from, stop)
+	var wall: float = Furnish.segment(from, stop)
 	var wall_exit: float = Obstacles.seg_exit
 	var wall_soft: bool = Obstacles.seg_soft
 	var wall_id: int = Obstacles.seg_id
+	# a piece of furniture: what of it is in the way, and how much (`Furnish.met`)
+	var piece: Array = Furnish.struck
 	# and the ground, on the same footing: whatever is behind a fold in
 	# the road is as safe from the round as whatever is behind a wall
-	var dirt: float = _ground_t(from, to_in)
+	var dirt: float = Sim.ground_line(from, to_in)
 	var cut: float = minf(wall, dirt)
 	# Fired inside an aircraft: its floor, sides, roof and cargo, as the men
 	# walking in it have them (`HoldSpace`). They were not in the field at
@@ -634,7 +753,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	if not harmless:
 		Effects.TANKER_LOAD.fuel_shot(from, stop, shooter if is_instance_valid(shooter) else null)
 	# a grenade in the air, or on the ground, in the round's way
-	Firearm.Frag.struck(get_tree(), from, stop)
+	Grenade.struck(get_tree(), from, stop)
 	Charge.struck(get_tree(), from, stop)
 	var best: Node = null
 	var best_t := 2.0
@@ -647,21 +766,18 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	Sim.hit_scan()
 	var step_mid: Vector3 = (from + stop) * 0.5
 	var half_len: float = from.distance_to(stop) * 0.5
+	var aboard: Node = _aboard()
 	for pass_i in 2:
 		var men: bool = pass_i == 0
 		var pos: PackedVector3Array = Sim.man_pos if men else Sim.hit_pos
 		var whose: PackedInt32Array = Sim.man_team if men else Sim.hit_team
 		var nodes: Array = Sim.man_nodes if men else Sim.hit_nodes
-		var near: float = half_len + (Effects.REACH_MAN if men else Effects.REACH_HIT)
-		near *= near
-		var aboard: Node = _aboard()
-		for i in pos.size():
-			# its own side, and everything the step cannot reach, before
-			# anything is asked of it -- but the crew of the aircraft he is
-			# standing in, who are right there in front of him, can be shot
-			if (whose[i] == team and (men or nodes[i] != aboard)) \
-					or pos[i].distance_squared_to(step_mid) > near:
-				continue
+		# not its own side, nor anything the step cannot reach, before anything
+		# is asked of it -- but the crew of the aircraft he is standing in, who
+		# are right there in front of him, can be shot
+		for i in Sim.native.within(pos, whose, team, step_mid,
+				half_len + (Effects.REACH_MAN if men else Effects.REACH_HIT),
+				-1 if men or aboard == null else nodes.find(aboard)):
 			var n: Variant = nodes[i]
 			if not men and not harmless and is_instance_valid(n) and n != shooter \
 					and n.has_method("crew_cross") and n.is_alive():
@@ -760,7 +876,11 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			var rat: Vector3 = from.lerp(rag_to, float(rh[0]))
 			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, dmg)
 			Effects.blood(world, rat, vel.normalized())
-			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, stop - from, dmg)
+			if _rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, stop - from, dmg):
+				# ridden: it waits here while the camera goes through him,
+				# instead of flying the rest of the tick without it
+				global_position = rat
+				return 3
 	# into the inside of the aircraft he is in, and nobody in the way: the
 	# aircraft takes it, where the round met it -- the wall he can see, not
 	# the outside of the skin a metre beyond it
@@ -849,7 +969,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			# half an inch of steel core does not stop on a scout car
 			best.take_hit(dmg * 0.3, shooter if is_instance_valid(shooter) else null)
 		# a range board is paper on a post, not a man
-		var flesh: bool = best.has_method("bullet_hit") and not best.is_in_group("range_target")
+		var flesh: bool = best.has_method("bullet_hit") and not best.is_in_group("range_target") \
+			and not best is SentryTurret
 		if flesh:
 			Effects.blood(world, where, vel.normalized())
 			# ridden on the bullet camera: what it went through in him
@@ -892,6 +1013,12 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			pen -= MAN_COST
 			dmg *= 0.7
 			_struck.append(best)
+			# Killed by it, he is a body now, standing where he stood: the same
+			# man, and it has been through him. It was a new one to the round,
+			# which went into it on its way out -- wounded twice by one bullet,
+			# and the camera riding it started over from in front of him.
+			if fig_hit != null and is_instance_valid(fig_hit) and fig_hit.has_meta(&"ragdoll"):
+				_struck.append(fig_hit.get_meta(&"ragdoll"))
 			# turned by the bones it met in him, or stopped in one
 			var bent: Array = _through_body(fig_hit, vel.normalized(), where)
 			if not bent.is_empty():
@@ -914,21 +1041,20 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		return 1
 	if cut < 1.0:
 		var dir: Vector3 = vel.normalized()
-		var face_n: Vector3 = Obstacles.normal_at(wall_id, stop) if wall <= dirt else _ground_n(stop)
+		if wall > dirt:
+			piece = []
+		var stuff: Color = piece[5] if not piece.is_empty() else Color.TRANSPARENT
+		var face_n: Vector3 = piece[3] if not piece.is_empty() else \
+			(Obstacles.normal_at(wall_id, stop) if wall <= dirt else _ground_n(stop))
 		var faced := face_n != Vector3.ZERO
 		if not faced:
 			face_n = -dir          # a bridge deck: not an entry in the field
 		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n,
-			null, Firearm.heft(kit))
+			null, Firearm.heft(kit), stuff)
 		if wall <= dirt and wall_id >= 0 and not harmless:
 			Effects.TANKER_LOAD.parked_shot(world, wall_id, stop, dir, shooter if is_instance_valid(shooter) else null)
-		if wall <= dirt and chip > 0.0 and wall_id >= 0:
-			BuildingShell.chip(wall_id, stop + dir * 0.05, dir, dmg * chip)
-			# and the street's clutter: a crate, a stall, a bench
-			if not Door.shot(wall_id, stop, dir, dmg * (0.5 + chip)) \
-					and not TownSet.prop_shot(wall_id, stop, dir, dmg * (0.5 + chip)) \
-					and Scenery.current != null and is_instance_valid(Scenery.current):
-				Scenery.current.furniture_shot(wall_id, stop, dir, dmg * (0.5 + chip))
+		if wall <= dirt:
+			_chew(wall_id, stop, dir)
 		var span: float = from.distance_to(to_in)
 		# Met at a slant, it skips off rather than biting. Not off the very
 		# corner of something: with a few centimetres of it in the way there
@@ -944,6 +1070,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 					return 3
 		if wall <= dirt and pen > 0.0:
 			var thick: float = (wall_exit - wall) * span * (0.3 if wall_soft else 1.0)
+			if not piece.is_empty():
+				thick = piece[2]
 			if is_finite(thick) and thick <= pen:
 				pen -= thick
 				_through()
@@ -952,10 +1080,12 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				var out: Vector3 = from.lerp(to_in, wall_exit) + dir * 0.03
 				var n_out: Vector3 = Obstacles.normal_at(wall_id, from.lerp(to_in, wall_exit)) \
 					if wall_id >= 0 else Vector3.ZERO
+				if not piece.is_empty():
+					n_out = piece[4]
 				if n_out == Vector3.ZERO:
 					n_out = -face_n
 				# and a hole on the far side, where it came out
-				Effects.bullet_impact(world, out, true, dir, n_out, null, Firearm.heft(kit))
+				Effects.bullet_impact(world, out, true, dir, n_out, null, Firearm.heft(kit), stuff)
 				# bent on its way out: by a slant, or by the corner it clipped
 				var turned: Vector3 = _clip_turn(dir, face_n, n_out, out)
 				if turned != dir:
@@ -1176,24 +1306,43 @@ func _he(at: Vector3, size: float, d: float) -> void:
 		shooter, team)
 	Effects.mute_blast = was
 
-## Into one of the dead, lying: wounded as a live man is (`Ragdoll.wound`),
-## and if this is the round being ridden, the camera on through him.
-func _rag_wound(rd: Ragdoll, k: String, at: Vector3, dir: Vector3, power: float) -> void:
-	if not is_instance_valid(rd) or dir.length() < 1e-6:
+## What a round does to box `id` besides the mark it leaves on it: a wall is worn away by
+## it, and a door, a crate, a stall or a bench comes apart in the end.
+##
+## A rifle's did, and a vehicle's machine gun, which is no weaker, and an aircraft's cannon
+## left their marks on whatever they hit and nothing else: a tank could stand and fire on
+## a stack of crates all day, and had to drive over it.
+func _chew(id: int, at: Vector3, dir: Vector3) -> void:
+	if id < 0 or chip <= 0.0:
 		return
+	BuildingShell.chip(id, at + dir * 0.05, dir, dmg * chip)
+	# and the street's clutter: a crate, a stall, a bench
+	var hard: float = dmg * (0.5 + chip)
+	if not Door.shot(id, at, dir, hard) and not TownSet.prop_shot(id, at, dir, hard) \
+			and Scenery.current != null and is_instance_valid(Scenery.current):
+		Scenery.current.furniture_shot(id, at, dir, hard)
+
+## Into one of the dead, lying: wounded as a live man is (`Ragdoll.wound`),
+## and if this is the round being ridden, the camera on through him. True if it
+## is: the round is held for it.
+func _rag_wound(rd: Ragdoll, k: String, at: Vector3, dir: Vector3, power: float) -> bool:
+	if not is_instance_valid(rd) or dir.length() < 1e-6:
+		return false
 	var wp: float = power if wound_power < 0.0 else wound_power
 	var near_w: float = 999.0 if _born == Vector3.INF else _born.distance_to(at)
 	var path: Array = rd.wound(k, at, dir, wp * (2.5 if heavy else 1.0), ball_d > 0.0 or wp < 15.0, true, near_w, ball_d)
 	var world: Node = get_tree().current_scene if is_inside_tree() else null
 	if world == null or not ("cam" in world):
-		return
+		return false
 	var cam: ChaseCamera = world.get("cam") as ChaseCamera
 	if cam == null or cam.weapon_cam != self:
-		return
+		return false
 	var part: String = String((Ragdoll.SEG.get(k, ["", 0, "", "torso"]) as Array)[3])
 	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(), Organs.harm(part, path), rd)
-	if v != null:
-		v.ride_on(cam, self)
+	if v == null:
+		return false
+	v.ride_on(cam, self)
+	return true
 
 ## Held where it is, not flying and not drawn, while the camera rides its way
 ## through a man (`WoundView`); and let go again, on as it was.

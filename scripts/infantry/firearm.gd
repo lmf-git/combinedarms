@@ -337,6 +337,19 @@ const KIT := [
 		"len": 0.70, "stock": 0.0, "mag_len": 0.0, "sight": 0.012, "dot": false,
 		"bow": true,
 		"grip_l": Vector3(0.0, -0.04, -0.63), "move": 1.02, "reach": 60.0},
+	# The Javelin: a missile for armour that sees what it is after for itself
+	# (`TankKiller`), and the launch unit he looks through to show it. Over the
+	# top of a tank and down onto the roof, or straight at it ("modes": V, and
+	# the gunsmith's says which it starts on). "bore" is how far off his hands
+	# the tube lies, for it is on his shoulder and they are at his face.
+	{"id": "javelin", "name": "FGM-148 JAVELIN", "mag": 1, "spare": 2, "cd": 0.8,
+		"auto": false, "dmg": 380.0, "muzzle": 16.0, "pellets": 1,
+		"hip": 0.030, "ads": 0.004, "fov": 16.0, "zoom_max": 2.5, "reload": 6.0, "kick": 0.022,
+		"side": 0.008, "sound": "launch", "db": -4.0, "work": "bolt",
+		"len": 0.62, "stock": 0.0, "mag_len": 0.0, "sight": 0.10, "dot": false,
+		"launcher": "atgm", "lock": 1.8, "modes": ["top", "direct"], "bore": Vector3(0.175, -0.045, 0.0),
+		"grip_l": Vector3(-0.135, -0.095, 0.0), "carry": Vector3(0.17, -0.30, -0.27),
+		"move": 0.80, "reach": 2400.0},
 ]
 
 
@@ -355,53 +368,61 @@ static func sidearm_of(c: Dictionary) -> String:
 ## on the deploy screen changes any of it, and what it is changed to is what
 ## he carries for the rest of the session.
 const CLASSES := [
-	{"id": "assault", "equip": "claymore", "name": "ASSAULT", "primary": "carbine", "second": "smg",
+	{"id": "assault", "lob": "flash", "equip": "claymore", "name": "ASSAULT", "primary": "carbine", "second": "smg",
 		"sight": "dot", "quiet": false, "grip": true, "mag": false,
 		"note": "Carbine and a submachine gun. The one that does everything."},
-	{"id": "at", "equip": "mine", "name": "ANTI-ARMOUR", "primary": "carbine", "second": "law",
+	{"id": "at", "lob": "smoke", "equip": "mine", "name": "ANTI-ARMOUR", "primary": "carbine", "second": "law",
 		"sight": "dot", "quiet": false, "grip": false, "mag": false,
 		"note": "A carbine and three rockets. Two will stop a tank, one anything lighter."},
-	{"id": "aa", "equip": "claymore", "name": "AIR DEFENCE", "primary": "smg", "second": "stinger",
+	{"id": "aa", "lob": "smoke", "equip": "claymore", "name": "AIR DEFENCE", "primary": "smg", "second": "stinger",
 		"sight": "dot", "quiet": false, "grip": false, "mag": false,
 		"note": "A shoulder-launched missile. Hold the sights on an aircraft until it locks."},
-	{"id": "marksman", "equip": "claymore", "name": "MARKSMAN", "primary": "dmr", "second": "smg",
+	{"id": "marksman", "lob": "smoke", "equip": "claymore", "name": "MARKSMAN", "primary": "dmr", "second": "smg",
 		"sight": "scope", "quiet": true, "grip": false, "mag": false,
 		"note": "The long rifle, suppressed, and something for the stairs."},
-	{"id": "breacher", "equip": "c4", "name": "BREACHER", "primary": "shotgun", "second": "smg",
+	{"id": "breacher", "lob": "flash", "equip": "c4", "name": "BREACHER", "primary": "shotgun", "second": "smg",
 		"sight": "irons", "quiet": false, "grip": true, "mag": true,
 		"note": "For going through doors. Useless across a square."},
-	{"id": "mortarman", "equip": "mine", "name": "INDIRECT FIRE", "primary": "carbine", "second": "mortar",
+	{"id": "mortarman", "lob": "smoke", "equip": "mine", "name": "INDIRECT FIRE", "primary": "carbine", "second": "mortar",
 		"sight": "2x", "quiet": false, "grip": false, "mag": false,
 		"note": "A 60 mm mortar. Fire to set it up on the ground, RMB to plot a fire mission on the map (80–820 m), fire to drop rounds on it. Knocks buildings down."},
-	{"id": "grenadier", "equip": "c4", "name": "GRENADIER", "primary": "carbine", "second": "gl",
+	{"id": "grenadier", "lob": "fire", "equip": "c4", "name": "GRENADIER", "primary": "carbine", "second": "gl",
 		"sight": "2x", "quiet": false, "grip": false, "mag": false,
 		"note": "Six rounds of 40 mm in a drum: over the wall, through the window, into the yard."},
-	{"id": "support", "equip": "claymore", "name": "SUPPORT", "primary": "lmg", "second": "glock",
+	{"id": "support", "lob": "smoke", "equip": "claymore", "name": "SUPPORT", "primary": "lmg", "second": "glock",
 		"sight": "acog", "quiet": false, "grip": true, "mag": false,
 		"note": "A hundred rounds before you change the box. Keeps their heads down."},
-	{"id": "sniper", "equip": "claymore", "name": "SNIPER", "primary": "sniper", "second": "vector",
+	{"id": "sniper", "lob": "smoke", "equip": "claymore", "name": "SNIPER", "primary": "sniper", "second": "vector",
 		"sight": "scope", "quiet": true, "grip": false, "mag": false,
 		"note": "One round, one man, a bolt in between. Something quick for when they get close."},
-	{"id": "pyro", "equip": "c4", "name": "FLAMETHROWER", "primary": "flamer", "second": "smg",
+	{"id": "pyro", "lob": "fire", "equip": "c4", "name": "FLAMETHROWER", "primary": "flamer", "second": "smg",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "Fifteen metres of fire. Burns whoever is in front of it and the ground they stand on, round no corners."},
 	# the older ones: a turn-bolt, Vietnam, the Cold War, and a bow
-	{"id": "boltman", "equip": "claymore", "name": "BOLT ACTION", "primary": "mosin", "second": "uzi",
+	{"id": "boltman", "lob": "smoke", "equip": "claymore", "name": "BOLT ACTION", "primary": "mosin", "second": "uzi",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "A Mosin-Nagant: five rounds, a bolt between each, and any one of them is enough."},
-	{"id": "vietnam", "equip": "claymore", "name": "VIETNAM", "primary": "m16a1", "second": "m79",
+	{"id": "vietnam", "lob": "smoke", "equip": "claymore", "name": "VIETNAM", "primary": "m16a1", "second": "m79",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "An M16A1 and the M79 \"thumper\": one 40 mm grenade at a time, broken open and loaded by hand."},
-	{"id": "coldwar", "equip": "mine", "name": "COLD WAR", "primary": "fal", "second": "uzi",
+	{"id": "coldwar", "lob": "flash", "equip": "mine", "name": "COLD WAR", "primary": "fal", "second": "uzi",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "Twenty rounds of 7.62 NATO in an FN FAL, and an Uzi for inside."},
-	{"id": "hunter", "equip": "claymore", "name": "HUNTER", "primary": "bow", "second": "uzi",
+	{"id": "hunter", "lob": "smoke", "equip": "claymore", "name": "HUNTER", "primary": "bow", "second": "uzi",
 		"sight": "irons", "quiet": true, "grip": false, "mag": false,
 		"note": "A recurve bow: silent, slow, and the arrow drops. Aim high past fifty metres."},
-	{"id": "amr", "name": "ANTI-MATERIEL", "primary": "fifty", "second": "smg",
+	{"id": "amr", "lob": "smoke", "name": "ANTI-MATERIEL", "primary": "fifty", "second": "smg",
 		"sight": "scope", "quiet": false, "grip": false, "mag": false,
 		"note": "A .50 rifle. It goes through walls, cars and whoever is standing behind them."},
+	{"id": "tankhunter", "lob": "smoke", "equip": "mine", "name": "TANK HUNTER", "primary": "carbine", "second": "javelin",
+		"sight": "dot", "quiet": false, "grip": false, "mag": false,
+		"note": "Three Javelins. Hold the sight on a tank until it locks: down onto its roof, or V for straight in. Smoke blinds them."},
 ]
+## Which way a Javelin goes at a tank, and what the gunsmith says of each.
+const ATTACKS := ["top", "direct"]
+const ATTACK_NAMES := {"top": "Top attack — up, and down onto the roof",
+	"direct": "Direct — straight in: under a bridge, close to"}
+
 ## Iron sights, a red dot, a 2x, a 4x prism and the long glass. The three
 ## magnified ones are looked through: the view closes down to the glass.
 const SIGHTS := ["irons", "dot", "2x", "acog", "scope"]
@@ -426,7 +447,7 @@ static func setup_for(c: Dictionary, id: String, make := false) -> Dictionary:
 		"quiet": false if hand else bool(c.get("quiet", false)),
 		"grip": false if hand else bool(c.get("grip", false)),
 		"mag": false if hand else bool(c.get("mag", false)),
-		"choke": "none", "slug": false, "load": "buck"}
+		"choke": "none", "slug": false, "load": "buck", "attack": "top"}
 	if make:
 		fit[id] = s
 		c["fit"] = fit
@@ -529,6 +550,9 @@ static func fitted(id: String, c: Dictionary) -> Dictionary:
 	var g: Dictionary = spec(id).duplicate()
 	g["quiet"] = bool(c.get("quiet", false)) and can_suppress(g)
 	if g.has("launcher") or g.get("bow", false):
+		if g.has("modes") and String(c.get("attack", "top")) == "direct":
+			# it starts on the first of them (`Walker.mode_now`)
+			g["modes"] = ["direct", "top"]
 		return g
 	if g.get("hand", false):
 		_fit_hand(g, c)
@@ -797,11 +821,6 @@ static func drag_of(g: Dictionary) -> float:
 ## that is what the origin means.
 const GRIP_R := Vector3(0.0, -0.075, 0.04)
 
-const SOUNDS := ["carbine", "smg", "shotgun", "dmr", "pistol", "shot_far", "dry",
-	"mag_out", "mag_in", "bolt", "pump", "shell", "cloth", "step_a", "step_b",
-	"step_c", "land", "suppressed", "impact_hard", "impact_soft", "ricochet", "snap", "whiz",
-	"hit_body", "hitmark", "killmark", "hurt", "pin", "clink", "frag"]
-
 static func spec(id: String) -> Dictionary:
 	for k in KIT:
 		if String(k["id"]) == id:
@@ -833,15 +852,27 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 # ---------------------------------------------------------------------- firing
 ## One pull of the trigger: the rounds, the flash, the report. `dir` is where
 ## the weapon is pointed; `spread` is how far it is allowed to wander from that.
+##
+## `muzzle` is where the rounds set out from. That is not always the end of the
+## barrel: a man's go from his line of sight when something low stands in front
+## of the one and not of the other, and then `mouth` is where the barrel ends.
+## The flash, the vent and the report are there, and the rounds are drawn coming
+## out of it -- over the shoulder, with a wall at his waist, the flash went off
+## in the middle of the screen. `on` is what the barrel is part of, and the
+## flash stays on it (`Effects.muzzle_flash`).
 static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 		muzzle: Vector3, dir: Vector3, spread: float, dmg_scale := 1.0,
-		quiet := false, carrier_vel := Vector3.ZERO) -> void:
+		quiet := false, carrier_vel := Vector3.ZERO, on: Node3D = null,
+		mouth := Vector3.INF) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	if g.get("flame", false):
 		# not rounds: a puff of burning fuel (`Flame`)
-		Flame.spray(world, shooter, team, muzzle, dir, float(g["cd"]), true)
+		Flame.spray(world, shooter, team, muzzle, dir, float(g["cd"]), true, on, mouth)
 		return
+	var aside: bool = mouth != Vector3.INF and mouth.distance_squared_to(muzzle) > 0.0025
+	if not aside:
+		mouth = muzzle
 	var n: int = int(g["pellets"])
 	var basis := Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.98 else Vector3.RIGHT)
 	# a duckbill's fan: the disc pulled out sideways and squashed flat
@@ -858,7 +889,7 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 		var sp: Vector3 = (shooter as Node3D).global_position
 		chest = Vector3(sp.x, muzzle.y, sp.z)
 		if chest.distance_squared_to(muzzle) > 0.01:
-			foul = Obstacles.segment(chest, muzzle)
+			foul = Furnish.segment(chest, muzzle)
 	if foul < 1.0:
 		Effects.bullet_impact(world, chest.lerp(muzzle, foul) - dir * 0.05, true, Vector3.ZERO,
 			Vector3.ZERO, null, heft(String(g.get("id", ""))))
@@ -892,22 +923,24 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 			rnd.chip = chip_k
 			# a ball of shot, its size, for the wound it makes (`Wounds`)
 			rnd.ball_d = float(g.get("ball_d", 0.0))
+			if aside:
+				rnd.out_of(mouth)
 			if g.get("bow", false):
 				Arrows.dress(rnd)
 	if g.get("bow", false):
 		# the string, and nothing else: no flash, no crack, nothing carries
-		Sfx.play_at(world, GunVoices.clip_for("bow"), muzzle, -4.0, randf_range(0.95, 1.05), 40.0)
+		Sfx.play_at(world, GunVoices.clip_for("bow"), mouth, -4.0, randf_range(0.95, 1.05), 40.0)
 		return
 	if quiet:
 		# no flash to speak of, no crack, and nothing that carries
-		Effects.muzzle_flash(world, muzzle + dir * 0.05, dir, flash_of(g, true))
-		Sfx.play_at(world, "suppressed", muzzle, float(g["db"]) - 4.0,
+		Effects.muzzle_flash(world, mouth + dir * 0.05, dir, flash_of(g, true), on)
+		Sfx.play_at(world, "suppressed", mouth, float(g["db"]) - 4.0,
 			randf_range(0.92, 1.08) * (1.25 if g.get("hand", false) else 1.0), 70.0)
 		return
-	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, flash_of(g))
+	Effects.muzzle_flash(world, mouth + dir * 0.12, dir, flash_of(g), on)
 	if g.get("brake", false):
-		Effects.brake_vent(world, muzzle - dir * 0.04, dir)
-	report(world, g, muzzle, shooter is Walker)
+		Effects.brake_vent(world, mouth - dir * 0.04, dir, on)
+	report(world, g, mouth, shooter is Walker)
 
 ## What a shot sounds like from where the listener is. Near, it is the weapon;
 ## from a few streets off the crack has gone and the thump is all that is left.
@@ -932,367 +965,6 @@ static func report(world: Node, g: Dictionary, at: Vector3, own := false) -> voi
 	else:
 		Sfx.play_at(world, "shot_far", at, db + 5.0 + clampf((far - 60.0) / 50.0, 0.0, 1.0) * 3.0 - 3.0,
 			randf_range(0.92, 1.08) * GunVoices.far_pitch(id), 900.0)
-
-# -------------------------------------------------------------------- grenade
-## A fragmentation grenade. Thrown, it bounces off the road and the walls and
-## goes off when the fuse says so, wherever it has got to by then.
-class Frag extends Node3D:
-	var vel := Vector3.ZERO
-	var fuse := 2.9
-	var team := 0
-	var thrower: Node = null
-	const RADIUS := 8.5
-	const DAMAGE := 150.0
-	## Against a vehicle: how far from the hull it reaches, and what it does
-	## to a car right against it.
-	const VEHICLE_R := 4.0
-	const VEHICLE_DMG := 40.0
-	## A stun grenade instead: a bang and a flash and nothing else. Whoever is
-	## looking at it with nothing in between cannot see for a few seconds, and
-	## whoever has his back to it for rather less. It does not care whose side
-	## he is on, the man who threw it included.
-	var flash := false
-	const FLASH_RADIUS := 16.0
-	## A picture of one thrown on another machine: it flies, bounces and goes
-	## off here, and the damage is the thrower's machine's to deal. A stun
-	## grenade's flash is not damage: it dazzles whoever here is looking at it.
-	var harmless := false
-	## Shot in the air, or lying there: a round through it sets it off where
-	## it is. Generous for something a few centimetres across -- it is a
-	## tumbling thing seen for a second -- but it has to be laid on it.
-	const SHOT_R := 0.25
-	## How many are out, so a round in flight asks nothing of them when there
-	## are none.
-	static var live := 0
-	## Which one this is across the wire: the thrower's machine says when it
-	## went off early, and every picture of it goes off with it.
-	var key := ""
-
-	func _enter_tree() -> void:
-		add_to_group(&"grenades")
-		live += 1
-
-	func _exit_tree() -> void:
-		live -= 1
-
-	## Any grenade a round's step from `a` to `b` passes through goes off.
-	## On the thrower's own machine only: a picture of somebody else's waits to
-	## be told, or it went off here and flew on there.
-	static func struck(tree: SceneTree, a: Vector3, b: Vector3) -> void:
-		if live <= 0 or tree == null:
-			return
-		for g in tree.get_nodes_in_group(&"grenades"):
-			var f := g as Frag
-			if f == null or f.harmless or f.fuse <= 0.0:
-				continue
-			var p: Vector3 = f.global_position
-			if Geometry3D.get_closest_point_to_segment(p, a, b).distance_squared_to(p) < SHOT_R * SHOT_R:
-				f.shot_off()
-
-	## Set off where it is, now: by a round, or by word from the thrower's
-	## machine.
-	func shot_off() -> void:
-		if fuse <= 0.0:
-			return
-		fuse = 0.0
-		if not harmless and key != "" and Sim.net != null:
-			Sim.net.launches.share_pop(self)
-
-	func _ready() -> void:
-		var st := MeshKit.begin()
-		MeshKit.box(st, Vector3(0.07, 0.09, 0.07), Vector3.ZERO)
-		MeshKit.box(st, Vector3(0.03, 0.03, 0.03), Vector3(0, 0.06, 0))
-		add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(
-			Color(0.62, 0.64, 0.66) if flash else Color(0.20, 0.25, 0.16), 0.7,
-			0.6 if flash else 0.1)), "M"))
-		reset_physics_interpolation.call_deferred()
-
-	## Thrown inside a hold (an aircraft's, a cabin's): it flies in the hold's
-	## own space, off its floor, stairs, sides and roof, as the man who threw
-	## it walks there (`Walker._step_in_frame`). It knew only the ground and
-	## the buildings, and went down through the floor of anything moving.
-	var hold: Node3D = null
-	var hold_owner: Node = null
-
-	func _in_hold(delta: float) -> void:
-		vel.y -= 9.81 * delta
-		var h0: Vector3 = position
-		var h1: Vector3 = h0 + vel * delta
-		# Off whatever is in the way, as everything else in the aircraft
-		# sees it (`HoldSpace`): it had a copy of the floors of its own that
-		# had no way past the top of the flight deck's stairs, and a grenade
-		# thrown from the cockpit into the hold stopped dead in the doorway.
-		var hit: Dictionary = HoldSpace.segment(hold, hold_owner, h0, h1)
-		if bool(hit["out"]):
-			position = h1
-			_out_of_hold()
-			return
-		if float(hit["t"]) < 1.0:
-			var nv: Vector3 = hit["n"]
-			var stop: Vector3 = h0.lerp(h1, float(hit["t"]))
-			var into: float = vel.dot(nv)
-			if into < 0.0:
-				if nv.y > 0.5:
-					# onto a floor: it settles
-					if vel.y < -1.5:
-						_clink()
-					vel.y = -vel.y * 0.32
-					vel.x *= 0.62
-					vel.z *= 0.62
-					if absf(vel.y) < 0.6:
-						vel.y = 0.0
-				else:
-					vel -= nv * into * 1.4
-					vel *= 0.7
-					_clink()
-			h1 = stop + nv * 0.01
-			if HoldSpace.at(hold, hold_owner, h1) != HoldSpace.OPEN:
-				h1 = h0
-		elif HoldSpace.at(hold, hold_owner, h0) != HoldSpace.OPEN:
-			# somewhere it cannot be -- the hold changed under it (the ramp
-			# shut on it): onto the floor where it is
-			var f: float = HoldSpace.floor_at(hold, hold_owner, h1, h1.y + 2.0, 0.0, 3.0)
-			if f > -INF:
-				h1.y = f + 0.05
-			vel = Vector3.ZERO
-		# lying still on a floor stays lying there
-		if vel.y == 0.0:
-			var fl: float = HoldSpace.floor_at(hold, hold_owner, h1, h1.y + 0.1, 0.0, 0.2)
-			if fl > -INF and h1.y - fl < 0.12:
-				h1.y = fl + 0.05
-				# rolling along the floor, and stopping
-				var keep: float = maxf(1.0 - 4.0 * delta, 0.0)
-				vel.x *= keep
-				vel.z *= keep
-			else:
-				vel.y = -0.01
-		position = h1
-		rotation += Vector3(7.0, 3.0, 5.0) * delta * clampf(vel.length() * 0.2, 0.0, 1.0)
-
-	func _ramp_open() -> bool:
-		return is_instance_valid(hold_owner) and bool(hold_owner.get("ramp_open"))
-
-	func _past_ramp(p: Vector3, half: Vector3) -> bool:
-		return p.z > half.z and _ramp_open()
-
-	func _out_of_hold() -> void:
-		var xf: Transform3D = global_transform
-		var carry := Vector3.ZERO
-		if is_instance_valid(hold_owner) and "linear_velocity" in hold_owner:
-			carry = hold_owner.linear_velocity
-		vel = hold.global_transform.basis * vel + carry
-		var scene_root := get_tree().current_scene
-		get_parent().remove_child(self)
-		scene_root.add_child(self)
-		global_transform = xf
-		hold = null
-		hold_owner = null
-
-	func _physics_process(delta: float) -> void:
-		fuse -= delta
-		if fuse <= 0.0:
-			_burst()
-			return
-		if hold != null:
-			if is_instance_valid(hold):
-				_in_hold(delta)
-				return
-			hold = null
-		# what anything falls at; it was fourteen, which with the throw below
-		# put a grenade sixteen metres out at best
-		vel.y -= 9.81 * delta
-		var was := global_position
-		var to := was + vel * delta
-		# A wall turns it back off whichever face it met.
-		#
-		# This asked `blocks`, which is the question for a man: is there
-		# anything here between his feet and the top of his head. A grenade is
-		# not a man. Every lintel is less than a man's height over a window,
-		# and over a doorway, so a grenade lobbed through either met the wall
-		# above the opening a metre and more over its head and came back off
-		# empty air -- nothing could be thrown into a building at all. It is
-		# the line it flew this tick, against the walls as they are, which also
-		# stops a fast throw stepping clean through a partition between ticks.
-		var t_wall: float = Obstacles.segment(was, to)
-		if t_wall < 1.0 and Obstacles.seg_id >= 0:
-			var at: Vector3 = was.lerp(to, t_wall)
-			var f: Dictionary = Obstacles.face_of(Obstacles.seg_id, at)
-			# coming down onto the top of a sill or a wall is a floor, and the
-			# floor below sees to that
-			if at.y < float(f["top"]) - 0.1 or vel.y >= 0.0:
-				var n: Vector3 = f["n"]
-				var into: float = vel.dot(n)
-				if into < 0.0:
-					vel -= n * into * 1.4
-					vel.x *= 0.7
-					vel.z *= 0.7
-				to = was.lerp(to, maxf(t_wall - 0.05, 0.0)) + n * 0.02
-				_clink()
-		# and off a car or a lorry, or onto its bonnet: they are not in that
-		# field, and it flew through them
-		Sim.hit_scan()
-		for i in Sim.hit_nodes.size():
-			if Sim.hit_pos[i].distance_squared_to(was) > 81.0:
-				continue
-			var hv: Variant = Sim.hit_nodes[i]
-			if not is_instance_valid(hv) or not (hv is Tank) or not (hv as Tank).is_civil():
-				continue
-			var hc: Array = (hv as Tank).hull_cross(was, to)
-			if hc.is_empty():
-				continue
-			var hn: Vector3 = hc[1]
-			var on: Vector3 = (hv as Tank).linear_velocity
-			var closing: float = (vel - on).dot(hn)
-			if closing < 0.0:
-				if closing < -1.5:
-					_clink()
-				vel -= hn * closing * 1.35
-				vel = on + (vel - on) * 0.75
-			to = was.lerp(to, float(hc[0])) + hn * 0.03
-			break
-		var floor_y: float = maxf(Sim.height_under(to.x, to.y, to.z), Obstacles.floor_under(to.x, to.z, to.y + 0.3)) + 0.05
-		if to.y <= floor_y:
-			to.y = floor_y
-			if vel.y < -1.5:
-				_clink()
-			vel.y = -vel.y * 0.32
-			vel.x *= 0.62
-			vel.z *= 0.62
-			if absf(vel.y) < 0.6:
-				vel.y = 0.0
-		global_position = to
-		rotation += Vector3(7.0, 3.0, 5.0) * delta * clampf(vel.length() * 0.2, 0.0, 1.0)
-
-	func _clink() -> void:
-		if vel.length() > 1.5:
-			Sfx.play_at(get_tree().current_scene, "clink", global_position, -8.0,
-				randf_range(0.9, 1.2), 60.0)
-
-	func _dazzle() -> void:
-		var stage := get_tree().current_scene
-		var pop := global_position + Vector3(0, 0.3, 0)
-		Sfx.play_at(stage, "frag", pop, 2.0, randf_range(1.7, 1.9), 600.0)
-		var lamp := OmniLight3D.new()
-		lamp.light_color = Color(1.0, 0.98, 0.92)
-		lamp.light_energy = 40.0
-		lamp.omni_range = FLASH_RADIUS * 1.5
-		lamp.shadow_enabled = false
-		stage.add_child(lamp)
-		lamp.global_position = pop
-		var fade := lamp.create_tween()
-		fade.tween_property(lamp, "light_energy", 0.0, 0.35)
-		fade.tween_callback(lamp.queue_free)
-		Effects.dust(stage, pop, 0.8)
-		var done := {}
-		var all: Array = get_tree().get_nodes_in_group("infantry")
-		all.append_array(get_tree().get_nodes_in_group("hittable"))
-		for n in all:
-			if not is_instance_valid(n) or done.has(n) or not n.has_method("blind"):
-				continue
-			done[n] = true
-			if n.has_method("is_alive") and not n.is_alive():
-				continue
-			var eyes: Vector3 = (n as Node3D).global_position + Vector3(0, 1.5, 0)
-			if n.has_method("eye"):
-				eyes = n.eye()
-			var d: float = eyes.distance_to(pop)
-			if d > FLASH_RADIUS or Obstacles.segment(pop, eyes) < 1.0:
-				continue
-			# looking pop it, or looking away
-			var facing := Vector3.FORWARD
-			if "yaw" in n:
-				facing = Vector3(-sin(float(n.yaw)), 0.0, -cos(float(n.yaw)))
-			var toward: float = facing.dot((pop - eyes).normalized())
-			var secs: float = lerpf(5.0, 1.6, d / FLASH_RADIUS) * (1.0 if toward > 0.1 else 0.4)
-			n.blind(secs)
-		queue_free()
-
-	func _burst() -> void:
-		if flash:
-			_dazzle()
-			return
-		var world := get_tree().current_scene
-		var at := global_position + Vector3(0, 0.25, 0)
-		Sfx.play_at(world, "frag", at, 4.0, randf_range(0.92, 1.05), 900.0)
-		var was_cause: String = KillFeed.cause
-		KillFeed.cause = "grenade"
-		Effects.mute_blast = true          # the walls are checked below
-		Effects.he_impact(world, at, 2.4)
-		Effects.mute_blast = false
-		# petrol near it, and a tanker's tank
-		if not harmless:
-			var was_who: Node = Effects.credit
-			Effects.credit = thrower if is_instance_valid(thrower) else null
-			Effects.TANKER_LOAD.blast(world, at, 3.0)
-			Effects.credit = was_who
-		if harmless:
-			KillFeed.cause = was_cause
-			queue_free()
-			return
-		# Vehicles: by how near it went off to the hull, not to the middle of
-		# it -- that was five metres from the centre of a tank, which is
-		# against its side, and nothing at all by a lorry's cab -- and to any
-		# of them but a crewed one of your own side. A car is tin and glass:
-		# it takes it in full, dented, the windows in and the tyres down. Armour
-		# shrugs it off, unless it went off underneath.
-		for v in get_tree().get_nodes_in_group("hittable"):
-			if not (is_instance_valid(v) and v is Tank and (v as Tank).alive):
-				continue
-			var t: Tank = v
-			if t.team == team and (t.ai or t.occupied or t.driven):
-				continue
-			var hd: float = t.hull_distance(at)
-			if hd > VEHICLE_R:
-				continue
-			var k: float = pow(1.0 - hd / VEHICLE_R, 1.2)
-			var lp: Vector3 = t.global_transform.affine_inverse() * at
-			var under: bool = lp.y < t.bounds.position.y + t.bounds.size.y * 0.3 \
-				and absf(lp.x) < t.bounds.size.x * 0.5 and absf(lp.z) < t.bounds.size.z * 0.5
-			var dmg: float = VEHICLE_DMG * k
-			if not t.is_civil():
-				dmg *= 0.9 if under else 0.25
-			t.take_hit(dmg, thrower if is_instance_valid(thrower) else null)
-			var push: Vector3 = (t.global_position - at)
-			push.y = maxf(push.y, 0.5)
-			t.apply_central_impulse(push.normalized() * t.mass * 1.6 * k)
-			if t.damage_fx != null:
-				var near_pt: Vector3 = t.global_transform * lp.clamp(t.bounds.position, t.bounds.end)
-				t.damage_fx.dent(near_pt, (t.global_position - at).normalized(), 9.0 * k + 3.0)
-				if t.damage_fx.has_method("_break_glass"):
-					t.damage_fx._break_glass(lp, 1 + int(k * 3.0))
-			if t.tyres != null:
-				for i in t.tyres.count():
-					if t.tyres.wheel_world(i).distance_to(at) < 2.2:
-						t.tyres.puncture(i, true)
-		var seen := {}
-		for grp in ["infantry", "hittable"]:
-			for n in get_tree().get_nodes_in_group(grp):
-				if not is_instance_valid(n) or seen.has(n) or not n.has_method("bullet_hit"):
-					continue
-				seen[n] = true
-				if n.has_method("is_alive") and not n.is_alive():
-					continue
-				var chest: Vector3 = (n as Node3D).global_position + Vector3(0, 1.0, 0)
-				var d: float = chest.distance_to(at)
-				if d > RADIUS:
-					continue
-				# anything solid between the grenade and the man saves him
-				if Obstacles.segment(at, chest) < 1.0:
-					continue
-				# your own grenade is as dangerous to you as to anyone
-				var friendly: bool = n != thrower and (("team" in n and n.team == team)
-					or ("side" in n and n.side == team))
-				if friendly:
-					continue
-				var was_alive: bool = n.is_alive() if n.has_method("is_alive") else true
-				n.take_hit(DAMAGE * pow(1.0 - d / RADIUS, 1.4),
-					thrower if is_instance_valid(thrower) else null)
-				if n != thrower and is_instance_valid(thrower) \
-						and thrower.has_method("hit_confirm"):
-					thrower.hit_confirm(false, was_alive and n.has_method("is_alive")
-						and not n.is_alive())
-		KillFeed.cause = was_cause
-		queue_free()
 
 # ------------------------------------------------------------- hits and sight
 ## Does a round travelling `from` -> `to` go through a man standing at `feet`?
@@ -1324,7 +996,7 @@ static func body_hit(feet: Vector3, crouched: bool, from: Vector3, to: Vector3) 
 ## went under -- six metres out either way at range, and blind to a hump in
 ## the first few metres, which lying in the road is exactly where the ground is.
 static func sight_range(from: Vector3, dir: Vector3, limit: float) -> float:
-	var d: float = Obstacles.segment(from, from + dir * limit) * limit
+	var d: float = Furnish.segment(from, from + dir * limit) * limit
 	var step := 0.5
 	var lo := 0.0
 	var s := step
@@ -1347,7 +1019,7 @@ static func sight_range(from: Vector3, dir: Vector3, limit: float) -> float:
 
 ## Can one point see another: nothing built in the way, and no smoke.
 static func can_see(a: Vector3, b: Vector3) -> bool:
-	return Obstacles.segment(a, b) >= 1.0 and not SmokeScreen.blocks(a, b)
+	return Furnish.segment(a, b) >= 1.0 and not SmokeScreen.blocks(a, b)
 
 # ------------------------------------------------------------------ on the road
 ## A weapon somebody is no longer holding. It lies where it fell until someone
@@ -1356,35 +1028,63 @@ class Drop extends Node3D:
 	var kit := "carbine"
 	var rounds := 0
 	var life := 60.0
+	## The one it was in somebody's hands, with what he had on it (`GunModel.key_of`).
+	var like := ""
+	## A metre of rifle is a pixel or two at this.
+	const SEEN := 260.0
+	static var _mark: TorusMesh = null
 
 	func _ready() -> void:
 		add_to_group("pickups")
-		var g: Dictionary = Firearm.spec(kit)
-		var m := Firearm.build(g)
+		if FarMan.off:
+			return
+		# In one piece, as it is already made for whoever carries one a street away
+		# (`FarMan.keep_gun`): put together out of its two dozen parts for each man
+		# who fell, it was half of what his death cost the frame.
+		if like == "":
+			like = GunModel.key_of(Firearm.spec(kit))
 		# on its side, the way a dropped rifle ends up
-		m.rotation = Vector3(0.0, randf() * TAU, PI * 0.5)
-		m.position = Vector3(0.0, 0.03, 0.0)
-		add_child(m)
+		_lies = Transform3D(Basis.from_euler(Vector3(0.0, randf() * TAU, PI * 0.5)), Vector3(0.0, 0.03, 0.0))
+		if not _show_whole():
+			_parts = Firearm.build(Firearm.spec(kit))
+			_parts.transform = _lies
+			add_child(_parts)
 		# a mark to find it by: a dropped carbine on a grey road is four
 		# centimetres of dark grey
 		var ring := MeshInstance3D.new()
-		var tm := TorusMesh.new()
-		tm.inner_radius = 0.30
-		tm.outer_radius = 0.34
-		tm.rings = 20
-		tm.ring_segments = 4
-		var lit := StandardMaterial3D.new()
-		lit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		lit.albedo_color = Color(1.0, 0.8, 0.3, 0.55)
-		lit.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		tm.material = lit
-		ring.mesh = tm
+		if _mark == null:
+			_mark = TorusMesh.new()
+			_mark.inner_radius = 0.30
+			_mark.outer_radius = 0.34
+			_mark.rings = 20
+			_mark.ring_segments = 4
+			var lit := StandardMaterial3D.new()
+			lit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			lit.albedo_color = Color(1.0, 0.8, 0.3, 0.55)
+			lit.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_mark.material = lit
+		ring.mesh = _mark
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		ring.position = Vector3(0.0, 0.02, 0.0)
 		add_child(ring)
 
 	func label() -> String:
 		return String(Firearm.spec(kit)["name"])
+
+	## How it lies, and what stands in for it until it is there in one piece.
+	var _lies := Transform3D.IDENTITY
+	var _parts: Node3D = null
+
+	func _show_whole() -> bool:
+		var whole: ArrayMesh = FarMan.gun(like)
+		if whole == null:
+			return false
+		var m := MeshKit.mi(whole, "Gun")
+		m.material_override = FarModel.paint()
+		m.visibility_range_end = SEEN
+		m.transform = _lies
+		add_child(m)
+		return true
 
 	## Falling, metres a second: what it lies on can go from under it -- a
 	## crater dug, a floor come down -- and it went on lying in the air.
@@ -1400,6 +1100,9 @@ class Drop extends Node3D:
 		if _fall == 0.0 and _look_t > 0.0:
 			return
 		_look_t = 0.4
+		if _parts != null and _show_whole():
+			_parts.queue_free()
+			_parts = null
 		var p := global_position
 		var floor_y: float = Firearm.floor_for(p)
 		if p.y <= floor_y + 0.02:
@@ -1415,12 +1118,15 @@ class Drop extends Node3D:
 static func floor_for(p: Vector3) -> float:
 	return maxf(Sim.height_under(p.x, p.y, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
 
-static func drop(world: Node, kit_id: String, rounds: int, at: Vector3) -> void:
+## `held`: the one he had in his hands, if he had it there.
+static func drop(world: Node, kit_id: String, rounds: int, at: Vector3, held: Node = null) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	var d := Drop.new()
 	d.kit = kit_id
 	d.rounds = rounds
+	if held != null:
+		d.like = String(held.get_meta(&"far_key", ""))
 	world.add_child(d)
 	# where it comes to rest, not where the man was: killed in a blast he is
 	# still standing on the ground or the floor it has just taken away
@@ -1437,10 +1143,14 @@ static func prone_hit(at: Vector3, yaw: float, from: Vector3, to: Vector3) -> Ve
 	var ch: Vector3 = Geometry3D.get_closest_point_to_segment(head, from, to)
 	if ch.distance_to(head) < 0.15:
 		return Vector2(2.4, from.distance_to(ch) / span)
-	var pts: PackedVector3Array = Geometry3D.get_closest_points_between_segments(
-		from, to, at - fwd * 1.45 + Vector3(0.0, 0.14, 0.0), at - fwd * 0.12 + Vector3(0.0, 0.2, 0.0))
-	if pts.size() == 2 and pts[0].distance_to(pts[1]) < 0.24:
-		return Vector2(1.0, from.distance_to(pts[0]) / span)
+	return post_hit(at - fwd * 1.45 + Vector3(0.0, 0.14, 0.0), at - fwd * 0.12 + Vector3(0.0, 0.2, 0.0),
+		0.24, from, to)
+
+## The same for something `r` thick from `a` to `b`: a dog, a gun on its stand.
+static func post_hit(a: Vector3, b: Vector3, r: float, from: Vector3, to: Vector3) -> Vector2:
+	var pts: PackedVector3Array = Geometry3D.get_closest_points_between_segments(from, to, a, b)
+	if pts.size() == 2 and pts[0].distance_to(pts[1]) < r:
+		return Vector2(1.0, from.distance_to(pts[0]) / maxf(from.distance_to(to), 1e-4))
 	return Vector2.ZERO
 
 # ------------------------------------------------------------------- rockets
@@ -1471,10 +1181,15 @@ class Rocket extends Node3D:
 	var _lit := false
 	var _model: Node3D = null
 	var _glow: MeshInstance3D = null
-	var _trail: GPUParticles3D = null
-	## Only the look of it: see `Frag.harmless`.
+	var _trail: Puffs = null
+	## Only the look of it: see `Grenade.harmless`.
 	var harmless := false
 	var _flown := 0.0
+	## Drawn out of the tube, wherever it set out from: see `Tracer.out_of`.
+	var _aside := Vector3.ZERO
+	var _ease := 1.0
+	## How far behind its middle its tail is.
+	var _tail := 0.0
 	## Where it went off or struck, for the harness.
 	var ended_at := Vector3.INF
 
@@ -1484,19 +1199,45 @@ class Rocket extends Node3D:
 		physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		_model = Node3D.new()
 		add_child(_model)
+		for p: Array in Rocket.look_of(kind):
+			_model.add_child(MeshKit.mi(p[0], p[1]))
+		if kind == "gl":
+			return
+		_tail = 0.38 if kind == "rpg" else 0.29
+		_glow = MeshInstance3D.new()
+		_glow.mesh = Rocket.burn()
+		_glow.position = Vector3(0, 0, _tail + 0.05)
+		_glow.visible = kind != "rpg"
+		add_child(_glow)
+		# the smoke it leaves: thin off the AT4, which burns out in the
+		# tube, and thick off the RPG once its motor is going
+		_trail = Effects.trail_particles(Color(0.85, 0.85, 0.85), 0.35 if kind == "rpg" else 0.22,
+			64 if kind == "rpg" else 32)
+		_trail.position = Vector3(0, 0, _tail)
+		_trail.emitting = kind != "rpg"
+		add_child(_trail)
+
+	static var _looks := {}
+
+	## What one of `what` is made of, [mesh, its name] each: made once for all of them.
+	static func look_of(what: String) -> Array:
+		if not _looks.has(what):
+			_looks[what] = _build(what)
+		return _looks[what]
+
+	static func _build(what: String) -> Array:
 		var st := MeshKit.begin()
 		var dark := MeshKit.begin()
-		if kind == "gl":
+		if what == "gl":
 			# a 40 mm round: an olive body, a gold ogive and a copper band
 			var nose := MeshKit.begin()
 			MeshKit.cone(st, 0.020, 0.020, 0.030, -0.004, Vector3.ZERO, 12)
 			MeshKit.cone(nose, 0.020, 0.007, -0.004, -0.036, Vector3.ZERO, 12)
 			MeshKit.cone(dark, 0.0206, 0.0206, 0.018, 0.010, Vector3.ZERO, 12)
-			_model.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.30, 0.32, 0.20), 0.6, 0.2)), "Body"))
-			_model.add_child(MeshKit.mi(MeshKit.finish(nose, MeshKit.mat(Color(0.80, 0.64, 0.25), 0.35, 0.85)), "Nose"))
-			_model.add_child(MeshKit.mi(MeshKit.finish(dark, MeshKit.mat(Color(0.72, 0.40, 0.22), 0.35, 0.9)), "Band"))
-			return
-		if kind == "rpg":
+			return [[MeshKit.finish(st, MeshKit.mat(Color(0.30, 0.32, 0.20), 0.6, 0.2)), "Body"],
+				[MeshKit.finish(nose, MeshKit.mat(Color(0.80, 0.64, 0.25), 0.35, 0.85)), "Nose"],
+				[MeshKit.finish(dark, MeshKit.mat(Color(0.72, 0.40, 0.22), 0.35, 0.9)), "Band"]]
+		if what == "rpg":
 			Rocket.rpg_head(st, 0.0)
 			# the motor, its nozzle and the fins that spring out of it
 			MeshKit.cone(dark, 0.022, 0.022, -0.06, 0.30, Vector3.ZERO, 10)
@@ -1513,31 +1254,44 @@ class Rocket extends Node3D:
 			MeshKit.cone(dark, 0.018, 0.018, 0.16, 0.27, Vector3.ZERO, 8)
 			MeshKit.box(dark, Vector3(0.12, 0.004, 0.07), Vector3(0, 0, 0.24))
 			MeshKit.box(dark, Vector3(0.004, 0.12, 0.07), Vector3(0, 0, 0.24))
-		_model.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.28, 0.31, 0.22), 0.6, 0.2)), "Body"))
-		_model.add_child(MeshKit.mi(MeshKit.finish(dark, MeshKit.mat(Color(0.12, 0.12, 0.12), 0.5, 0.5)), "Motor"))
-		var tail: float = 0.38 if kind == "rpg" else 0.29
-		_glow = MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		qm.size = Vector2(0.55, 0.55)
-		var gm := StandardMaterial3D.new()
-		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		gm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		gm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		gm.albedo_texture = Effects.glow_texture()
-		gm.albedo_color = Color(1.6, 1.0, 0.5, 0.9)
-		qm.material = gm
-		_glow.mesh = qm
-		_glow.position = Vector3(0, 0, tail + 0.05)
-		_glow.visible = kind != "rpg"
-		add_child(_glow)
-		# the smoke it leaves: thin off the AT4, which burns out in the
-		# tube, and thick off the RPG once its motor is going
-		_trail = Effects.trail_particles(Color(0.85, 0.85, 0.85), 0.35 if kind == "rpg" else 0.22,
-			64 if kind == "rpg" else 32)
-		_trail.position = Vector3(0, 0, tail)
-		_trail.emitting = kind != "rpg"
-		add_child(_trail)
+		return [[MeshKit.finish(st, MeshKit.mat(Color(0.28, 0.31, 0.22), 0.6, 0.2)), "Body"],
+			[MeshKit.finish(dark, MeshKit.mat(Color(0.12, 0.12, 0.12), 0.5, 0.5)), "Motor"]]
+
+	## Its motor burning.
+	static func burn() -> Mesh:
+		return MeshKit.once(&"small rocket", func() -> Mesh:
+			var qm := QuadMesh.new()
+			qm.size = Vector2(0.55, 0.55)
+			var gm := StandardMaterial3D.new()
+			gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			gm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			gm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+			gm.albedo_texture = Effects.glow_texture()
+			gm.albedo_color = Color(1.6, 1.0, 0.5, 0.9)
+			qm.material = gm
+			return qm)
+
+	## Set off from `at` along its own `vel`, out of a tube that ends at `mouth`.
+	func send(at: Vector3, mouth: Vector3) -> void:
+		var d: Vector3 = vel.normalized()
+		global_transform = Transform3D(Basis.looking_at(d,
+			Vector3.UP if absf(d.y) < 0.98 else Vector3.RIGHT), at)
+		if mouth != Vector3.INF and mouth.distance_squared_to(at) > 0.0025:
+			_aside = mouth - at
+			_ease = clampf(Firearm.sight_range(at, d, Tracer.EASE) * 0.9, 0.5, Tracer.EASE)
+			_draw_aside()
+
+	func _draw_aside() -> void:
+		var k: float = maxf(1.0 - _flown / _ease, 0.0)
+		var off: Vector3 = _aside * global_basis * k
+		_model.position = off
+		if is_instance_valid(_glow):
+			_glow.position = off + Vector3(0, 0, _tail + 0.05)
+		if is_instance_valid(_trail):
+			_trail.position = off + Vector3(0, 0, _tail)
+		if k <= 0.0:
+			_aside = Vector3.ZERO
 
 	## The PG-7's warhead, its nose at `z0`: the probe, the cone and the fat
 	## body, then the neck down to the motor. Drawn the same in flight and
@@ -1583,7 +1337,7 @@ class Rocket extends Node3D:
 					vel = vel / maxf(sp, 0.01) * minf(sp + BURN * delta, boost_to)
 		var to := from + vel * delta
 		_flown += from.distance_to(to)
-		var wall: float = Obstacles.segment(from, to)
+		var wall: float = Furnish.segment(from, to)
 		if wall < 1.0:
 			to = from.lerp(to, wall)
 		var struck: Node = null
@@ -1629,6 +1383,8 @@ class Rocket extends Node3D:
 			return
 		global_position = to
 		look_at(to + vel, Vector3.UP)
+		if _aside != Vector3.ZERO:
+			_draw_aside()
 
 	func _burst(at: Vector3, struck: Node) -> void:
 		ended_at = at
@@ -1681,8 +1437,12 @@ class Rocket extends Node3D:
 		queue_free()
 
 ## Send one. Used by the player and by the AI alike.
+##
+## `mouth` is the end of the tube, if that is not where it sets out from.
 static func rocket(world: Node, shooter: Node, team: int, g: Dictionary, from: Vector3,
-		dir: Vector3) -> void:
+		dir: Vector3, mouth := Vector3.INF) -> void:
+	if mouth == Vector3.INF:
+		mouth = from
 	var r := Rocket.new()
 	r.team = team
 	r.shooter = shooter
@@ -1697,17 +1457,19 @@ static func rocket(world: Node, shooter: Node, team: int, g: Dictionary, from: V
 		r.life = 4.4
 		r.blast = 4.2
 	world.add_child(r)
-	r.global_position = from + dir * 0.4
+	r.send(from + dir * 0.4, mouth + dir * 0.4)
 	Effects.watch(r, shooter)
-	Sfx.play_at(world, "launch", from, 2.0, 1.5, 900.0)
+	Sfx.play_at(world, "launch", mouth, 2.0, 1.5, 900.0)
 	if Sim.net != null:
 		Sim.net.launches.share_round(r)
-	Effects.dust(world, from - dir * 1.4, 1.6)        # the backblast
+	Effects.dust(world, mouth - dir * 1.4, 1.6)        # the backblast
 
 ## A 40 mm grenade out of the drum: a round that arcs, arms after ten metres
 ## and bursts where it lands.
 static func grenade40(world: Node, shooter: Node, team: int, g: Dictionary, from: Vector3,
-		dir: Vector3) -> void:
+		dir: Vector3, mouth := Vector3.INF) -> void:
+	if mouth == Vector3.INF:
+		mouth = from
 	var r := Rocket.new()
 	r.team = team
 	r.shooter = shooter
@@ -1720,9 +1482,9 @@ static func grenade40(world: Node, shooter: Node, team: int, g: Dictionary, from
 	r.kind = "gl"
 	r.life = 9.0
 	world.add_child(r)
-	r.global_position = from + dir * 0.3
+	r.send(from + dir * 0.3, mouth + dir * 0.3)
 	Effects.watch(r, shooter)
-	Sfx.play_at(world, "launch", from, -4.0, 2.3, 300.0)
+	Sfx.play_at(world, "launch", mouth, -4.0, 2.3, 300.0)
 	if Sim.net != null:
 		Sim.net.launches.share_round(r)
 
@@ -1749,13 +1511,30 @@ static func lob(from: Vector3, to: Vector3, speed: float, fall: float) -> Vector
 ## teams on the ground fire.
 static func sam(world: Node, shooter: Node, team: int, from: Vector3, dir: Vector3,
 		target: Node3D) -> void:
+	_send_missile(world, shooter, team, Missile.new(), "manpads", from, dir, 30.0, target)
+	Sfx.play_at(world, "launch", from, 2.0, 1.1, 1400.0)
+
+## One onto a tank (`TankKiller`): popped out of the tube a little above the line of
+## sight by a small charge, with its motor to come. `straight` sends it at the side of
+## it and not over the top.
+static func javelin(world: Node, shooter: Node, team: int, from: Vector3, dir: Vector3,
+		target: Node3D, straight := false) -> void:
 	var m := Missile.new()
-	m.launch("manpads", Transform3D(Basis.looking_at(dir, Vector3.UP), from + dir * 0.6),
-		dir * 30.0, shooter, target)
+	m.direct = straight
+	var across: Vector3 = dir.cross(Vector3.UP)
+	var out: Vector3 = dir
+	if across.length() > 0.05:
+		out = dir.rotated(across.normalized(), deg_to_rad(5.0 if straight else 12.0))
+	_send_missile(world, shooter, team, m, "javelin", from, out, float(spec("javelin")["muzzle"]), target)
+	Sfx.play_at(world, "launch", from, -4.0, 1.8, 600.0)
+
+static func _send_missile(world: Node, shooter: Node, team: int, m: Missile, id: String, from: Vector3,
+		dir: Vector3, speed: float, target: Node3D) -> void:
+	m.launch(id, Transform3D(Basis.looking_at(dir, Vector3.UP), from + dir * 0.6),
+		dir * speed, shooter, target)
 	m.team = team
 	world.add_child(m)
 	Effects.watch(m, shooter)
-	Sfx.play_at(world, "launch", from, 2.0, 1.1, 1400.0)
 	if Sim.net != null:
 		Sim.net.launches.share(shooter, m)
 	Effects.dust(world, from - dir * 1.4, 1.8)

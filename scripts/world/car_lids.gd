@@ -174,6 +174,7 @@ func _tear_off(l: Array, push: Vector3) -> void:
 	var world: Node = get_tree().current_scene
 	var xf: Transform3D = piv.global_transform
 	var d := Effects.Debris.new()
+	FarModel.part(piv)
 	for c in piv.get_children():
 		(c as Node).reparent(d, false)
 	d.vel = push.normalized() * randf_range(2.0, 5.0) + Vector3(randf_range(-1.5, 1.5), randf_range(2.5, 6.0),

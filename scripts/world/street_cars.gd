@@ -55,12 +55,13 @@ static func debris_material(m: Mesh) -> Material:
 	var mt: Material = m.surface_get_material(0)
 	if mt != _mat or _mat == null:
 		return mt
-	var arr: Array = m.surface_get_arrays(0)
-	var cols: Variant = arr[Mesh.ARRAY_COLOR]
-	var c := Color(0.3, 0.3, 0.32)
-	if cols is PackedColorArray and (cols as PackedColorArray).size() > 0:
-		c = (cols as PackedColorArray)[0]
-	return MeshKit.mat(c, 0.5, 0.3)
+	# asked for by every round that goes into one, and reading it out of the
+	# mesh waits for the card: once each
+	if not m.has_meta(&"paint"):
+		var cols: Variant = m.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
+		m.set_meta(&"paint", (cols as PackedColorArray)[0] if cols is PackedColorArray
+			and (cols as PackedColorArray).size() > 0 else Color(0.3, 0.3, 0.32))
+	return MeshKit.shared(m.get_meta(&"paint"), 0.5, 0.3)
 
 static func style_for(faction: String, rng: RandomNumberGenerator) -> String:
 	var mix: Dictionary = MIX.get(faction, MIX["usa"])
@@ -267,6 +268,9 @@ static func car(style: String, paint: Color, faction := "", wheels := true, door
 	# body side's own plane, and the two fought over every pixel
 	# (hung apart, `door_geom`: only the quarter panel behind the back door,
 	# from where it ends over the back wheel)
+	# (in its paint: left in the dark of the lids' shut lines, every car at the
+	# kerb had black doors, and got its own back when somebody drove it off)
+	st.set_color(paint)
 	var qz: float = -INF if doors else quarter_z(style)
 	for sx in [-1.0, 1.0]:
 		for sg in steps:
@@ -373,11 +377,85 @@ static func car(style: String, paint: Color, faction := "", wheels := true, door
 		for zc in wz:
 			for sx in [-1.0, 1.0]:
 				_wheel(st, Vector3(sx * (hw - 0.11), r, float(zc)), r, 0.22, sx)
-	var m: ArrayMesh = MeshKit.finish(st, material())
-	inn.commit(m)
-	m.surface_set_material(m.get_surface_count() - 1, cabin_material())
-	_cache[key] = m
-	return m
+	_cache[key] = _whole(st, inn, paint)
+	return _cache[key]
+
+## The body `st` and what is in it as the one mesh, moved by `o`. What it is made
+## of is kept with it -- a town's fifty kinds of car come to seventeen megabytes
+## -- because it is what its wreck is made from (`CarWreck`, `CarDamage`): a blast
+## in a street of parked cars asked the card for each of them back.
+static func _whole(st: SurfaceTool, inn: SurfaceTool, paint: Color, o := Vector3.ZERO) -> ArrayMesh:
+	var m := ArrayMesh.new()
+	var made_of: Array = []
+	for e: Array in [[st, material()], [inn, cabin_material()]]:
+		var a: Array = (e[0] as SurfaceTool).commit_to_arrays()
+		if o != Vector3.ZERO:
+			a[Mesh.ARRAY_VERTEX] = Transform3D(Basis.IDENTITY, o) * (a[Mesh.ARRAY_VERTEX] as PackedVector3Array)
+		MeshKit.from_arrays(a, e[1], m)
+		if m.get_surface_count() > made_of.size():
+			made_of.append(a)
+	m.set_meta(&"paint", paint)
+	return MeshKit.keep(m, made_of)
+
+# -------------------------------------------------------------- from far off
+## A paint no car is in. The far self of a kind is made of one painted in it, and
+## each car's own goes where that is (`FarModel.coat`): matched by its colour, the
+## bumpers of a black car were its paint too, and every other was given them.
+const ANY := Color(1.0, 0.0, 1.0)
+
+## The far self of a car of `style`, `paint` and `faction`, stood in the street
+## or driven down it: as it is parked, everything on it shut.
+static func far_kind(style: String, faction: String, paint: Color) -> String:
+	var k := "car|%s|%s" % [style, faction]
+	var big: bool = cab_over(style)
+	var box: Color = lorry_box(paint)
+	if big:
+		k += "|" + box.to_html(false)
+	if FarModel.known(k):
+		return k
+	# (of those, one whose box is this one's)
+	var any := ANY
+	while big and lorry_box(any) != box:
+		any.b -= 1.0 / 255.0
+	MeshKit.note(true)
+	var mi := MeshInstance3D.new()
+	mi.mesh = lorry(any, box, faction, true, true, false, style == "tanker") if big else car(style, any, faction)
+	CarLids.attach(mi, style, any)
+	var glass := MeshKit.begin()
+	for q: Array in prop_glazing(style):
+		var a: Vector3 = q[0]
+		MeshKit.quad_n(glass, a, q[1], q[2], q[3], ((q[1] as Vector3) - a).cross((q[3] as Vector3) - a).normalized())
+	FarModel.make(k, [FarModel.gather(mi, {}, Transform3D.IDENTITY, [[mi.mesh, Transform3D.IDENTITY, null],
+		[MeshKit.finish(glass, glass_material()), Transform3D.IDENTITY, null]])], any, FarModel.BELOW_VEHICLE)
+	MeshKit.note(false)
+	mi.free()
+	# nobody is going to ask for one that colour
+	for kept: Dictionary in [_cache, _lid_cache]:
+		for n in kept.keys():
+			if String(n).contains(any.to_html(false)):
+				kept.erase(n)
+	return k
+
+## `mi`, a car standing in the street, watched: drawn as that when it is small.
+static func far_off(mi: MeshInstance3D, style: String, paint: Color, faction: String) -> void:
+	if mi == null:
+		return
+	var f := FarModel.watch(mi, far_kind(style, faction, paint), [mi], float(dims(style)["len"]), FarModel.BELOW_VEHICLE)
+	f.coat = paint
+
+## And one of the army's: the driven one's, its turret and its gun as they were
+## left (`army`).
+static func army_far_off(mi: MeshInstance3D, kind: String) -> void:
+	if mi == null:
+		return
+	var a: Array = army(kind)
+	var on: Array = []
+	for x: Transform3D in a[2]:
+		var n := Node3D.new()
+		n.transform = x
+		mi.add_child(n)
+		on.append(n)
+	FarModel.watch(mi, TankModel.far_name(kind), on, (a[1] as AABB).get_longest_axis_size(), FarModel.BELOW_VEHICLE)
 
 # ------------------------------------------------------------ loose parts
 ## The parts of a car that can be knocked loose and off: [{kind, side, at
@@ -849,19 +927,6 @@ static func _cab_doors(style: String) -> Array:
 		g["pane"] = (g["pane"] as Array).map(func(v: Vector3) -> Vector3: return v + o)
 	return out
 
-## Mesh `m` moved by `o`.
-static func _moved(m: ArrayMesh, o: Vector3) -> ArrayMesh:
-	var out := ArrayMesh.new()
-	for k in m.get_surface_count():
-		var arr: Array = m.surface_get_arrays(k)
-		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		for i in vs.size():
-			vs[i] += o
-		arr[Mesh.ARRAY_VERTEX] = vs
-		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		out.surface_set_material(k, m.surface_get_material(k))
-	return out
-
 static func lorry_box(paint: Color) -> Color:
 	return LORRY_BOXES[absi(hash(paint.to_html(false))) % LORRY_BOXES.size()]
 
@@ -1037,13 +1102,8 @@ static func lorry(paint: Color, box: Color, faction := "", wheels := true, doors
 				_wheel(st, at, r, 0.34 if not tanker else 0.30, sx)
 				if tanker and float(zc) > 0.0:
 					_wheel(st, at - Vector3(sx * 0.34, 0.0, 0.0), r, 0.30, sx)
-	var m: ArrayMesh = MeshKit.finish(st, material())
-	inn.commit(m)
-	m.surface_set_material(m.get_surface_count() - 1, cabin_material())
-	if tanker:
-		m = _moved(m, sh)
-	_cache[key] = m
-	return m
+	_cache[key] = _whole(st, inn, paint, sh)
+	return _cache[key]
 
 ## The box on the back of a box lorry: its walls, roof and floor (`st`), and
 ## its ply lining (`inn`).
@@ -1294,7 +1354,8 @@ static func lorry_slots(parent: Node3D, shift := Vector3.ZERO, tanker := false) 
 		parent.add_child(mk)
 
 ## An army vehicle of `kind` (`VehicleSpec.KINDS`) as one mesh, standing on
-## the ground at its origin: [mesh, its bounds].
+## the ground at its origin: [mesh, its bounds, where its hull, its turret and
+## its gun are in it].
 static func army(kind: String) -> Array:
 	var key := "army|" + kind
 	if _cache.has(key):
@@ -1322,8 +1383,9 @@ static func army(kind: String) -> Array:
 		t.append_from(raw, s, shift)
 		t.commit(out)
 		out.surface_set_material(s, raw.surface_get_material(s))
+	var ring: Transform3D = shift * tk._turret.transform
+	var res: Array = [out, out.get_aabb(), [shift, ring, ring * tk._mantlet.transform]]
 	tk.free()
-	var res: Array = [out, out.get_aabb()]
 	_cache[key] = res
 	return res
 
@@ -1381,6 +1443,19 @@ static func _extrude(st: SurfaceTool, poly: PackedVector2Array, w0: float, w1: f
 		var t: float = clampf((q.y - y0) / maxf(y1 - y0, 0.001), 0.0, 1.0) if w0 != w1 else 0.0
 		thick.append(lerpf(w0, w1, t))
 	MeshKit.prism(st, poly, Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0), thick)
+
+## A driven car's wheel about its own middle, `twin` with another inside it: one
+## of each size and side there is. Two thousand triangles a car, and every car
+## there was had its own.
+static func wheel_mesh(r: float, w: float, side: float, twin := false) -> ArrayMesh:
+	var key := "wheel|%.3f|%.3f|%d|%s" % [r, w, int(side), twin]
+	if not _cache.has(key):
+		var st := MeshKit.begin()
+		_wheel(st, Vector3.ZERO, r, w, side)
+		if twin:
+			_wheel(st, Vector3(-side * 0.34, 0.0, 0.0), r, 0.30, side)
+		_cache[key] = MeshKit.finish(st, material())
+	return _cache[key]
 
 ## A wheel on the axle across x, its face to the side `side` faces: a tyre
 ## with its shoulders and sidewalls, the rim's lip and its barrel, five

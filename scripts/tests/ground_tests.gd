@@ -1199,7 +1199,7 @@ func tick_tel_rig() -> bool:
 					# only this bus's own load, not whatever else the mission
 					# happens to have in the air
 					var kid := String(WeaponSpec.get_spec(
-						String(t.KINDS[tk]["missile"])).get("mirv_child", ""))
+						String(VehicleSpec.KINDS[tk]["missile"])).get("mirv_child", ""))
 					var heir: Missile = null
 					var hd := 1e18
 					for m3 in world.get_tree().get_nodes_in_group("missiles"):
@@ -1834,6 +1834,18 @@ func _run_tanksensor() -> void:
 var _key_test := ""
 var _key_t := 0.0
 
+## The left button, as the game gets it: the event, which one round a press goes
+## by, and the button down, which whatever fires for as long as it is held does.
+func _left_click(down: bool) -> void:
+	var lb := InputEventMouseButton.new()
+	lb.button_index = MOUSE_BUTTON_LEFT
+	lb.pressed = down
+	Sim._input(lb)
+	if down:
+		Input.action_press(&"fire")
+	else:
+		Input.action_release(&"fire")
+
 func tick_key(delta: float) -> void:
 	if _key_test != "" and is_instance_valid(world.tank):
 		_key_t += delta
@@ -1855,7 +1867,7 @@ func tick_key(delta: float) -> void:
 			world.controls.shell_input(mb)
 			Input.action_release(&"freelook")
 			# the side panels and radar range are on the same handler
-			var before: int = Sim.panel_left
+			var before: String = DriverPanels.shown(world.tank, 0)
 			var pv := InputEventKey.new()
 			pv.physical_keycode = KEY_BRACKETLEFT
 			pv.pressed = true
@@ -1867,23 +1879,25 @@ func tick_key(delta: float) -> void:
 			world.tank.set_weapon(0)
 			var r_before: int = world.tank.rounds_left
 			var cd0: float = world.tank._gun_cd
-			Input.action_press(&"fire")
+			_left_click(true)
 			world.tank._drive_input(0.016)
-			Input.action_release(&"fire")
+			_left_click(false)
 			var lc_fired: bool = world.tank.rounds_left < r_before or world.tank._gun_cd > cd0
 			print("[keys] %s: weapons %s -> cycle gives %s; left click fired=%s" % [
 				kind, w0, w1, str(lc_fired)])
 			# and the sensor chord must not pull the trigger
 			var rounds_before: int = world.tank.rounds_left
 			var cd_before: float = world.tank._gun_cd
+			world.tank._gun_cd = 0.0
+			cd_before = 0.0
 			Input.action_press(&"freelook")
-			Input.action_press(&"fire")
+			_left_click(true)
 			world.tank._drive_input(0.016)
-			Input.action_release(&"fire")
+			_left_click(false)
 			Input.action_release(&"freelook")
 			var fired: bool = world.tank.rounds_left < rounds_before or world.tank._gun_cd > cd_before
 			print("[keys] %s: M opens map=%s, pod stayed shut=%s, [ cycled panel=%s, chord fired gun=%s" % [
-				kind, str(map_open), str(not world.pod.active), str(Sim.panel_left != before),
+				kind, str(map_open), str(not world.pod.active), str(DriverPanels.shown(world.tank, 0) != before),
 				str(fired)])
 			_key_test = ""
 			world.get_tree().quit()

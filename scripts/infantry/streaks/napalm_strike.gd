@@ -24,6 +24,9 @@ const FADE := 5.0
 var burn := BURN
 var quiet := false
 var cell_r := CELL_R
+## An incendiary's (`Grenade`): `quiet`, but wider, with a light to it, and on
+## whatever floor it broke on rather than the ground.
+var pool := false
 ## How far apart the fires are along the line, how far either side of it the
 ## second row stands, and how big a fire is.
 const STEP := 8.0
@@ -35,11 +38,6 @@ const DPS := 18.0
 var _t := 0.0
 var _lit := false
 var _cells: Array = []          # [centre, particles, light, phase]
-## One fire's particle and draw materials, made once for every strike. Each
-## cell built its own, and a run's worth of canisters landing together was
-## fifty new materials -- and fifty pipelines to compile -- in the one frame.
-static var _fire_pm: ParticleProcessMaterial = null
-static var _fire_draw: Mesh = null
 ## How many strikes are lighting the ground. Each cell had its own light, and a
 ## run put fifty dynamic lights up at once; now a strike has one, and only so
 ## many strikes at a time do.
@@ -52,32 +50,23 @@ func _exit_tree() -> void:
 		_has_light = false
 		_lights_up -= 1
 
-## A fire, sharing the one set of materials.
-static func _fire() -> GPUParticles3D:
-	if _fire_pm == null:
-		var t: GPUParticles3D = Effects.ember_particles(Color(1.0, 0.55, 0.15), 2.6, 40)
-		var pm: ParticleProcessMaterial = t.process_material
-		pm.direction = Vector3(0, 1, 0)
-		pm.spread = 35.0
-		pm.gravity = Vector3(0, 3.0, 0)
-		pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-		pm.emission_box_extents = Vector3(CELL_R * 0.6, 0.3, CELL_R * 0.6)
-		_fire_pm = pm
-		_fire_draw = t.draw_pass_1
-		t.free()
-	var f := GPUParticles3D.new()
-	f.process_material = _fire_pm
-	f.draw_pass_1 = _fire_draw
-	f.amount = 40
+## A fire.
+static func _fire() -> Puffs:
+	var f: Puffs = Effects.ember_particles(Color(1.0, 0.55, 0.15), 2.6, 40)
+	f.look = &"fire"
 	f.lifetime = 1.6
-	f.local_coords = false
+	f.direction = Vector3.UP
+	f.spread = 35.0
+	f.box = Vector3(CELL_R * 0.6, 0.3, CELL_R * 0.6)
 	return f
+
 var _tick := 0.0
 var _smoke: SmokeScreen = null
 
 func _ready() -> void:
 	if quiet:
-		cell_r = 2.2
+		if not pool:
+			cell_r = 2.2
 		return
 	Sfx.play_at(get_tree().current_scene, "shot_far", from.lerp(to, 0.5), 6.0, 0.4, 6000.0)
 
@@ -91,7 +80,7 @@ func _process(delta: float) -> void:
 	var age: float = _t - delay
 	var fade: float = clampf((age - burn) / (FADE if not quiet else 1.5), 0.0, 1.0)
 	for c in _cells:
-		var p: GPUParticles3D = c[1]
+		var p: Puffs = c[1]
 		if is_instance_valid(p):
 			p.amount_ratio = 1.0 - fade
 			if fade >= 1.0:
@@ -109,6 +98,18 @@ func _process(delta: float) -> void:
 
 func _ignite() -> void:
 	var world := get_tree().current_scene
+	if pool:
+		_light(from + Vector3(0.0, 1.2, 0.0), 9.0)
+		for k in 3:
+			var a: float = TAU * float(k) / 3.0 + from.x
+			var fp := _fire()
+			fp.amount = 16
+			fp.emitting = true
+			add_child(fp)
+			fp.global_position = from + Vector3(cos(a), 0.0, sin(a)) * cell_r * 0.45 + Vector3(0, 0.25, 0)
+			fp.scale = Vector3.ONE * 0.45
+			_cells.append([from, fp, _lamp if k == 0 else null, float(k)])
+		return
 	if quiet:
 		var spot: Vector3 = from
 		spot.y = Sim.height_at(spot.x, spot.z)
@@ -135,15 +136,7 @@ func _ignite() -> void:
 	Effects.mute_blast = was_m or picture
 	Effects.explosion(world, mid + Vector3(0, 0.5, 0), 3.0, false)
 	Effects.mute_blast = was_m
-	var light: OmniLight3D = null
-	if _lights_up < LIGHTS_MAX:
-		_lights_up += 1
-		_has_light = true
-		light = OmniLight3D.new()
-		light.light_color = Color(1.0, 0.55, 0.2)
-		light.omni_range = 18.0 + run * 0.5
-		add_child(light)
-		light.global_position = mid + Vector3(0, 2.0, 0)
+	_light(mid + Vector3(0, 2.0, 0), 18.0 + run * 0.5)
 	for i in n + 1:
 		var on: Vector3 = from.lerp(to, float(i) / float(maxi(n, 1)))
 		for s in [-1.0, 1.0]:
@@ -153,7 +146,7 @@ func _ignite() -> void:
 			fire.emitting = true
 			add_child(fire)
 			fire.global_position = p + Vector3(0, 0.4, 0)
-			_cells.append([p, fire, light if k == 0 else null, float(k)])
+			_cells.append([p, fire, _lamp if k == 0 else null, float(k)])
 			k += 1
 	# and it smokes: a screen laid along the same line
 	_smoke = SmokeScreen.new()
@@ -162,6 +155,19 @@ func _ignite() -> void:
 	_smoke.delay = 0.5
 	world.add_child(_smoke)
 	Sim.report("the strip is burning", Sim.Ev.GOOD)
+
+var _lamp: OmniLight3D = null
+
+func _light(at: Vector3, reach: float) -> void:
+	if _lights_up >= LIGHTS_MAX:
+		return
+	_lights_up += 1
+	_has_light = true
+	_lamp = OmniLight3D.new()
+	_lamp.light_color = Color(1.0, 0.55, 0.2)
+	_lamp.omni_range = reach
+	add_child(_lamp)
+	_lamp.global_position = at
 
 ## Everyone standing in a fire takes it, and can barely see for it.
 func _burn(dt: float) -> void:
@@ -176,11 +182,11 @@ func _burn(dt: float) -> void:
 
 func _burn_all(dt: float, by: Node) -> void:
 	var hurt: Dictionary = {}
-	for grp in ["infantry", "hittable"]:
+	for grp in ["infantry", "sentries", "hittable"]:
 		for n in get_tree().get_nodes_in_group(grp):
 			if hurt.has(n) or not is_instance_valid(n) or not (n is Node3D):
 				continue
-			if not (n is Soldier or n is Walker):
+			if not (n is Soldier or n is Walker or n is NetMan or grp == "sentries"):
 				continue
 			if n.has_method("is_alive") and not n.is_alive():
 				continue

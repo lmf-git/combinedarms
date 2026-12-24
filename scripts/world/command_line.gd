@@ -32,6 +32,11 @@ func parse() -> void:
 				CqbMatch.size_them = maxi(int(tv[1]), 1)
 		elif a.begins_with("--cqbtown="):
 			CqbMatch.town = int(a.substr(10))
+		elif a == "--points" or a.begins_with("--points="):
+			# --points[=100]: a street fight for the three points in the town, and to how many
+			CqbMatch.by_points = true
+			if a.contains("="):
+				CqbMatch.point_goal = int(a.substr(9))
 		elif a.begins_with("--cqbkit="):
 			var kv := a.substr(9).split(",")
 			if kv.size() >= 2:
@@ -95,7 +100,8 @@ func parse() -> void:
 		else:
 			# Anything else is for the test harness, built on first use.
 			if world.harness == null:
-				world.harness = TestHarness.new(world)
+				var tests: GDScript = load("res://scripts/tests/test_harness.gd")
+				world.harness = tests.new(world)
 			world.harness.parse_arg(a)
 	# a harness run, a screenshot or a preset goes straight in
 	if (world.harness != null or preset != "" or world._shot != "") and not intro:

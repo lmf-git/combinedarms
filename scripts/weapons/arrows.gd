@@ -42,13 +42,15 @@ static func dress(t: Tracer) -> void:
 	for c in t.get_children():
 		if c is GeometryInstance3D:
 			(c as GeometryInstance3D).visible = false
-	t.set_process(false)
+	# (but for the first few metres, if it did not set out from the bow)
+	t.set_process(t._aside != Vector3.ZERO)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# the point a little ahead of where the round is reckoned to be
-	mi.position = Vector3(0, 0, -0.05)
+	mi.position = Tracer.ARROW_AT
 	t.add_child(mi)
+	t.arrow = mi
 	t.tree_exiting.connect(func() -> void:
 		if t.ended_at != Vector3.INF and t.vel.length_squared() > 0.01:
 			stick(t.get_tree().current_scene, t.ended_at, t.vel.normalized()))

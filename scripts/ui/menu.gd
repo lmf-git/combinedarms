@@ -33,9 +33,9 @@ const MISSIONS := [
 	["conquest", "CONQUEST", "Hostile. Five sectors across the valley — hold more than they do and their tickets bleed away."],
 	["rush", "RUSH", "Hostile. Sectors open one at a time; smash the garrison or hold the ring to advance."],
 	["warlords", "WARLORDS", "Hostile. Sequential sectors that pay command points as you take them."],
-	["cqb", "CQB", "Hostile, and on foot. Two squads in the streets of a town, as many a side as you choose — no vehicles, no air. Rifles, corners and whatever is lying in the road to get behind. First side to the kills you set, or no limit at all."],
-	["ground", "GROUND COMBAT", "Hostile. The same streets with armour in them: two squads and two vehicles a side. Take a tank, a fighting vehicle or anything else off the ground list — or go on foot and stay out of their way. First side to the kills you set, or no limit at all."],
-	["arms", "COMBAT", "Hostile. Everything over one town: infantry in the streets, armour among them and both sides' aircraft overhead. Take an aeroplane, a helicopter, a vehicle, or go on foot. First side to the kills you set, or no limit at all."],
+	["cqb", "CQB", "Hostile, and on foot. Two squads in the streets of a town, as many a side as you choose — no vehicles, no air. Rifles, corners and whatever is lying in the road to get behind. Played for kills, or for three points to hold in the streets: to whatever you set, or with no limit at all."],
+	["ground", "GROUND COMBAT", "Hostile. The same streets with armour in them: two squads and two vehicles a side. Take a tank, a fighting vehicle or anything else off the ground list — or go on foot and stay out of their way. Played for kills, or for three points to hold in the streets: to whatever you set, or with no limit at all."],
+	["arms", "COMBAT", "Hostile. Everything over one town: infantry in the streets, armour among them and both sides' aircraft overhead. Take an aeroplane, a helicopter, a vehicle, or go on foot. Played for kills, or for three points to hold in the streets: to whatever you set, or with no limit at all."],
 	["zombies", "ZOMBIE SURVIVAL", "Hostile. The whole country, overrun. You start on a road with a car and a pistol: the towns are thick with the dead, the roads have a few, and somewhere out there are hordes. Search the buildings for weapons, ammunition and first aid — the police station and the army's trucks have the best of it. Noise brings them. Die and you start again somewhere else."],
 	["tdm", "TEAM DEATHMATCH", "Hostile. Two sides, first to twenty kills."],
 	["ffa", "FREE FOR ALL", "Hostile. Everyone shoots everyone; twelve kills wins."],
@@ -150,7 +150,7 @@ func _ready() -> void:
 	inner.add_child(frow)
 	var facs := [["", "ALL"], ["ground", "GROUND"], ["sea", "NAVAL"], ["space", "SPACE"]]
 	for f in JetSpec.FACTIONS:
-		facs.append([f, str(JetSpec.FACTIONS[f]["name"]).split(" ")[0]])
+		facs.append([f, JetSpec.FACTIONS[f]["name"]])
 	for f in facs:
 		var fb := Button.new()
 		fb.custom_minimum_size = Vector2(96, 30)
@@ -224,8 +224,9 @@ func _ready() -> void:
 
 	# Close quarters has things to choose that no other mission does: where,
 	# and what to carry in. Shown only while it is the mission picked.
-	_cqb_row = HBoxContainer.new()
-	_cqb_row.add_theme_constant_override("separation", 8)
+	_cqb_row = HFlowContainer.new()
+	_cqb_row.add_theme_constant_override("h_separation", 14)
+	_cqb_row.add_theme_constant_override("v_separation", 6)
 	_cqb_row.visible = false
 	_mode_box.add_child(_cqb_row)
 	_cqb_town = _cqb_pick("TOWN", [])
@@ -244,14 +245,24 @@ func _ready() -> void:
 	them.select(maxi(CqbMatch.SIZES.find(CqbMatch.size_them), 0))
 	us.item_selected.connect(func(i: int): CqbMatch.size_us = int(CqbMatch.SIZES[i]))
 	them.item_selected.connect(func(i: int): CqbMatch.size_them = int(CqbMatch.SIZES[i]))
-	# and what it is played to
-	var goals: Array = []
-	for n in CqbMatch.GOALS:
-		goals.append("NO LIMIT" if int(n) == CqbMatch.NO_LIMIT else "%d" % int(n))
-	var to_win := _cqb_pick("KILLS TO WIN", goals)
-	to_win.custom_minimum_size = Vector2(104, 30)
+	# what it is played for, and what it is played to
+	var count := func(n: int) -> String: return "NO LIMIT" if n == CqbMatch.NO_LIMIT else "%d" % n
+	var what_for := _cqb_pick("PLAYED FOR", ["KILLS", "THREE POINTS"])
+	var to_win := _cqb_pick("KILLS TO WIN", CqbMatch.GOALS.map(count))
 	to_win.select(maxi(CqbMatch.GOALS.find(CqbMatch.kill_goal), 0))
 	to_win.item_selected.connect(func(i: int): CqbMatch.kill_goal = int(CqbMatch.GOALS[i]))
+	var to_hold := _cqb_pick("POINTS TO WIN", CqbMatch.POINT_GOALS.map(count))
+	to_hold.select(maxi(CqbMatch.POINT_GOALS.find(CqbMatch.point_goal), 0))
+	to_hold.item_selected.connect(func(i: int): CqbMatch.point_goal = int(CqbMatch.POINT_GOALS[i]))
+	for ob in [to_win, to_hold]:
+		(ob as OptionButton).custom_minimum_size = Vector2(104, 30)
+	var played := func(i: int) -> void:
+		CqbMatch.by_points = i == 1
+		(to_win.get_parent() as Control).visible = i == 0
+		(to_hold.get_parent() as Control).visible = i == 1
+	what_for.select(1 if CqbMatch.by_points else 0)
+	played.call(what_for.selected)
+	what_for.item_selected.connect(played)
 
 	# FREE FLIGHT's own row: where it starts. In the air or on a runway for
 	# an aeroplane, on a runway or in a town for anything that drives. This
@@ -637,7 +648,7 @@ func _rebuild_cards() -> void:
 		_grid.add_child(b)
 		_cards[id] = b
 
-var _cqb_row: HBoxContainer
+var _cqb_row: HFlowContainer
 var _cqb_town: OptionButton
 var _mode_box: VBoxContainer
 var _veh_head: Label
@@ -818,13 +829,17 @@ func _cqb_pick(label: String, items: Array) -> OptionButton:
 	l.text = label
 	l.add_theme_font_size_override("font_size", 12)
 	l.add_theme_color_override("font_color", Color(0.6, 0.7, 0.8))
-	_cqb_row.add_child(l)
+	# (the two of them in one, so that the row breaks between them and not in them)
+	var both := HBoxContainer.new()
+	both.add_theme_constant_override("separation", 8)
+	both.add_child(l)
 	var ob := OptionButton.new()
 	ob.add_theme_font_size_override("font_size", 12)
 	ob.custom_minimum_size = Vector2(118, 30)
 	for it in items:
 		ob.add_item(String(it))
-	_cqb_row.add_child(ob)
+	both.add_child(ob)
+	_cqb_row.add_child(both)
 	return ob
 
 ## Every settlement on the map, home valley first. Filled when the row is

@@ -5,6 +5,10 @@ extends Node3D
 
 ## See `MissileBus`.
 var bus := MissileBus.new(self)
+## How it flies and sees, if it is a man's missile for armour (`TankKiller`).
+var tank_killer: TankKiller = null
+## Set before `launch` for one of those: straight in, and not onto the roof.
+var direct := false
 
 ## Destroyed in flight rather than arriving. A round that is shot down must not
 ## deliver what it was carrying.
@@ -24,7 +28,15 @@ const N_GAIN := 3.6
 var wid := "aim9"
 var ws := {}
 var vel := Vector3.ZERO
-var shooter: Node = null
+## Whoever fired it, and nobody once he has gone. A round often outlives him,
+## and handing a freed object to a typed Node parameter does not merely pass
+## null: it raises, and the raise aborts the rest of the damage loop. A bomb
+## whose shooter had died therefore did no damage at all -- it detonated on the
+## target, and the target stood there at full health -- and a missile with
+## several warheads opened on nothing.
+var shooter: Node = null:
+	get:
+		return shooter if is_instance_valid(shooter) else null
 var target: Node3D = null
 var team := 0
 var armed := false
@@ -74,6 +86,8 @@ var _pitch := VLS_PITCH
 const BALLISTIC_DRAG_ALLOW := 1.35
 ## Motor cut, and it does not come back.
 var _burnt := false
+## How long after it leaves before the motor lights.
+var _light := 0.28
 var motor := 0.0
 var dead := false
 var _start_xf := Transform3D.IDENTITY
@@ -91,7 +105,7 @@ const AXIS_HOLD := 45.0
 ## How long a laser-guided round flies toward the spot it was given before its
 ## own seeker has to have it.
 const LOAL_FOR := 2.0
-var _trail: GPUParticles3D
+var _trail: Puffs
 ## How long the thread behind the round lasts (`Effects.ribbon`).
 const RIBBON_LIFE := 5.0
 var _ribbon: GeometryInstance3D = null
@@ -140,6 +154,7 @@ func launch(id: String, xf: Transform3D, carrier_vel: Vector3, from: Node, tgt: 
 	vel = carrier_vel
 	shooter = from
 	target = tgt
+	_light = float(ws.get("light", _light))
 	# `in` on a null shooter raises, and the raise aborts the rest of launch()
 	team = (from.team if "team" in from else 0) if is_instance_valid(from) else 0
 	# Never homing on an aircraft of its own side. A round handed one -- a
@@ -148,6 +163,8 @@ func launch(id: String, xf: Transform3D, carrier_vel: Vector3, from: Node, tgt: 
 	if is_instance_valid(target) and target is Aircraft and is_instance_valid(from) \
 			and "team" in from and int((target as Aircraft).team) == team:
 		target = null
+	if ws.has("direct"):
+		tank_killer = TankKiller.new(self)
 	_eject = ws["eject"]
 	_aim_bias = Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0),
 		randf_range(-1.0, 1.0)).normalized()
@@ -401,6 +418,25 @@ func _steer_fins(delta: float) -> void:
 func _crest(deck: float) -> float:
 	return minf(deck * 0.35, 150.0)
 
+## The flame behind a motor `bore` across: a bigger one makes a bigger flame.
+static func _flame_of(bore: float) -> Mesh:
+	return MeshKit.once(StringName("missile flame %.3f" % bore), func() -> Mesh:
+		var st := MeshKit.begin()
+		MeshKit.cone(st, bore * 0.45, 0.02, 0.0, 2.6 + bore * 3.0, Vector3.ZERO,
+			8, false)
+		var fm := StandardMaterial3D.new()
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		fm.albedo_color = Color(1.0, 0.85, 0.55, 0.75)
+		# After the air and the cloud deck, which are transparent shells drawn
+		# at 0 to 2 by priority rather than by distance: at the default 0 the
+		# motor was painted over by every cloud and by the air above the deck,
+		# while its own smoke -- already at 6 -- was drawn over them.
+		fm.render_priority = 6
+		return MeshKit.finish(st, fm))
+
 func _ready() -> void:
 	top_level = true
 	global_transform = _start_xf
@@ -440,36 +476,24 @@ func _ready() -> void:
 	# everything. A naval round is a foot and a half across and four and three
 	# quarter metres long — it should not leave the same thread behind it as a
 	# Sidewinder.
+	# (`smoke`: how much of that there is of one whose motor hardly smokes. A man
+	# has to go on seeing past the thing he has just fired from beside his eye.)
 	var bore: float = float(ws["dia"])
+	var smoky: float = float(ws.get("smoke", 1.0))
 	_trail = Effects.trail_particles(ws["trail"],
-		clampf(1.4 + bore * 9.0, 1.4, 5.5), int(clampf(64.0 + bore * 220.0, 64.0, 150.0)))
+		clampf(1.4 + bore * 9.0, 1.4, 5.5) * smoky, int(clampf(64.0 + bore * 220.0, 64.0, 150.0)))
 	_trail.emitting = false
 	add_child(_trail)
 	# ...and the unbroken thread behind the puffs: see `Effects.ribbon`.
 	var smoke_col: Color = ws["trail"]
 	_ribbon = Effects.ribbon(Color(smoke_col.r, smoke_col.g, smoke_col.b, 0.42),
-		clampf(0.5 + bore * 3.5, 0.5, 2.4), RIBBON_LIFE, 8.0)
+		clampf(0.5 + bore * 3.5, 0.5, 2.4) * smoky, RIBBON_LIFE, 8.0)
 	if _ribbon != null:
 		_ribbon.set(&"emitting", false)
 		_ribbon.position = Vector3(0.0, 0.0, float(ws.get("len", 3.0)) * 0.5)
 		add_child(_ribbon)
 	if ws["burn"] > 0.0:
-		var st := MeshKit.begin()
-		# a bigger motor makes a bigger flame
-		MeshKit.cone(st, bore * 0.45, 0.02, 0.0, 2.6 + bore * 3.0, Vector3.ZERO,
-			8, false)
-		var fm := StandardMaterial3D.new()
-		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
-		fm.albedo_color = Color(1.0, 0.85, 0.55, 0.75)
-		# After the air and the cloud deck, which are transparent shells drawn
-		# at 0 to 2 by priority rather than by distance: at the default 0 the
-		# motor was painted over by every cloud and by the air above the deck,
-		# while its own smoke -- already at 6 -- was drawn over them.
-		fm.render_priority = 6
-		_flame = MeshKit.mi(MeshKit.finish(st, fm), "Flame")
+		_flame = MeshKit.mi(_flame_of(bore), "Flame")
 		_flame.position = Vector3(0, 0, ws["length"] * 0.5)
 		_flame.visible = false
 		_flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -485,7 +509,9 @@ func _ready() -> void:
 		_glow.shadow_enabled = false
 		_glow.position = Vector3(0, 0, ws["length"] * 0.5 + 1.0)
 		add_child(_glow)
-	if target and target.has_method("warn_missile") and ws["kind"] != "bomb":
+	if target is Tank:
+		(target as Tank).smoke.warn(self)
+	elif target and target.has_method("warn_missile") and ws["kind"] != "bomb":
 		target.warn_missile()
 		if "warned_by" in target:
 			target.set("warned_by", self)
@@ -525,7 +551,7 @@ func _physics_process(delta: float) -> void:
 		return
 	# --- separation: fall clear of the bay before the motor lights ---------
 	var boosting := false
-	if age < 0.28:
+	if age < _light:
 		# A round leaving a wing pylon is dropped clear before the motor lights.
 		# One leaving a canister is thrown *up* out of it, and pushing it down
 		# for the first quarter second undid most of the launch.
@@ -546,7 +572,7 @@ func _physics_process(delta: float) -> void:
 			if _flame:
 				_flame.visible = ws["burn"] > 0.0
 		armed = age > ws["arm_time"]
-		boosting = age - 0.28 < ws["burn"] and not _burnt
+		boosting = age - _light < ws["burn"] and not _burnt
 		# Burnout, for anything that flies an arc.
 		#
 		# A ballistic weapon is aimed by *when it stops burning*, not by steering
@@ -630,7 +656,7 @@ func _physics_process(delta: float) -> void:
 		# frame it did not and never shown again, so a Zircon's motor went out
 		# a few seconds after launch and stayed out for the remaining six
 		# minutes it was burning.
-		var lit: bool = age - 0.28 < float(ws["burn"]) and not _burnt
+		var lit: bool = age - _light < float(ws["burn"]) and not _burnt
 		if _flame:
 			_flame.visible = lit
 		if _glow:
@@ -791,7 +817,7 @@ func _physics_process(delta: float) -> void:
 	# aimed at a hangar flew through it and burst on the dirt on the far side,
 	# and a Maverick could be put through an office block from end to end.
 	if armed or age > 0.25:
-		var into := Obstacles.hit(to, 0.6)
+		var into := Obstacles.hit(to, float(ws.get("girth", 0.6)))
 		if into >= 0:
 			global_position = to
 			_ground_burst(to)
@@ -810,7 +836,7 @@ func _physics_process(delta: float) -> void:
 	# than hang in the air next to the target
 	# ...but not while the booster is still burning: a round that has not got up
 	# to speed yet has not arrived anywhere.
-	if armed and vel.length() < 40.0 and age > 1.5 \
+	if armed and vel.length() < 40.0 and age > 1.5 and tank_killer == null \
 			and not (_vls and age < VLS_BOOST_FOR + 0.6):
 		# ...but it has to have stopped somewhere that means something. A glide
 		# bomb aimed at a target at sea level flies a long, shallow, decelerating
@@ -856,6 +882,8 @@ func _fuse_check(from: Vector3, to: Vector3) -> bool:
 	# target a direct hit and let everything else in the blast off entirely.
 	if String(ws["kind"]) == "bomb":
 		return false
+	if tank_killer != null:
+		return tank_killer.met(from, to)
 	# sweep the travelled segment: at 1 km/s closing speed a point test would
 	# step straight past a 9 m fuse radius
 	var best: Node = null
@@ -950,6 +978,9 @@ func _fuse_check(from: Vector3, to: Vector3) -> bool:
 var _last_aim := Vector3.INF
 
 func _guide(delta: float) -> void:
+	if tank_killer != null:
+		tank_killer.guide(delta)
+		return
 	if target == null or not is_instance_valid(target):
 		bus.coast_to_mark(delta)
 		return
@@ -1160,13 +1191,19 @@ func _guide(delta: float) -> void:
 	_mask_check -= delta
 	if _mask_check <= 0.0:
 		_mask_check = 0.25
-		_masked = homes_on_a_thing and not Sim.line_of_sight(global_position, tpos)
+		# (a vehicle's smoke hides it from all of them but a radar)
+		_masked = homes_on_a_thing and (not Sim.line_of_sight(global_position, tpos)
+			or (target is Tank and seeker() != "radar"
+				and SmokeScreen.blocks(global_position, tpos + Vector3(0.0, 1.5, 0.0))))
 	if _masked:
 		_seek_lost += delta
 		if _seek_lost > 0.6:
 			if Sim.debug_weapons:
 				print("[msl] %s dropped %s at age %.1f: terrain masked at %.0f m" % [
 					wid, str(target.name), age, dist])
+			if target is Tank and SmokeScreen.blocks(global_position, tpos + Vector3(0.0, 1.5, 0.0)):
+				_last_aim = TankKiller.wide_of(self, target as Tank, tpos)
+				(target as Tank).smoke.lost()
 			target = null
 		return
 	var seeker_ang := rad_to_deg((-global_transform.basis.z).angle_to(los))
@@ -1514,8 +1551,8 @@ func _hit(what: Node, miss := 0.0) -> void:
 		_die(true)
 		return
 	if what.has_method("take_hit"):
-		KillFeed.cause = "missile"
-		what.take_hit(ws["damage"] * falloff, _from_who())
+		KillFeed.cause = _cause()
+		what.take_hit(ws["damage"] * falloff, shooter)
 		KillFeed.cause = ""
 	if shooter and shooter.has_method("on_weapon_hit"):
 		shooter.on_weapon_hit(what, wid)
@@ -1531,19 +1568,20 @@ func _ground_burst(at: Vector3) -> void:
 	if ws["kind"] == "bomb" or harmless:
 		return                     # the bomb path does its own, much bigger, one
 	var r: float = maxf(float(ws["fuse"]) * 1.8, 12.0)
+	var near_dmg: float = float(ws.get("splash", ws["damage"]))
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or n == shooter or not n.has_method("take_hit"):
 			continue
 		var d: float = n.global_position.distance_to(at)
 		if d < r:
-			KillFeed.cause = "missile"
-			n.take_hit(float(ws["damage"]) * clampf(1.0 - d / r, 0.2, 1.0), _from_who())
+			KillFeed.cause = _cause()
+			n.take_hit(near_dmg * clampf(1.0 - d / r, 0.2, 1.0), shooter)
 			KillFeed.cause = ""
 	# and the men standing in it: they are not on the radar picture, and a
 	# rocket that went off at a man's feet left him standing
 	var was_credit: Node = Effects.credit
-	Effects.credit = _from_who()
-	KillFeed.cause = "missile"
+	Effects.credit = shooter
+	KillFeed.cause = _cause()
 	var was_sp: bool = Effects.spare_player
 	Effects.spare_player = true
 	Effects._blast_infantry(get_tree().current_scene, at,
@@ -1551,6 +1589,8 @@ func _ground_burst(at: Vector3) -> void:
 	Effects.spare_player = was_sp
 	KillFeed.cause = ""
 	Effects.credit = was_credit
+	if ws.has("burst"):
+		return                     # (no bigger than that: see `_die_body`)
 	var scn = get_tree().current_scene.get("scenery")
 	if scn != null and is_instance_valid(scn) and scn.has_method("damage_area"):
 		TownSet.fell_towers(at, r * 0.8, false)
@@ -1562,13 +1602,9 @@ func _ground_burst(at: Vector3) -> void:
 			print("[msl] %s ground burst at %s: radius %.0f m, flattened %d, %d standing within 120 m" % [
 				wid, str(at.round()), r * 0.8, flat, near])
 
-## Who to credit for the hit. A round often outlives whoever fired it, and
-## handing a freed object to a typed Node parameter does not merely pass null:
-## it raises, and the raise aborts the rest of the damage loop. A bomb whose
-## shooter had died therefore did no damage at all -- it detonated on the
-## target, and the target stood there at full health.
-func _from_who() -> Node:
-	return shooter if is_instance_valid(shooter) else null
+## What the kill feed puts a kill of its down to.
+func _cause() -> String:
+	return "javelin" if tank_killer != null else "missile"
 
 func _die(big: bool) -> void:
 	if dead:
@@ -1590,10 +1626,11 @@ func _die_body(big: bool) -> void:
 	# helicopter in, or nobody -- and the feed said only "explosion".
 	var was_credit: Node = Effects.credit
 	var was_cause: String = KillFeed.cause
-	if is_instance_valid(_from_who()):
-		Effects.credit = _from_who()
-		KillFeed.cause = "missile"
-	Effects.explosion(get_tree().current_scene, global_position, 9.0 if big else 4.0)
+	if shooter != null:
+		Effects.credit = shooter
+		KillFeed.cause = _cause()
+	Effects.explosion(get_tree().current_scene, global_position,
+		float(ws.get("burst", 9.0)) if big else 4.0)
 	Effects.credit = was_credit
 	KillFeed.cause = was_cause
 	if ws["kind"] != "bomb" and Sim.debug_weapons:
@@ -1678,7 +1715,7 @@ func _die_body(big: bool) -> void:
 				d = maxf(d - n.hit_radius(), 0.0)
 			if d < lethal:
 				KillFeed.cause = "nuke" if nuke else "strike"
-				n.take_hit(float(ws["damage"]) * clampf(1.0 - d / lethal, 0.15, 1.0), _from_who())
+				n.take_hit(float(ws["damage"]) * clampf(1.0 - d / lethal, 0.15, 1.0), shooter)
 				KillFeed.cause = ""
 				hit += 1
 				if Sim.debug_weapons and not nuke:

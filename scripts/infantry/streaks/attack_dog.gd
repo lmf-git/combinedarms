@@ -83,15 +83,15 @@ func _build() -> void:
 	var hs := MeshKit.begin()
 	MeshKit.loft(hs, _rings([[-0.30, 0.13, 0.17, 0.56], [-0.08, 0.135, 0.165, 0.56]], 1.08, 0.0, TAU),
 		Vector3(0, 0.56, -0.2))
-	FlightDeck._tube(hs, Vector3(0, 0.74, -0.26), Vector3(0, 0.79, -0.19), 0.012, 0.012, 5)
-	FlightDeck._tube(hs, Vector3(0, 0.79, -0.19), Vector3(0, 0.74, -0.12), 0.012, 0.012, 5)
+	MeshKit.rod(hs, Vector3(0, 0.74, -0.26), Vector3(0, 0.79, -0.19), 0.012, 0.012, 5)
+	MeshKit.rod(hs, Vector3(0, 0.79, -0.19), Vector3(0, 0.74, -0.12), 0.012, 0.012, 5)
 	_rig.add_child(MeshKit.mi(MeshKit.finish(hs, harness), "Harness"))
 	# the neck, up and forward, with a ruff of the saddle along its top
 	var nk := MeshKit.begin()
-	FlightDeck._tube(nk, Vector3(0, 0.62, -0.36), Vector3(0, 0.76, -0.58), 0.10, 0.07, 8)
+	MeshKit.rod(nk, Vector3(0, 0.62, -0.36), Vector3(0, 0.76, -0.58), 0.10, 0.07, 8)
 	_rig.add_child(MeshKit.mi(MeshKit.finish(nk, coat), "Neck"))
 	var ruff := MeshKit.begin()
-	FlightDeck._tube(ruff, Vector3(0, 0.69, -0.34), Vector3(0, 0.81, -0.55), 0.07, 0.05, 6)
+	MeshKit.rod(ruff, Vector3(0, 0.69, -0.34), Vector3(0, 0.81, -0.55), 0.07, 0.05, 6)
 	_rig.add_child(MeshKit.mi(MeshKit.finish(ruff, saddle), "Ruff"))
 	# the head: skull, a long tapering muzzle dark to the eyes, the jaw on a
 	# hinge of its own, and the ears standing up
@@ -101,29 +101,29 @@ func _build() -> void:
 	_rig.add_child(_head)
 	_head.add_child(FlightDeck._sphere(0.085, Vector3(0, 0.02, -0.02), coat, Vector3(0.95, 0.85, 1.15)))
 	var mz := MeshKit.begin()
-	FlightDeck._tube(mz, Vector3(0, 0.0, -0.08), Vector3(0, -0.025, -0.25), 0.055, 0.028, 8)
+	MeshKit.rod(mz, Vector3(0, 0.0, -0.08), Vector3(0, -0.025, -0.25), 0.055, 0.028, 8)
 	MeshKit.box(mz, Vector3(0.04, 0.03, 0.03), Vector3(0, -0.012, -0.26))
 	_head.add_child(MeshKit.mi(MeshKit.finish(mz, mask), "Muzzle"))
 	var cap := MeshKit.begin()
-	FlightDeck._tube(cap, Vector3(0, 0.07, 0.03), Vector3(0, 0.055, -0.08), 0.05, 0.035, 6)
+	MeshKit.rod(cap, Vector3(0, 0.07, 0.03), Vector3(0, 0.055, -0.08), 0.05, 0.035, 6)
 	_head.add_child(MeshKit.mi(MeshKit.finish(cap, saddle), "Cap"))
 	_jaw = Node3D.new()
 	_jaw.position = Vector3(0, -0.04, -0.07)
 	_head.add_child(_jaw)
 	var jw := MeshKit.begin()
-	FlightDeck._tube(jw, Vector3.ZERO, Vector3(0, -0.02, -0.16), 0.032, 0.018, 6)
+	MeshKit.rod(jw, Vector3.ZERO, Vector3(0, -0.02, -0.16), 0.032, 0.018, 6)
 	_jaw.add_child(MeshKit.mi(MeshKit.finish(jw, mask), "Jaw"))
 	var ears := MeshKit.begin()
 	for sx in [-1.0, 1.0]:
-		FlightDeck._tube(ears, Vector3(sx * 0.045, 0.06, 0.0), Vector3(sx * 0.07, 0.19, 0.02), 0.04, 0.003, 4)
+		MeshKit.rod(ears, Vector3(sx * 0.045, 0.06, 0.0), Vector3(sx * 0.07, 0.19, 0.02), 0.04, 0.003, 4)
 	_head.add_child(MeshKit.mi(MeshKit.finish(ears, saddle), "Ears"))
 	# the tail: a low brush, black over the top
 	_tail = Node3D.new()
 	_tail.position = Vector3(0, 0.62, 0.41)
 	_rig.add_child(_tail)
 	var tl := MeshKit.begin()
-	FlightDeck._tube(tl, Vector3.ZERO, Vector3(0, -0.10, 0.16), 0.04, 0.055, 6)
-	FlightDeck._tube(tl, Vector3(0, -0.10, 0.16), Vector3(0, -0.26, 0.24), 0.055, 0.025, 6)
+	MeshKit.rod(tl, Vector3.ZERO, Vector3(0, -0.10, 0.16), 0.04, 0.055, 6)
+	MeshKit.rod(tl, Vector3(0, -0.10, 0.16), Vector3(0, -0.26, 0.24), 0.055, 0.025, 6)
 	_tail.add_child(MeshKit.mi(MeshKit.finish(tl, saddle), "Tail"))
 	# the legs. Front: down and back from the shoulder, the forearm straight
 	# under it, a short pastern. Hind: the thigh forward, the second thigh
@@ -148,7 +148,7 @@ func _build() -> void:
 			var ls := MeshKit.begin()
 			var r0: float = radii[k]
 			var r1: float = radii[mini(k + 1, 2)] * (0.9 if k == 2 else 1.0)
-			FlightDeck._tube(ls, Vector3.ZERO, Vector3(0, -float(lens[k]), 0), r0, r1, 6)
+			MeshKit.rod(ls, Vector3.ZERO, Vector3(0, -float(lens[k]), 0), r0, r1, 6)
 			if k == 2:
 				# the paw, out in front of the foot
 				MeshKit.box(ls, Vector3(0.065, 0.04, 0.09), Vector3(0, -float(lens[k]) - 0.005, -0.025))
@@ -184,6 +184,23 @@ func is_alive() -> bool:
 func hit_radius() -> float:
 	return 0.5
 
+## Where to shoot at him, and where a round goes into him: his trunk, from the loin to
+## the chest, and his neck and head in front of that. See `SentryTurret.middle`.
+func middle() -> Vector3:
+	return global_position + Vector3(0.0, 0.57, 0.0)
+
+func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
+	var on: Transform3D = global_transform
+	var r: Vector2 = Firearm.post_hit(on * Vector3(0.0, 0.58, 0.36), on * Vector3(0.0, 0.58, -0.34), 0.17, from, to)
+	return r if r.x > 0.0 else Firearm.post_hit(on * Vector3(0.0, 0.62, -0.36), on * Vector3(0.0, 0.79, -0.72),
+		0.11, from, to)
+
+func melee_hit(_push: Vector3, amount: float, from: Node) -> void:
+	take_hit(amount, from)
+
+func display_name() -> String:
+	return "attack dog"
+
 func take_hit(amount: float, _from: Node = null) -> void:
 	if not alive:
 		return
@@ -201,7 +218,7 @@ func take_hit(amount: float, _from: Node = null) -> void:
 			(j[1] as Node3D).rotation.x = 0.1
 			(j[2] as Node3D).rotation.x = 0.0
 		_jaw.rotation.x = 0.2
-		get_tree().create_timer(8.0).timeout.connect(queue_free)
+		get_tree().create_timer(8.0, true, true).timeout.connect(queue_free)
 
 func _let_go() -> void:
 	if is_instance_valid(_target):

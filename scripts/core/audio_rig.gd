@@ -51,7 +51,7 @@ func _process(delta: float) -> void:
 	if aircraft == null or not is_instance_valid(aircraft):
 		return
 	var alive := aircraft.alive
-	var power: float = aircraft.power if alive else 0.0
+	var power: float = aircraft.power
 	var rotary: bool = bool(aircraft.spec.get("rotary", false))
 	var ab: float = clampf((power - 0.78) / 0.22, 0.0, 1.0)
 	var speed := aircraft.linear_velocity.length()

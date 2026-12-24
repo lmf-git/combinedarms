@@ -33,7 +33,11 @@ const TERMINAL_G := 30.0
 
 var wid := "yars"
 var ws: Dictionary = {}
-var shooter: Node = null
+## Whoever sent it, while he is about: a launcher is often hit for having fired,
+## and with it gone the bus let nothing go.
+var shooter: Node = null:
+	get:
+		return shooter if is_instance_valid(shooter) else null
 var team := 0
 ## Velocity in the world's frame, for whatever is watching it.
 var vel := Vector3.ZERO
@@ -57,7 +61,7 @@ var _body: Node3D
 var _segs: Array = []
 var _flame: MeshInstance3D
 var _glow: OmniLight3D
-var _trail: GPUParticles3D
+var _trail: Puffs
 var _ribbon: GeometryInstance3D
 var _glow_rv: Effects.Plasma = null
 var _said_reentry := false
@@ -76,7 +80,7 @@ static func launch(world: Node, id: String, from: Vector3, by: Node, side: int,
 	for t in targets:
 		if t is Vector3:
 			m.marks.append(Sim.chart_to_dir((t as Vector3).x, (t as Vector3).z))
-		elif t is Node3D and is_instance_valid(t):
+		elif is_instance_valid(t) and t is Node3D:
 			m.marks.append(t)
 	var p: Vector3 = Sim.world_to_space(from)
 	m._s = Orbit.make(p, p.normalized() * 4.0)
@@ -173,7 +177,13 @@ func _become_rv() -> void:
 func alt() -> float:
 	return Orbit.radius(_s) - Sim.PLANET_R
 
-## Where this warhead's mark is now, as a point in the planet's frame.
+## Where a unit it is locked on was when it was last there to be asked.
+var _mark_was := Vector3.ZERO
+
+## Where this warhead's mark is now, as a point in the planet's frame. One
+## destroyed since is where it last was: asking after it raised, every tick,
+## and the round hung where it had got to; and with no mark at all it burns
+## straight up and comes down on whoever sent it.
 func _mark_point() -> Vector3:
 	if marks.is_empty():
 		return Vector3.ZERO
@@ -183,9 +193,9 @@ func _mark_point() -> Vector3:
 		var q: Vector2 = Sim.dir_to_chart(d)
 		var h: float = maxf(Sim.height_at(q.x, q.y) + Sim.planet_drop(q.x, q.y), 0.0)
 		return d * (Sim.PLANET_R + h)
-	if mk is Node3D and is_instance_valid(mk):
-		return Sim.world_to_space((mk as Node3D).global_position)
-	return Vector3.ZERO
+	if is_instance_valid(mk) and mk is Node3D:
+		_mark_was = Sim.world_to_space((mk as Node3D).global_position)
+	return _mark_was
 
 func _physics_process(delta: float) -> void:
 	if dead:
@@ -289,7 +299,7 @@ func _drop_stage() -> void:
 	for n in [_flame, _glow, _trail, _ribbon]:
 		if n != null and is_instance_valid(n):
 			(n as Node3D).position.z = at
-	if is_instance_valid(shooter) and team == 0:
+	if shooter != null and team == 0:
 		Sim.report("%s: stage %d away, %d alight — %.0f km up" % [
 			String(ws["short"]), _stage, _stage + 1, alt() * 0.001], Sim.Ev.INFO)
 
@@ -304,7 +314,7 @@ func _cut() -> void:
 	if _ribbon != null:
 		_ribbon.set(&"emitting", false)
 	var ap: Dictionary = Orbit.apsides(_s)
-	if is_instance_valid(shooter) and team == 0:
+	if shooter != null and team == 0:
 		var tgt: Vector3 = _mark_point()
 		var arc: float = 0.0
 		if tgt != Vector3.ZERO:
@@ -319,19 +329,27 @@ func _open() -> void:
 	_opened = true
 	var count: int = maxi(int(ws.get("mirv", 1)), 1)
 	var p: Vector3 = Orbit.pos_of(_s)
-	var own: Array = marks.duplicate()
-	if own.is_empty():
+	if marks.is_empty():
 		return
 	# Fewer marks than warheads: the rest are laid in a ring round the first,
 	# so one aiming point still gets the whole load across it.
 	var first: Vector3 = _mark_point()
+	# (what was locked on and has gone since: the first is where it last was,
+	# and any other is one more place in the ring)
+	var own: Array = []
+	for i in marks.size():
+		if marks[i] is Vector3 or is_instance_valid(marks[i]):
+			own.append(marks[i])
+		elif i == 0:
+			own.append(first.normalized())
+	var ring: int = maxi(count - own.size(), 1)
 	var spread: float = float(ws.get("mirv_spread", 3000.0))
 	var k := 0
 	while own.size() < count:
 		var d: Vector3 = first.normalized()
 		var side: Vector3 = d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
 		var fwd: Vector3 = d.cross(side)
-		var a: float = TAU * float(k) / float(maxi(count - marks.size(), 1))
+		var a: float = TAU * float(k) / float(ring)
 		own.append((d + (side * cos(a) + fwd * sin(a)) * (spread / Sim.PLANET_R)).normalized())
 		k += 1
 	var world := get_tree().current_scene
@@ -352,7 +370,7 @@ func _open() -> void:
 	marks = [own[0]]
 	_become_rv()
 	_aim_arc()
-	if is_instance_valid(shooter) and team == 0:
+	if shooter != null and team == 0:
 		Sim.report("%s: %d warheads released at %.0f km" % [String(ws["short"]),
 			count, (p.length() - Sim.PLANET_R) * 0.001], Sim.Ev.BAD)
 
@@ -429,7 +447,7 @@ func _reentry(h: float) -> void:
 			_ribbon.set(&"emitting", heat > 0.05)
 	if heat < 0.05:
 		return
-	if not _said_reentry and is_instance_valid(shooter) and team == 0:
+	if not _said_reentry and shooter != null and team == 0:
 		_said_reentry = true
 		Sim.report("%s warhead: re-entry, %.1f km/s" % [String(ws["short"]),
 			Orbit.speed(_s) * 0.001], Sim.Ev.INFO)
@@ -498,7 +516,7 @@ func _end_body(burst: bool) -> void:
 		if d < lethal:
 			KillFeed.cause = "nuke"
 			n.take_hit(float(ws.get("damage", 90000.0)) * clampf(1.0 - d / lethal, 0.15, 1.0),
-				shooter if is_instance_valid(shooter) else null)
+				shooter)
 			KillFeed.cause = ""
 			hit += 1
 	var flattened := 0

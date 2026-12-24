@@ -104,6 +104,20 @@ func parse_arg(a: String) -> bool:
 		_fl_test = true
 		_fl_shot = a.substr(12)
 		world.street_fight.skip_deploy = true
+	elif a == "--lobtest":
+		_lb_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--javelintest":
+		_jv_test = true
+	elif a == "--pointstest":
+		_pt_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--aitest":
+		_ai_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--marktest":
+		_mk_test = true
+		world.street_fight.skip_deploy = true
 	elif a == "--flinchtest":
 		_fh_test = true
 		world.street_fight.skip_deploy = true
@@ -138,6 +152,8 @@ func parse_arg(a: String) -> bool:
 	elif a == "--ridedeath":
 		_ride_death = true
 		world.street_fight.skip_deploy = true
+	elif a == "--furntest":
+		_furn_test = true
 	elif a == "--glasstest":
 		_glass_test = true
 		world.street_fight.skip_deploy = true
@@ -1088,8 +1104,8 @@ func _run_arms_test() -> void:
 			w.ammo = int(w.gun_spec()["mag"])
 			var g: Dictionary = w.gun_spec()
 			var launcher := String(g.get("launcher", ""))
-			if launcher == "sam":
-				continue                # needs an aircraft to lock; flown elsewhere
+			if launcher == "sam" or launcher == "atgm":
+				continue                # needs something to lock; flown elsewhere
 			# a mark on the road: 45 m out, or 90 for the launcher
 			var want: float = 90.0 if launcher == "gl" else 45.0
 			var eye: Vector3 = w.cam.global_position
@@ -1519,7 +1535,7 @@ func _run_holdnade() -> void:
 	var half: Vector3 = hold.get_meta("half")
 	var bad: Array = []
 	for k in 3:
-		var f := Firearm.Frag.new()
+		var f := Grenade.new()
 		f.fuse = 8.0
 		f.harmless = true
 		f.hold = hold
@@ -1936,8 +1952,8 @@ func _run_grenade_shot() -> void:
 	# [what, how far off the line the round goes, a picture of someone else's]
 	for case in [["frag", 0.0, false], ["frag", 1.0, false], ["flash", 0.05, false],
 			["frag", 0.0, true]]:
-		var f := Firearm.Frag.new()
-		f.flash = case[0] == "flash"
+		var f := Grenade.new()
+		f.kind = "flash" if case[0] == "flash" else "frag"
 		f.fuse = 6.0
 		f.team = 1
 		f.harmless = bool(case[2])
@@ -1955,7 +1971,7 @@ func _run_grenade_shot() -> void:
 		var went: bool = not is_instance_valid(f)
 		print("[gshot] %-5s round %.2f m off it%s: %s" % [case[0], float(case[1]),
 			" (a picture)" if case[2] else "", ("went off %.3f s after the shot, its fuse not near" % (float(gone["at"]) / Engine.physics_ticks_per_second)) if went else "still flying"])
-		var should: bool = float(case[1]) < Firearm.Frag.SHOT_R and not bool(case[2])
+		var should: bool = float(case[1]) < Grenade.SHOT_R and not bool(case[2])
 		if should and not went:
 			bad.append("%s shot through did not go off" % case[0])
 		if not should and went:
@@ -2316,7 +2332,9 @@ func _run_facade_test() -> void:
 			var sh: BuildingShell = h[6]
 			var tall: float = Obstacles.top_of(sh.block_id) - sh.frame.origin.y
 			var d: float = (h[3] as Vector3).distance_to(w)
-			if tall > 13.0 and d < best:
+			# (one that its walls hold up: a tower stands on its columns, and no number of
+			# rockets into its front brings it down -- see `--supporttest`)
+			if tall > 13.0 and not sh.tall() and d < best:
 				best = d
 				shell = sh
 	if shell == null:
@@ -2516,7 +2534,8 @@ func _run_crater_test() -> void:
 	# 2. under the side of a block
 	var shell: BuildingShell = null
 	for h in ts._hollowed:
-		if (h as Array).size() > 6 and is_instance_valid(h[6]) \
+		# (not one on columns: their footings go down past any crater)
+		if (h as Array).size() > 6 and is_instance_valid(h[6]) and not (h[6] as BuildingShell).tall() \
 				and Obstacles.top_of((h[6] as BuildingShell).block_id) - (h[6] as BuildingShell).frame.origin.y > 9.0:
 			shell = h[6]
 			break
@@ -2535,6 +2554,8 @@ func _run_crater_test() -> void:
 		if not Obstacles.gone(id) and is_instance_valid(shell) and shell.storeys.size() >= n_st:
 			bad.append("a block with the ground gone from under its front stood")
 		await _rig_photo(side + fr.basis.z * 30.0 + Vector3(0, 12, 0), side + Vector3(0, 4, 0), "crater_block")
+	else:
+		print("[crater] no block without columns is opened here: none dug under")
 	# 3. the clutter: a prop, dug under, gone, and not set out again
 	var prop: MeshInstance3D = null
 	for id2 in ts._box_mesh.keys():
@@ -3015,7 +3036,7 @@ func _run_crag_test() -> void:
 		var inst := 0
 		var vis := 0
 		for k2 in cgd._tiles:
-			for mmi in cgd._tiles[k2]["mms"]:
+			for mmi in cgd._tiles[k2]["mms"].values():
 				inst += (mmi as MultiMeshInstance3D).multimesh.instance_count
 				if (mmi as MultiMeshInstance3D).is_visible_in_tree():
 					vis += 1
@@ -3984,6 +4005,66 @@ func _run_shell_test() -> void:
 	if Obstacles.gone(id) and hits <= 1:
 		bad.append("one 105 brought the whole block down")
 	print("[shell] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --furntest
+## --furntest: a round goes through a room's furniture by what there is of it,
+## and not through a wall as thick as it stands. Pieces stood up in the open over
+## the town and shot at square on. --preset=cqb:foot --cqbtown=1 --furntest
+var _furn_test := false
+
+func tick_furn_test() -> void:
+	if not _furn_test or not is_instance_valid(world.cqb) or TownSet.live.is_empty():
+		return
+	_furn_test = false
+	_run_furn_test()
+
+func _run_furn_test() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var sh: BuildingShell = null
+	for t in TownSet.live:
+		for s in (t as TownSet).interiors():
+			sh = s
+	if sh == null:
+		print("[furn] RESULT: FAILED -- no opened building")
+		world.get_tree().quit()
+		return
+	var bad: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var parts: Array = []
+	var x := 0.0
+	# [the piece, how high up it is shot at, by what, whether it comes out]
+	for c: Array in [["bookcase", 1.1, "pistol", true], ["bookcase", 1.1, "carbine", true],
+			["wardrobe", 1.2, "carbine", true], ["filing", 0.7, "pistol", false], ["filing", 0.7, "carbine", true],
+			["dining", 0.3, "shotgun", true], ["sofa", 0.3, "makarov", false]]:
+		var pc: Dictionary = Furnish.piece(c[0], rng)
+		pc["full"] = float(Furnish.FULL[c[0]])
+		var foot := Vector3(x, 60.0, 0.0)
+		x += 6.0
+		Furnish._put(sh, parts, pc, foot, Vector3(0, 0, -1))
+		await world.get_tree().physics_frame
+		var at: Vector3 = sh.frame * (foot + Vector3(0.01, float(c[1]), 0.0))
+		var out: Vector3 = sh.frame.basis * Vector3(0, 0, 1)
+		var t: Tracer = Effects.bullet(world, at + out * 2.0, -out * 400.0, null, 30.0, 0, 1.0, 1.0, 0.0,
+			float(Firearm.PEN[c[2]]), c[2])
+		for k in 4:
+			await world.get_tree().physics_frame
+		var got: bool = is_instance_valid(t) and not t.is_queued_for_deletion() \
+			and t.global_position.distance_to(at) > 3.0
+		if is_instance_valid(t):
+			t.queue_free()
+		# and he still cannot walk through it
+		var stands: bool = Obstacles.hit(at, 0.0) >= 0
+		var ok: bool = got == bool(c[3]) and stands
+		print("[furn] a %s round into a %s, %.1f m up: %s, and it %s a man   %s" % [c[2], c[0], c[1],
+			"out of the far side" if got else "stops in it", "stops" if stands else "DOES NOT STOP", "ok" if ok else "WRONG"])
+		if not ok:
+			bad.append("%s into a %s" % [c[2], c[0]])
+	print("[furn] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
 	world.get_tree().quit()
 #endregion
 
@@ -5541,12 +5622,12 @@ func _tick_cqb_test(delta: float) -> void:
 			line_up[0]._pinned = 0.0
 			Sim._hit_tick = -1
 		# A stun grenade at his feet.
-		var bang := Firearm.Frag.new()
-		bang.flash = true
+		var bang := Grenade.new()
+		bang.kind = "flash"
 		world.add_child(bang)
 		bang.global_position = world.walker.global_position + Vector3(0, 0.2, -1.5)
 		bang._dazzle()
-		print("[cqb] flashbang at his feet: blind for %.1f s, %d to throw" % [world.walker.flash_left(), world.walker.flashes])
+		print("[cqb] flashbang at his feet: blind for %.1f s, %d to throw" % [world.walker.flash_left(), world.walker.lobs])
 		world.walker._flash_until = 0.0
 		print("[cqb] gunsmith: carbine with scope, grip and long magazine: fov %.0f, magazine %d, kick %.4f (stock %.4f)" % [
 			float(mk4["fov"]), int(mk4["mag"]), float(mk4["kick"]), float(Firearm.spec("carbine")["kick"])])
@@ -5740,7 +5821,7 @@ func _run_cqb_fix(dir: String) -> void:
 	# thrown from four metres out so as to cross the wall at the middle of
 	# the opening: 1.6 m up for the window, 1.1 for the door
 	for case in [["window", 2.8, 1.6], ["doorway", 7.2, 1.1]]:
-		var f := Firearm.Frag.new()
+		var f := Grenade.new()
 		f.fuse = 3.0
 		f.thrower = w
 		world.add_child(f)
@@ -5773,7 +5854,7 @@ func _run_cqb_fix(dir: String) -> void:
 		if not went:
 			bad.append("grenade bounced off the %s" % case[0])
 	# and one at the solid wall beside the window still comes back
-	var f2 := Firearm.Frag.new()
+	var f2 := Grenade.new()
 	f2.fuse = 3.0
 	world.add_child(f2)
 	f2.global_position = wall0 + Vector3(1.0, 1.5, 3.0)
@@ -6166,7 +6247,13 @@ func _run_doll_test() -> void:
 			boxes += 1
 		elif b.find_children("*", "MeshInstance3D", true, false).size() > 0:
 			dressed += 1
-	print("[doll] %d limbs drawn as him, %d as plain boxes; missing %s" % [dressed, boxes, str(doll.lost)])
+	if doll._far != null:
+		# looked at from further off than that he is one mesh, on all of them at once
+		var on: Node3D = doll._far._mi
+		if on.is_visible_in_tree() and on.global_position.distance_to((doll.bodies["pelvis"] as Node3D).global_position) < 0.05:
+			dressed = doll.bodies.size()
+	print("[doll] %d limbs drawn as him%s, %d as plain boxes; missing %s" % [dressed,
+		" (as one, from far off)" if doll._far != null else "", boxes, str(doll.lost)])
 	print("[doll] RESULT: %s" % ("ok" if boxes == 0 and dressed == doll.bodies.size()
 		and worst < 0.02 and rise < 0.1 and fastest < 7.0 and gap < 0.04 else "FAILED"))
 	world.get_tree().quit()
@@ -6285,18 +6372,811 @@ func _fl_bench() -> void:
 		if Obstacles.segment(a + Vector3(0, 1.4, 0), b + Vector3(0, 1.4, 0)) < 1.0:
 			segs += 1
 	var t2: int = Time.get_ticks_usec()
-	var biggest := 0
-	var total := 0
-	var cells := 0
-	for k in Obstacles._cells:
-		var n: int = (Obstacles._cells[k] as PackedInt32Array).size()
-		if absf(float(int(k / 16777216.0)) * Obstacles.CELL - ts.centre.x) < 140.0:
-			biggest = maxi(biggest, n)
-			total += n
-			cells += 1
-	print("[floors] bench: blocks %.2f us each (%d of 3000 blocked), segment %.1f us each (%d of 600 stopped); town cells %d, %.0f boxes a cell on average, %d at most" % [
-		float(t1 - t0) / 3000.0, hits, float(t2 - t1) / 600.0, segs, cells,
-		float(total) / maxf(1.0, float(cells)), biggest])
+	var filed: Vector3i = Obstacles.filed()
+	print("[floors] bench: blocks %.2f us each (%d of 3000 blocked), segment %.1f us each (%d of 600 stopped); %d squares, %.0f boxes in one on average, %d at most" % [
+		float(t1 - t0) / 3000.0, hits, float(t2 - t1) / 600.0, segs, filed.x,
+		float(filed.y) / maxf(1.0, float(filed.x)), filed.z])
+
+#region --lobtest
+## Smoke, fire, and the AI's own grenades (`Grenade`, `Soldier`): smoke hides what is
+## behind it and clears again; an incendiary burns who stands in it; a man who knows
+## where somebody is and cannot see him puts one over the wall; and a man with one at
+## his feet runs from it.
+## --preset=cqb:foot --cqbtown=1 --lobtest
+var _lb_test := false
+
+func tick_lob_test() -> void:
+	if not _lb_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_lb_test = false
+	_run_lob_test()
+
+func _lb_wait(secs: float) -> void:
+	await world.get_tree().create_timer(secs, true, true).timeout
+
+func _run_lob_test() -> void:
+	var bad: Array = []
+	var cq: CqbMatch = world.cqb
+	var w: Walker = world.walker
+	w.health = 1.0e6
+	var foe: Soldier = null
+	for sd in cq.soldiers.duplicate():
+		if foe == null and (sd as Soldier).team == 1:
+			foe = sd
+		else:
+			cq.forget_ghost(sd)
+			(sd as Soldier).queue_free()
+	foe.set_process(false)
+	await _lb_wait(0.5)
+	# a clear stretch of street: from here to there
+	var here := Vector3.INF
+	var there := Vector3.INF
+	for k in 72:
+		var a: float = TAU * float(k) / 72.0
+		var p: Vector3 = cq.free_near(w.global_position + Vector3(sin(a), 0.0, cos(a)) * 24.0)
+		if p != Vector3.INF and p.distance_to(w.global_position) > 20.0 \
+				and Firearm.can_see(w.global_position + Vector3(0, 0.5, 0), p + Vector3(0, 0.5, 0)) \
+				and Firearm.can_see(w.global_position + Vector3(0, 1.6, 0), p + Vector3(0, 1.6, 0)):
+			here = w.global_position
+			there = p
+			break
+	if here == Vector3.INF:
+		print("[lob] RESULT: SKIPPED -- no clear stretch of street here")
+		world.get_tree().quit()
+		return
+	# ---- smoke half way
+	var eye: Vector3 = here + Vector3(0, 1.6, 0)
+	var chest: Vector3 = there + Vector3(0, 1.1, 0)
+	var way: Vector3 = Grenade.arc(eye, here.lerp(there, 0.5), 19.0)
+	Grenade.throw(world, w, 0, "smoke", eye, way)
+	await _lb_wait(7.0)
+	var hid: bool = not Firearm.can_see(eye, chest)
+	var thick: float = SmokeScreen.thick_at(here.lerp(there, 0.5) + Vector3(0, 1.4, 0))
+	await _lb_wait(SmokePall.SPAN)
+	var clear: bool = Firearm.can_see(eye, chest)
+	print("[lob] smoke at %.0f m: hides what is behind it %s, in the middle of it the view is %.0f %% smoke, clear again after %.0f s %s" % [
+		here.distance_to(there) * 0.5, str(hid), thick * 100.0, SmokePall.SPAN, str(clear)])
+	if not hid or not clear or thick < 0.8:
+		bad.append("smoke")
+	# ---- fire under him
+	foe.global_position = there
+	foe.health = 100.0
+	Sim._hit_tick = -1
+	Grenade.throw(world, w, 0, "fire", eye, Grenade.arc(eye, there, 19.0))
+	var burnt := 0.0
+	for k in 80:
+		await _lb_wait(0.1)
+		if not is_instance_valid(foe) or not foe.alive:
+			break
+		burnt = 100.0 - foe.health
+	print("[lob] an incendiary at his feet: %s" % ("he is dead" if not is_instance_valid(foe) or not foe.alive
+		else "%.0f of his health gone" % burnt))
+	if is_instance_valid(foe) and foe.alive and burnt < 20.0:
+		bad.append("fire")
+	# ---- one over the wall: he knows where the player is, and there is something between
+	var men: Array = []
+	for t in 2:
+		cq._spawn(1, t)
+	await _lb_wait(0.2)
+	for sd in cq.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).team == 1 and (sd as Soldier).alive:
+			men.append(sd)
+	var thrower: Soldier = men[0]
+	var threw := false
+	var lay := INF
+	var tried := 0
+	var places: Array = _lb_places(cq, here)
+	# (and somewhere else again if he sees him after all and shoots instead)
+	for place: Array in places.slice(0, 5):
+		if not is_instance_valid(thrower) or not thrower.alive:
+			break
+		here = place[0]
+		tried += 1
+		w.global_position = here
+		w.vel = Vector3.ZERO
+		# the other one out of the way: nobody throws at where one of his own is
+		(men[1] as Soldier).global_position = cq.free_near(here + (here - (place[1] as Vector3)).normalized() * 40.0)
+		thrower.global_position = place[1]
+		thrower.state = Soldier.HUNT
+		thrower.target = null
+		thrower._seen_at = here
+		thrower._seen_t = 0.6
+		cq._next_throw[1] = {"frag": 0.0}
+		for k in 90:
+			await _lb_wait(0.05)
+			for g in world.get_tree().get_nodes_in_group(&"grenades"):
+				threw = true
+				lay = (g as Grenade).global_position.distance_to(here)
+		if threw:
+			break
+	print("[lob] a man he knows of and cannot see: %s" % (
+		"threw one at him from the place %d of %d, which went off %.1f m from him" % [tried, places.size(), lay] if threw
+		else "threw NOTHING from %d places" % tried))
+	if tried == 0:
+		bad.append("nowhere to throw from")
+	elif not threw or lay > Grenade.RADIUS:
+		bad.append("he did not throw")
+	# ---- one at his feet
+	var runner: Soldier = men[1]
+	runner.global_position = there
+	runner.skill = 3.0
+	runner.target = null
+	await _lb_wait(0.3)
+	var g2 := Grenade.new()
+	g2.team = 0
+	world.add_child(g2)
+	g2.global_position = runner.global_position + Vector3(1.0, 0.1, 0.0)
+	var at: Vector3 = g2.global_position
+	var off := 0.0
+	for k in 27:
+		await _lb_wait(0.1)
+		if is_instance_valid(runner):
+			off = runner.global_position.distance_to(at)
+	print("[lob] one at his feet: %.1f m from it as it goes off" % off)
+	if off < 4.0:
+		bad.append("he did not run")
+	print("[lob] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+## Where a man could throw one over something at another he cannot see any of: pairs of
+## [where the one it is thrown at stands, where he does], looked for round `from` and then
+## further and further off, for the middle of a crossroads has nothing to hide behind.
+func _lb_places(cq: CqbMatch, from: Vector3) -> Array:
+	var out: Array = []
+	for step in 60:
+		var turn: float = float(step) * 2.4
+		var at: Vector3 = from if step == 0 else cq.free_near(
+			from + Vector3(sin(turn), 0.0, cos(turn)) * 7.0 * sqrt(float(step)))
+		if at == Vector3.INF:
+			continue
+		for k in 48:
+			var a: float = TAU * float(k) / 48.0
+			var p: Vector3 = cq.free_near(at + Vector3(sin(a), 0.0, cos(a)) * (15.0 + 4.0 * float(k % 4)))
+			var gap: float = p.distance_to(at) if p != Vector3.INF else 0.0
+			if gap < Soldier.FRAG_NEAR + 2.0 or gap > Soldier.FRAG_FAR - 4.0:
+				continue
+			var eye: Vector3 = p + Vector3(0, 1.6, 0)
+			if Firearm.can_see(eye, at + Vector3(0, 1.1, 0)) or Firearm.can_see(eye, at + Vector3(0, 1.7, 0)) \
+					or Grenade.arc(p + Vector3(0, 1.75, 0), at, Soldier.THROW_FAST) == Vector3.ZERO:
+				continue
+			out.append([at, p])
+			break
+		if out.size() >= 5:
+			break
+	return out
+#endregion
+
+#region --javelintest
+## A man's missile for armour, and what armour has against it (`TankKiller`, `TankSmoke`):
+## it locks, goes down through the roof or straight into the side as it is set, and misses
+## a tank that has put its smoke up; the two corner panels of a vehicle, each with its own
+## key (`DriverPanels`); the radar of one that shoots at aircraft (`TankRadar`); and a kit
+## kept before there was a Javelin.
+## --preset=free:f16 --javelintest
+var _jv_test := false
+
+func tick_javelin_test() -> void:
+	if not _jv_test or world.booting or not is_instance_valid(world.player):
+		return
+	_jv_test = false
+	_run_javelin_test()
+
+func _jv_put(kind: String, at: Vector3, yaw: float, side: int) -> Tank:
+	var t := Tank.new()
+	t.setup(side, kind)
+	world.add_child(t)
+	t.global_transform = Tank.ground_pose(at, yaw, t.rest_height())
+	t.dismount_requested.connect(world.crew.leave_tank)
+	t.reset_physics_interpolation()
+	return t
+
+## Somewhere `r` from `from` that can be seen from there, and not where the last was: what
+## is left of one tank is in the way of the next.
+var _jv_way := 0
+
+func _jv_open(from: Vector3, r: float) -> Vector3:
+	for k in 72:
+		_jv_way += 1
+		var a: float = TAU * float(_jv_way) / 72.0
+		var p: Vector3 = from + Vector3(sin(a), 0.0, cos(a)) * r
+		p.y = Sim.height_at(p.x, p.z)
+		if Firearm.can_see(from, p + Vector3(0, 1.6, 0)) and Sim.line_of_sight(from, p + Vector3(0, 1.6, 0)):
+			_jv_way += 3
+			return p
+	return Vector3.INF
+
+## The sights held on it until it is locked, for so long at most: how long that took.
+func _jv_lock(t: Tank, most: float) -> float:
+	var w: Walker = world.walker
+	w.hold_ads = true
+	for k in roundi(most * Engine.physics_ticks_per_second):
+		var to: Vector3 = t.global_position + Vector3(0, 1.4, 0) - w.cam.global_position
+		w.yaw = atan2(-to.x, -to.z)
+		w.pitch = atan2(to.y, Vector2(to.x, to.z).length())
+		await world.get_tree().physics_frame
+		if w.lock_target == t and w.lock_t >= w.lock_time():
+			return float(k) / Engine.physics_ticks_per_second
+	return INF
+
+## Pulled, with one in the tube. What it took off the tank.
+func _jv_fire(t: Tank, smoke_after := -1.0) -> float:
+	var had: float = t.health
+	Input.action_press(&"foot_fire")
+	for k in 4:
+		await world.get_tree().physics_frame
+	Input.action_release(&"foot_fire")
+	if smoke_after >= 0.0:
+		await _lb_wait(smoke_after)
+		t.smoke.pop()
+	await _lb_wait(7.5)
+	world.walker.ammo = 1
+	world.walker.reloading = 0.0
+	return had - t.health
+
+func _jv_key(k: Key) -> void:
+	var e := InputEventKey.new()
+	e.physical_keycode = k
+	e.pressed = true
+	world.controls.shell_input(e)
+
+func _run_javelin_test() -> void:
+	var bad: Array = []
+	if world.boarding:
+		world.crew.end_boarding()
+	var home: Vector3 = world.player.global_position + Vector3(0, 0, -160.0)
+	home.y = Sim.height_at(home.x, home.z)
+	world.crew.spawn_walker(home)
+	# (out of the seat: the aeroplane he left would have taken the T key)
+	world.player.active = false
+	await _lb_wait(1.0)
+	var w: Walker = world.walker
+	w.health = 1.0e6
+	w.apply_class(Firearm.CLASSES[-1])
+	w._take_up(Firearm.index_of("javelin"), false)
+	await _lb_wait(0.5)
+	var at: Vector3 = _jv_open(w.cam.global_position, 520.0)
+	if at == Vector3.INF:
+		print("[javelin] RESULT: SKIPPED -- nowhere open to put a tank")
+		world.get_tree().quit()
+		return
+	# over the top, at one with nothing to throw
+	var t: Tank = _jv_put("m1a2", at, 0.6, 1)
+	t.smoke.fitted = false
+	await _lb_wait(0.4)
+	var took: float = await _jv_lock(t, 6.0)
+	var hurt: float = await _jv_fire(t)
+	print("[javelin] top attack: locked after %.1f s, took %.0f of 300" % [took, hurt])
+	if took > w.lock_time() + 0.6 or hurt < 300.0:
+		bad.append("top attack")
+	t.queue_free()
+	# straight in
+	t = _jv_put("m1a2", _jv_open(w.cam.global_position, 520.0), 0.6, 1)
+	t.smoke.fitted = false
+	Sim._taps[&"fire_mode"] = Time.get_ticks_msec()
+	await _lb_wait(0.4)
+	took = await _jv_lock(t, 6.0)
+	hurt = await _jv_fire(t)
+	print("[javelin] direct (%s): locked after %.1f s, took %.0f" % [w.mode_now(), took, hurt])
+	if w.mode_now() != "direct" or hurt < 150.0 or hurt >= 300.0:
+		bad.append("direct")
+	# the same tank, with its smoke; both ways
+	for way: String in ["direct", "top"]:
+		t.health = 300.0
+		t.smoke.fitted = true
+		t.smoke.loaded = 2
+		if w.mode_now() != way:
+			Sim._taps[&"fire_mode"] = Time.get_ticks_msec()
+		await _jv_lock(t, 40.0)
+		hurt = await _jv_fire(t, 0.8)
+		print("[javelin] %s, into its smoke: took %.0f, %d salvo left" % [w.mode_now(), hurt, t.smoke.loaded])
+		if hurt > 60.0 or t.smoke.loaded != 1:
+			bad.append("smoke against " + way)
+		if way == "direct":
+			var blind: float = await _jv_lock(t, 2.6)
+			print("[javelin] looked at through that: %s" % ("no lock" if blind == INF else "locked"))
+			if blind != INF:
+				bad.append("locked through smoke")
+	t.queue_free()
+	# the panels: each key its own corner, in a car, a tank and one with a radar
+	var kept: Dictionary = Sim.driver_panels.duplicate(true)
+	var car := ""
+	for id: String in VehicleSpec.KINDS:
+		if car == "" and VehicleSpec.KINDS[id].get("civil", false):
+			car = id
+	for id: String in [car, "m1a2", "gepard"]:
+		Sim.driver_panels.clear()
+		var v: Tank = _jv_put(id, home + Vector3(12, 0, 0), 0.0, 0)
+		await _lb_wait(0.2)
+		world.crew.board(v)
+		await _lb_wait(0.4)
+		var was: Array = [DriverPanels.shown(v, 0), DriverPanels.shown(v, 1)]
+		_jv_key(KEY_BRACKETRIGHT)
+		var right: Array = [DriverPanels.shown(v, 0), DriverPanels.shown(v, 1)]
+		_jv_key(KEY_BRACKETLEFT)
+		var left: Array = [DriverPanels.shown(v, 0), DriverPanels.shown(v, 1)]
+		print("[javelin] panels of the %s: %s, ] %s, [ %s" % [id, was, right, left])
+		if right[0] != was[0] or right[1] == was[1] or left[0] == right[0] or left[1] != right[1]:
+			bad.append("the panels of the %s" % id)
+		if id == "gepard":
+			await _jv_radar(v, bad)
+		world.crew.leave_tank()
+		await _lb_wait(0.3)
+		v.queue_free()
+	Sim.driver_panels = kept
+	# what somebody carried in the zombies before there was one of these
+	var kit := {"slots": [0], "slot": 0, "rounds": [], "spare": [], "health": 90.0}
+	for i in Firearm.KIT.size() - 1:
+		kit["rounds"].append(i)
+		kit["spare"].append(i)
+	var land := ZombieLand.new()
+	if not land._kit_ok(kit) or kit["rounds"].size() != Firearm.KIT.size() or kit["rounds"][3] != 3 \
+			or kit["spare"][-1] != 0:
+		bad.append("an older kit")
+	land.free()
+	print("[javelin] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+## Two of theirs up: it follows one, and T the other.
+func _jv_radar(v: Tank, bad: Array) -> void:
+	for p: Vector3 in [Vector3(-900, 650, -2600), Vector3(2200, 900, -2500)]:
+		var foe := AIPlane.new()
+		foe.setup("f16" if p.x < 0.0 else "c130")
+		foe.team = 1
+		foe.role = "transport"
+		var way := Vector3(1.0 if p.x < 0.0 else -1.0, 0.0, 0.0)
+		foe.route = PackedVector3Array([v.global_position + p + way * 30000.0])
+		world.add_child(foe)
+		foe.global_transform = Transform3D(Basis.looking_at(way, Vector3.UP), v.global_position + p)
+		foe.linear_velocity = way * 150.0
+		foe.reset_physics_interpolation()
+	await _lb_wait(1.5)
+	var one: Node3D = v.radar.mark
+	Sim._taps[&"cycle_target"] = Time.get_ticks_msec()
+	await _lb_wait(0.4)
+	var two: Node3D = v.radar.mark
+	print("[javelin] radar: following %s, T: %s, of %d" % [Sim.label_of(one) if one != null else "nothing",
+		Sim.label_of(two) if two != null else "nothing", v.radar.contacts().size()])
+	if one == null or two == null or one == two:
+		bad.append("the radar")
+#endregion
+
+#region --aitest
+## How a man of the AI fights: somebody he knows of behind a wall he comes round to and
+## shoots, and puts nothing into the wall; with three in plain view he stays on one; with
+## an empty rifle he uses his pistol, and with nothing left for the rifle fetches another
+## off the ground; and a sentry gun and a dog of the other side's he can shoot like
+## anything else.
+## --preset=cqb:foot --cqbtown=1 --aitest
+var _ai_test := false
+## His rounds: [all of them, those with something between his barrel and his mark, those
+## from a hand gun].
+var _ai_shots := [0, 0, 0]
+
+func tick_ai_test() -> void:
+	if not _ai_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_ai_test = false
+	_run_ai_test()
+
+func _ai_watch(who: Soldier) -> void:
+	_ai_shots = [0, 0, 0]
+	Effects.round_watch = func(shot: Node3D, by: Node) -> void:
+		if by != who or not is_instance_valid(who):
+			return
+		_ai_shots[0] += 1
+		if who.state == Soldier.FIGHT and Furnish.segment(shot.global_position, who._mark()) < 1.0:
+			_ai_shots[1] += 1
+		if who.gun.get("hand", false):
+			_ai_shots[2] += 1
+
+## A man of the other side who stands there and takes it.
+func _ai_dummy(cq: CqbMatch, at: Vector3) -> Soldier:
+	cq._spawn(1, 0)
+	var d: Soldier = cq.soldiers.back()
+	d.global_position = at
+	d.health = 1.0e6
+	d.set_process(false)
+	return d
+
+func _ai_gone(cq: CqbMatch, who: Node) -> void:
+	if who is Soldier:
+		cq.forget_ghost(who)
+	who.queue_free()
+
+## Places in plain view of a man at `from`, one in each of eight ways round him at most.
+func _ai_open(cq: CqbMatch, from: Vector3, near: float, far: float) -> Array:
+	var out: Array = []
+	for w8 in 8:
+		for k in 12:
+			var a: float = TAU * (float(w8) + float(k % 4) * 0.25) / 8.0
+			var p: Vector3 = cq.free_near(from + Vector3(sin(a), 0.0, cos(a)) * lerpf(near, far, float(k) / 11.0))
+			if p == Vector3.INF or p.distance_to(from) < near * 0.8 or p.distance_to(from) > far * 1.2:
+				continue
+			if Firearm.can_see(from + Vector3(0, 1.6, 0), p + Vector3(0, 0.4, 0)) \
+					and Firearm.can_see(from + Vector3(0, 1.1, 0), p + Vector3(0, 1.1, 0)):
+				out.append(p)
+				break
+	return out
+
+## The rifle in his hands and everything full, stood at `at` with his eyes open and nobody
+## in mind.
+func _ai_fresh(man: Soldier, at: Vector3) -> void:
+	if man.side_out:
+		man._swap()
+	man.rearm()
+	man.global_position = at
+	man.health = 100.0
+	man._let_him_go()
+	man.state = Soldier.ROAM
+	man._goal = Vector3.INF
+	man._seen_t = 99.0
+	man._alert = 8.0
+
+func _run_ai_test() -> void:
+	var bad: Array = []
+	var cq: CqbMatch = world.cqb
+	(world.walker as Walker).health = 1.0e6
+	cq.set_away(true)
+	cq.set_physics_process(false)
+	for sd in cq.soldiers.duplicate():
+		_ai_gone(cq, sd)
+	await _lb_wait(0.3)
+	cq._spawn(0, 1)
+	var man: Soldier = cq.soldiers.back()
+	man.skill = 1.2
+	# ---- behind something
+	var came := 0
+	var fired := 0
+	var blocked := 0
+	var places: Array = _lb_places(cq, Vector3(cq.centre.x, 0.0, cq.centre.y))
+	for place: Array in places.slice(0, 3):
+		var foe: Soldier = _ai_dummy(cq, place[0])
+		man.global_position = place[1]
+		man.health = 100.0
+		man.rearm()
+		man.frags = 0
+		man.target = null
+		man.state = Soldier.HUNT
+		man._goal = Vector3.INF
+		man._hunt_at = Vector3.INF
+		man._seen_at = place[0]
+		man._seen_t = 0.3
+		_ai_watch(man)
+		var t := 0.0
+		while t < 25.0 and foe.health > 1.0e6 - 60.0:
+			await _lb_wait(0.1)
+			t += 0.1
+		print("[ai] somebody behind something %.0f m off: %s after %.1f s; %d rounds, %d of them with something in the way" % [
+			(place[0] as Vector3).distance_to(place[1]), "hit" if t < 25.0 else "NOT hit", t, _ai_shots[0], _ai_shots[1]])
+		came += 1 if t < 25.0 else 0
+		fired += int(_ai_shots[0])
+		blocked += int(_ai_shots[1])
+		_ai_gone(cq, foe)
+		await _lb_wait(0.2)
+	if places.is_empty() or came < mini(places.size(), 3) - 1:
+		bad.append("he does not come round to where he can shoot")
+	if blocked * 20 > fired:
+		bad.append("%d of %d rounds at something in the way" % [blocked, fired])
+	# ---- three of them, and he stays on one
+	var here: Vector3 = Vector3.INF
+	var open: Array = []
+	for step in 80:
+		var p: Vector3 = cq.free_near(Vector3(cq.centre.x, 0.0, cq.centre.y)
+			+ Vector3(sin(step * 2.4), 0.0, cos(step * 2.4)) * 8.0 * sqrt(float(step)))
+		if p == Vector3.INF:
+			continue
+		var o: Array = _ai_open(cq, p, 14.0, 24.0)
+		if o.size() > open.size():
+			open = o
+			here = p
+		if open.size() >= 3:
+			break
+	if open.size() < 3:
+		print("[ai] RESULT: SKIPPED -- nowhere open enough")
+		world.get_tree().quit()
+		return
+	var three: Array = []
+	for k in 3:
+		three.append(_ai_dummy(cq, open[k]))
+	_ai_fresh(man, here)
+	_ai_watch(man)
+	var on: Node3D = null
+	var turned := 0
+	var with_one := 0.0
+	for k in 80:
+		await _lb_wait(0.1)
+		if man.target != null:
+			with_one += 0.1
+			turned += 1 if on != null and man.target != on else 0
+			on = man.target
+	print("[ai] three in plain view for 8 s: on one of them for %.1f s, turned to another %d times, %d rounds" % [
+		with_one, turned, _ai_shots[0]])
+	if turned > 3 or with_one < 5.0 or _ai_shots[0] < 5:
+		bad.append("he does not stay on one")
+	for sd in three.slice(1):
+		_ai_gone(cq, sd)
+	# ---- nothing in the rifle, and somebody there
+	var one: Soldier = three[0]
+	_ai_fresh(man, here)
+	man._rounds = 0
+	man._spare = 0
+	_ai_watch(man)
+	await _lb_wait(6.0)
+	print("[ai] rifle empty, somebody %.0f m off: %s, %d rounds from it" % [here.distance_to(open[0]),
+		"his pistol out" if man.side_out else "STILL holding the rifle", _ai_shots[2]])
+	if not man.side_out or _ai_shots[2] < 3:
+		bad.append("he does not use his pistol")
+	# ---- that empty too, and rounds for the rifle after all
+	_ai_fresh(man, here)
+	man._swap()
+	man._rounds = 0
+	man._spare = 0
+	_ai_watch(man)
+	await _lb_wait(6.0)
+	print("[ai] pistol empty, somebody %.0f m off: %s, %d rounds from the rifle" % [here.distance_to(open[0]),
+		"STILL holding the pistol" if man.side_out else "his rifle up again", _ai_shots[0] - _ai_shots[2]])
+	if man.side_out or _ai_shots[0] - _ai_shots[2] < 3:
+		bad.append("he does not go back to his rifle")
+	# ---- and a rifle on the ground
+	_ai_gone(cq, one)
+	await _lb_wait(0.2)
+	_ai_fresh(man, here)
+	man._rounds = 0
+	man._spare = 0
+	Firearm.drop(world, "dmr", 10, open[1])
+	var got := 0.0
+	while got < 20.0 and man.kit != "dmr":
+		await _lb_wait(0.1)
+		got += 0.1
+	print("[ai] a rifle on the ground %.0f m off: %s after %.1f s, with %d rounds for it" % [here.distance_to(open[1]),
+		"his" if man.kit == "dmr" else "NOT taken", got, man._rounds + man._spare])
+	await _lb_wait(0.5)
+	if man.kit != "dmr" or man.side_out or String(man.body.gun["id"]) != "dmr":
+		bad.append("he does not pick up a rifle")
+	# ---- a sentry gun, and a dog
+	for which in ["sentry", "dog"]:
+		var it: Node3D = SentryTurret.new()
+		if which == "dog":
+			it.free()
+			it = AttackDog.new()
+		it.set("team", 1)
+		it.set("arena", cq)
+		world.add_child(it)
+		it.global_position = open[2]
+		it.set_physics_process(false)
+		_ai_fresh(man, here)
+		var t2 := 0.0
+		while t2 < 20.0 and bool(it.call("is_alive")):
+			await _lb_wait(0.1)
+			t2 += 0.1
+		print("[ai] a %s of theirs %.0f m off: %s after %.1f s" % [which, here.distance_to(open[2]),
+			"done for" if not is_instance_valid(it) or not bool(it.call("is_alive")) else "STILL THERE", t2])
+		if is_instance_valid(it) and bool(it.call("is_alive")):
+			bad.append("a %s cannot be shot" % which)
+		if is_instance_valid(it):
+			it.queue_free()
+	print("[ai] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+
+#region --pointstest
+## The three points of a street fight: where they are, how one changes hands, that both
+## sides' men go and take them, that they pay, and that the match ends on them.
+## --preset=cqb:foot --cqbtown=1 --points=6 --pointstest
+var _pt_test := false
+
+func tick_points_test() -> void:
+	if not _pt_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_pt_test = false
+	_run_points_test()
+
+## `z` with `ours` and `theirs` standing in it for `secs`.
+func _pt_stand(z: CaptureZone, ours: int, theirs: int, secs: float) -> void:
+	var who: Array = []
+	for i in ours + theirs:
+		who.append([z.global_position + Vector3(float(i), 0.0, 0.0), 0 if i < ours else 1])
+	for i in roundi(secs * 5.0):
+		z.tick(0.2, who)
+
+func _run_points_test() -> void:
+	var bad: Array = []
+	var cq: CqbMatch = world.cqb
+	var md: GameMode = world.mode
+	(world.walker as Walker).health = 1.0e6
+	if md.zones.size() != 3:
+		bad.append("%d points in the town, not three" % md.zones.size())
+	for z in md.zones:
+		var at: Vector3 = z.global_position
+		print("[points] %s at %.0f, %.0f from the middle of town: %d%% of the ground round it open, height %.2f" % [z.label,
+			at.x - cq.centre.x, at.z - cq.centre.y, int(cq._room(cq._cell(at)) * 100.0),
+			at.y - Sim.height_at(at.x, at.z)])
+		if cq._room(cq._cell(at)) < 0.5:
+			bad.append("point %s has no room round it" % z.label)
+	# one of them by itself, and who holds it when
+	var one := CaptureZone.new()
+	one.street = true
+	world.add_child(one)
+	one.build("T", Vector3(cq.centre.x, 0.0, cq.centre.y), GameMode.POINT_SIZE, CaptureZone.NEUTRAL, false)
+	var said := PackedStringArray()
+	var step := func(what: String, ours: int, theirs: int, secs: float, want: int) -> void:
+		_pt_stand(one, ours, theirs, secs)
+		said.append("%s: %s %.2f" % [what, ["nobody's", "ours", "theirs"][one.owner_team + 1], one.progress])
+		if one.owner_team != want:
+			bad.append("%s and it is %s" % [what, ["nobody's", "ours", "theirs"][one.owner_team + 1]])
+	step.call("one of us 10 s", 1, 0, 10.0, 0)
+	step.call("one of them 5 s", 0, 1, 5.0, 0)
+	step.call("both 10 s", 1, 1, 10.0, 0)
+	step.call("left alone 20 s", 0, 0, 20.0, 0)
+	if one.progress < 0.99:
+		bad.append("left alone it did not go back up for us")
+	step.call("three of them 4 s", 0, 3, 4.0, CaptureZone.NEUTRAL)
+	step.call("three of them 4 s more", 0, 3, 4.0, 1)
+	print("[points] %s" % "; ".join(said))
+	one.queue_free()
+	# and the match, as it is fought
+	var held := {0: false, 1: false}
+	var t := 0.0
+	while t < 150.0 and md.running:
+		await world.get_tree().create_timer(0.5).timeout
+		t += 0.5
+		for z in md.zones:
+			if z.owner_team in [0, 1]:
+				held[z.owner_team] = true
+	print("[points] %.0f s of it: we have held one %s, they have %s; %d to %d (to %d), %s" % [t, held[0], held[1],
+		int(md.tickets[0]), int(md.tickets[1]), md.point_goal, md.result])
+	if not held[0] or not held[1]:
+		bad.append("a side took none of them")
+	if md.running or not md.result.contains("POINTS"):
+		bad.append("the match did not end on points")
+	print("[points] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+
+#region --marktest
+## Pointing things out (`Marks`): a tap of the key on a place marks the place, on
+## one of theirs him, and his side hears of it; held, the fire team goes there and
+## says so, and shown the ground at the player's feet it comes back. And a man
+## dropped by somebody else while he is marked counts for whoever marked him.
+## --preset=cqb:foot --cqbtown=1 --marktest
+var _mk_test := false
+
+func tick_mark_test() -> void:
+	if not _mk_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_mk_test = false
+	_run_mark_test()
+
+## Look at `at`, and the key down for `secs`.
+func _mk_key(at: Vector3, secs: float) -> void:
+	var w: Walker = world.walker
+	var to: Vector3 = at - w.cam.global_position
+	w.yaw = atan2(-to.x, -to.z)
+	w.pitch = atan2(to.y, Vector2(to.x, to.z).length())
+	for k in 4:
+		await world.get_tree().physics_frame
+	Input.action_press(&"mark")
+	for k in maxi(roundi(secs * Engine.physics_ticks_per_second), 1):
+		await world.get_tree().physics_frame
+	Input.action_release(&"mark")
+	for k in 3:
+		await world.get_tree().physics_frame
+
+func _mk_of(kind: int) -> Marks.Mark:
+	for m in Marks.all:
+		if m.kind == kind:
+			return m
+	return null
+
+## The furthest any of the player's fire team is from `at`, once they are all
+## within `near` of it or `secs` have gone by.
+func _mk_wait(at: Vector3, near: float, secs: float) -> float:
+	var far := INF
+	for k in roundi(secs * 10.0):
+		far = 0.0
+		for sd in world.cqb.friends_of(0):
+			if sd is Soldier and (sd as Soldier).is_alive() and world.cqb.fireteam_of(sd) == 0:
+				far = maxf(far, (sd as Soldier).global_position.distance_to(at))
+		if far < near:
+			break
+		await world.get_tree().create_timer(0.1).timeout
+	return far
+
+func _run_mark_test() -> void:
+	var bad: Array = []
+	var cq: CqbMatch = world.cqb
+	var w: Walker = world.walker
+	w.health = 1.0e6
+	# one of theirs, standing in the open, and nobody else to interrupt
+	var foe: Soldier = null
+	for sd in cq.soldiers.duplicate():
+		if (sd as Soldier).team == 1:
+			if foe == null:
+				foe = sd
+			else:
+				cq.forget_ghost(sd)
+				(sd as Soldier).queue_free()
+	foe.set_process(false)
+	for k in 60:
+		await world.get_tree().physics_frame
+	# somewhere down the street with a clear view of it
+	var eye: Vector3 = w.cam.global_position
+	var spots: Array = []
+	for k in 72:
+		for r: float in [45.0, 35.0, 25.0]:
+			var a: float = TAU * float(k) / 72.0
+			var p: Vector3 = cq.free_near(w.global_position + Vector3(sin(a) * r, 0.0, cos(a) * r))
+			if p != Vector3.INF and p.distance_to(w.global_position) > 20.0 \
+					and Firearm.can_see(eye, p + Vector3(0.0, 0.1, 0.0)) and Firearm.can_see(eye, p + Vector3(0.0, 1.6, 0.0)):
+				spots.append(p)
+	if spots.size() < 2:
+		print("[mark] RESULT: SKIPPED -- nowhere to be seen from here")
+		world.get_tree().quit()
+		return
+	var here: Vector3 = spots[0]
+	var there: Vector3 = spots[floori(spots.size() * 0.5)]
+	foe.global_position = there
+	# a place
+	await _mk_key(here, 0.05)
+	var m: Marks.Mark = _mk_of(Marks.PLACE)
+	print("[mark] a place %.0f m off: %s" % [here.distance_to(eye),
+		"marked %.2f m from it" % m.at.distance_to(here) if m != null else "NOT marked"])
+	if m == null or m.at.distance_to(here) > 1.5:
+		bad.append("the place is not where he looked")
+	# one of theirs, and not quite in the middle of the view
+	cq._contacts[0] = []
+	await _mk_key(there + Vector3(0.0, 1.1, 0.0) + Vector3(0.5, 0.2, 0.5), 0.05)
+	m = _mk_of(Marks.FOE)
+	print("[mark] one of theirs %.0f m off: %s; his side has heard of %d" % [there.distance_to(eye),
+		"marked" if m != null and m.on == foe else "NOT marked", (cq._contacts[0] as Array).size()])
+	if m == null or m.on != foe:
+		bad.append("the man was not marked")
+	elif (cq._contacts[0] as Array).is_empty():
+		bad.append("his side did not hear of him")
+	# an order, with nobody about to be shot at on the way
+	foe.global_position = there - Vector3(0.0, 400.0, 0.0)
+	Marks.all.clear()
+	await _mk_key(here, 0.6)
+	m = _mk_of(Marks.ORDER)
+	var far: float = await _mk_wait(here, 9.0, 45.0)
+	var said := false
+	for k in 150:
+		said = bool((cq.sent[0] as Dictionary).get(0, [0, 0, false])[2])
+		if said:
+			break
+		await world.get_tree().create_timer(0.1).timeout
+	print("[mark] the fire team sent there: %s; the furthest of them %.1f m from it; said so: %s" % [
+		"yes" if m != null else "NO", far, str(said)])
+	if m == null or far > 9.0 or not said:
+		bad.append("the fire team did not go")
+	# and back
+	await _mk_key(w.global_position - w.global_transform.basis.z * 1.5, 0.6)
+	far = await _mk_wait(w.global_position, 16.0, 45.0)
+	print("[mark] called back: %s; the furthest of them %.1f m off" % [
+		"yes" if _mk_of(Marks.ORDER) == null and (cq.sent[0] as Dictionary).is_empty() else "NO", far])
+	if far > 16.0 or _mk_of(Marks.ORDER) != null:
+		bad.append("the fire team did not come back")
+	# somebody else's shot at a man he has marked
+	foe.global_position = there
+	for sd in cq.friends_of(0):
+		if sd is Soldier:
+			(sd as Soldier).set_process(false)
+	await _mk_key(there + Vector3(0.0, 1.1, 0.0), 0.05)
+	var was: int = Sim.score
+	var other: Node = null
+	for sd in cq.friends_of(0):
+		if sd is Soldier:
+			other = sd
+	foe.take_hit(1.0e5, other)
+	print("[mark] he is dropped by somebody else: %+d; marks of him left %s" % [Sim.score - was,
+		"some" if _mk_of(Marks.FOE) != null and _mk_of(Marks.FOE).on != null and _mk_of(Marks.FOE).on.is_alive() else "none"])
+	if Sim.score - was != 25:
+		bad.append("the mark did not count")
+	print("[mark] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
 
 #region flinch
 ## --flinchtest (--flinchshot=DIR, windowed): a man hit by a round is thrown
@@ -7215,7 +8095,8 @@ func _run_ride_death() -> void:
 #region glass
 ## --glasstest: windows are shot out -- a car's screen and its side windows,
 ## a lorry's, and the windows of the floors over the ground floor -- and no
-## window upstairs has a wall inside standing across it.
+## window upstairs has a wall inside standing across it. And a window goes with
+## the wall it is set in, when that is what is shot away.
 var _glass_test := false
 
 func tick_glass_test() -> void:
@@ -7247,6 +8128,21 @@ func _gt_shoot(p: Array) -> bool:
 		await world.get_tree().physics_frame
 	return not is_instance_valid(node) or (node as Node).is_queued_for_deletion()
 
+## Shoot the wall beside window `p` away and leave the glass alone; did it go too?
+func _gt_wall(p: Array) -> bool:
+	var node: Node = p[Glass.NODE]
+	var beside: Vector3 = (p[Glass.MID] as Vector3) + (p[Glass.ALONG] as Vector3) * (float(p[Glass.HALF_W]) + 0.12)
+	for k in 30:
+		var id: int = Obstacles.hit(beside)
+		if id < 0:
+			break
+		BuildingShell.chip(id, beside, -_gt_out(p), 60.0)
+	if Obstacles.hit(beside) >= 0:
+		return false
+	await world.get_tree().physics_frame
+	await world.get_tree().physics_frame
+	return not is_instance_valid(node) or node.is_queued_for_deletion()
+
 ## Pane `p`'s normal, turned out of what it is in: away from the middle of
 ## the vehicle, or of the building.
 func _gt_out(p: Array) -> Vector3:
@@ -7268,12 +8164,12 @@ func _run_glass_test() -> void:
 	var cars: Array = []
 	var lorries: Array = []
 	var upstairs: Array = []
-	var ground := 0
-	for p in TownSet.panes:
+	var ground: Array = []
+	for p in Glass.all():
 		if not is_instance_valid(p[0]):
 			continue
 		var par: Node = (p[0] as Node).get_parent()
-		if (p as Array).size() > 6:
+		if (p[Glass.NODE] as Node).has_meta("pane"):
 			# a car's has six or so; its first is the screen
 			var m: Mesh = (par as MeshInstance3D).mesh
 			if m != null and m.get_surface_count() > 1:
@@ -7283,9 +8179,9 @@ func _run_glass_test() -> void:
 		elif par.name == "Storey":
 			upstairs.append(p)
 		else:
-			ground += 1
+			ground.append(p)
 	print("[glass] panes: %d in cars, %d in lorries and buses, %d on the ground floors, %d upstairs" % [
-		cars.size(), lorries.size(), ground, upstairs.size()])
+		cars.size(), lorries.size(), ground.size(), upstairs.size()])
 	if cars.is_empty():
 		bad.append("no glass in any car")
 	if upstairs.is_empty():
@@ -7341,6 +8237,12 @@ func _run_glass_test() -> void:
 			(shot[1][1] as Vector3).z), "broke" if ok else "STILL THERE"])
 		if not ok:
 			bad.append("%s not broken" % shot[0])
+	for shot in [["on the ground floor", ground], ["upstairs", upstairs]]:
+		var some: Array = (shot[1] as Array).filter(func(p: Array) -> bool: return is_instance_valid(p[Glass.NODE]))
+		var went: bool = not some.is_empty() and await _gt_wall(some[some.size() >> 1])
+		print("[glass] the wall beside a window %s shot away: the window %s" % [shot[0], "went with it" if went else "IS STILL THERE"])
+		if not went:
+			bad.append("a window %s stayed without its wall" % shot[0])
 	world.obstacles.unpin()
 	print("[glass] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad.slice(0, 6))))
 	world.get_tree().quit()
@@ -7451,7 +8353,7 @@ func _crash_drive(rc: Race) -> void:
 		most = maxf(most, dv)
 	var fx := 0
 	for ch in tk.get_children():
-		if ch is GPUParticles3D and (ch as GPUParticles3D).emitting:
+		if ch is Puffs and (ch as Puffs).emitting:
 			fx += 1
 	print("[crash] house at %s, %.0f m off: knocks %s" % [str(c0.round()), best_d, str(tk.crash_log)])
 	print("[crash] %.0f kg: %d bays broken in, %.1f m past the wall's line" % [tk.mass,
@@ -8101,7 +9003,7 @@ func _tanker_rounds(tl: TankerLoad, bad: Array) -> void:
 			bad.append("leak %.2f m off" % off)
 	# a grenade
 	var hp0: float = t.health
-	var g := Firearm.Frag.new()
+	var g := Grenade.new()
 	g.thrower = world.walker
 	g.team = int(world.walker.side)
 	g.fuse = 0.8
@@ -8723,7 +9625,7 @@ func _run_cars_test() -> void:
 							bd = (ch as Node3D).global_position.distance_to(at)
 							best = ch
 				if best != null:
-					TownSet.shatter_on(best, false)
+					Glass.shatter_on(best, false)
 					CarWreck.make(best, how, Basis(Vector3.UP, float(pr[2])) * Vector3(4, 0, 0))
 				for k in 30:
 					await world.get_tree().physics_frame
@@ -8919,15 +9821,24 @@ func _run_floors_test() -> void:
 			str(lf._doors[lf.floor_i])])
 		var near_l: Array = Lift.near(w.global_position + Vector3.ZERO)
 		print("[floors]   at the doors: prompt '%s'" % ("" if near_l.is_empty() else String(near_l[2])))
-	# a soldier sent to a window on an upper floor
+	# a soldier sent to a window on an upper floor: with nobody left to fight on the way, or
+	# to come back into the match, and everything he had of his own still on him
 	var man: Soldier = null
-	for s3 in world.cqb.soldiers:
+	world.cqb._queue.clear()
+	for s3 in world.cqb.soldiers.duplicate():
 		if s3 is Soldier and is_instance_valid(s3) and (s3 as Soldier).is_alive():
-			if man == null:
+			if man == null and (s3 as Soldier).team == 0:
 				man = s3
+				man.health = 100.0
+				man.rearm()
+				man._let_him_go()
+				man._seen_t = 99.0
+				man._alert = 0.0
+				man._pinned = 0.0
+				man.state = Soldier.ROAM
 			else:
-				(s3 as Node).process_mode = Node.PROCESS_MODE_DISABLED
-				(s3 as Node3D).global_position += Vector3(0, -500, 0)
+				world.cqb.forget_ghost(s3)
+				(s3 as Node).queue_free()
 	if man == null:
 		bad.append("no soldier to send upstairs")
 	else:
@@ -9294,9 +10205,13 @@ func _car_guns_drive() -> void:
 	for i in 60:
 		await world.get_tree().physics_frame
 	var own: int = g.shots - shots0 - across
-	print("[carguns] driver: %d across the car (want 0), %d out of his window, their car %.0f -> %.0f hp, own car %.0f hp" % [
-		across, own, h2, foe2.health if is_instance_valid(foe2) else -1.0, car.health])
-	var drv_ok: bool = across == 0 and own >= 6 and (not is_instance_valid(foe2) or foe2.health < h2)
+	# (the first round through the glass may be the end of its driver, and the car has not a scratch)
+	var shot2: bool = is_instance_valid(foe2) and foe2.crew_dead
+	print("[carguns] driver: %d across the car (want 0), %d out of his window, their car %.0f -> %.1f hp%s, own car %.0f hp" % [
+		across, own, h2, foe2.health if is_instance_valid(foe2) else -1.0,
+		" and its driver shot" if shot2 else "", car.health])
+	var drv_ok: bool = across == 0 and own >= 6 \
+		and (not is_instance_valid(foe2) or shot2 or foe2.health < h2)
 	# over into the other seat: somebody drives, and his rifle out of the window
 	var rc: Race = world.race
 	rc.t = maxf(rc.t, 0.5)
@@ -9466,7 +10381,7 @@ func _police_drive(pe: PoliceEscape) -> void:
 		for i in tk.tyres.state.size():
 			if tk.tyres.state[i] == Tyres.RIM:
 				rims += 1
-			var p: GPUParticles3D = tk.tyres._sparks[i]
+			var p: Puffs = tk.tyres._sparks[i]
 			if p != null and p.emitting:
 				sparking += 1
 		print("[police] shred %s touching %s speed %.1f" % [str(tk.tyres._shred), str(tk.tyres.touching), tk.speed])
@@ -9496,7 +10411,8 @@ func _police_drive(pe: PoliceEscape) -> void:
 	for i in 30:
 		await world.get_tree().physics_frame
 	print("[police] craters %d -> %d" % [nc0, Craters.list.size()])
-	var cc: Vector3 = (Craters.list[Craters.list.size() - 1] as Array)[0]
+	# (one standing still with little left in its tank digs none)
+	var cc: Vector3 = (Craters.list[-1] as Array)[0] if Craters.list.size() > nc0 else tk.global_position
 	var trace: Array = []
 	for i in 8:
 		for j in 30:
@@ -9924,7 +10840,7 @@ func _run_nade_test() -> void:
 	w.yaw = PI          # down the hold, towards the shut ramp
 	w.pitch = -0.2
 	w.grenades = 3
-	w.flashes = 2
+	w.lobs = 2
 	w.side = 0
 	for i in 90:
 		await world.get_tree().physics_frame
@@ -9934,13 +10850,13 @@ func _run_nade_test() -> void:
 	for kind in ["grenade", "flashbang"]:
 		var lowest := INF
 		var held_in := true
-		var frag: Firearm.Frag = null
+		var frag: Grenade = null
 		Sim._taps[StringName(kind)] = Time.get_ticks_msec()
 		for i in 200:
 			await world.get_tree().physics_frame
 			if frag == null:
 				for c in hold.get_children():
-					if c is Firearm.Frag:
+					if c is Grenade:
 						frag = c
 			if frag != null and is_instance_valid(frag):
 				if frag.get_parent() != hold:
@@ -9964,7 +10880,7 @@ func _run_nade_test() -> void:
 			await world.get_tree().physics_frame
 		var hp0: float = v.health
 		for d in [3.0, 1.2]:
-			var f := Firearm.Frag.new()
+			var f := Grenade.new()
 			f.team = 0
 			f.fuse = 0.05
 			world.add_child(f)
@@ -10760,7 +11676,7 @@ func _far_body_run(dir: String) -> void:
 		if again == 1:
 			b.resculpt()
 		var t0: int = Engine.get_process_frames()
-		while Engine.get_process_frames() - t0 < 1500 and (not b._skinned or b._resculpt or b._sc_task >= 0 \
+		while Engine.get_process_frames() - t0 < 1500 and (not b._skinned or b._resculpt or b.sculpting() \
 				or not b._hands_sculpted):
 			await world.get_tree().process_frame
 		print("[farbody] near: skinned %s, hands %s, resculpt pending %s" % [str(b._skinned), str(b._hands_sculpted), str(b._resculpt)])

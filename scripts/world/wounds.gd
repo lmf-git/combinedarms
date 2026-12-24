@@ -211,14 +211,25 @@ static func add_hole(who: Object, jxf: Transform3D, bone: String, at: Vector3, d
 ## A mark on `fig`, on joint `j`, at `at` facing back along `d`: "entry",
 ## "exit" or "blast", `size` across.
 static func mark(who: Object, j: Node3D, at: Vector3, d: Vector3, size: float, kind: String) -> void:
-	var marks: Array = who.get("marks")
-	var dc := Decal.new()
-	dc.name = "Wound"
-	dc.texture_albedo = texture(kind, randi() % 3)
 	# deep enough to reach his skin from where the round was taken to meet him
 	# (the hit is asked of a rounder shape than he is drawn), and only on what
 	# faces it: not through to his back
-	dc.size = Vector3(size, 0.36 if kind != "blast" else 0.5, size)
+	var dc := put(who, j, texture(kind, randi() % 3), Vector3(size, 0.36 if kind != "blast" else 0.5, size))
+	# projected along the round's way into him: its -Y down the line
+	var y: Vector3 = -d
+	var x: Vector3 = y.cross(Vector3.UP if absf(y.y) < 0.9 else Vector3.RIGHT).normalized()
+	var z: Vector3 = x.cross(y).normalized()
+	var b := Basis(x, y, z).rotated(y, randf() * TAU)
+	dc.global_transform = Transform3D(b, at + d * 0.10)
+
+## A picture of a wound, `size` of it, on joint or limb `j` of `who`; and the
+## oldest there is gone, if there are more than enough.
+static func put(who: Object, j: Node3D, tex: Texture2D, size: Vector3) -> Decal:
+	var marks: Array = who.get("marks")
+	var dc := Decal.new()
+	dc.name = "Wound"
+	dc.texture_albedo = tex
+	dc.size = size
 	dc.upper_fade = 0.1
 	dc.lower_fade = 0.1
 	dc.normal_fade = 0.55
@@ -227,12 +238,6 @@ static func mark(who: Object, j: Node3D, at: Vector3, d: Vector3, size: float, k
 	dc.distance_fade_length = 8.0
 	dc.albedo_mix = 1.0
 	j.add_child(dc)
-	# projected along the round's way into him: its -Y down the line
-	var y: Vector3 = -d
-	var x: Vector3 = y.cross(Vector3.UP if absf(y.y) < 0.9 else Vector3.RIGHT).normalized()
-	var z: Vector3 = x.cross(y).normalized()
-	var b := Basis(x, y, z).rotated(y, randf() * TAU)
-	dc.global_transform = Transform3D(b, at + d * 0.10)
 	marks.append(dc)
 	_all.append(dc)
 	while marks.size() > EACH:
@@ -243,6 +248,7 @@ static func mark(who: Object, j: Node3D, at: Vector3, d: Vector3, size: float, k
 		var o2: Variant = _all.pop_front()
 		if is_instance_valid(o2):
 			(o2 as Node).queue_free()
+	return dc
 
 ## The picture of a wound, made once: dark at the hole, wet red round it, a
 ## bruise past that; an exit torn and spattered; a blast black and red.

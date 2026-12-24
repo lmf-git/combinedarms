@@ -5,7 +5,173 @@ class_name JetFactory
 
 const BlendedWing := preload("res://scripts/aircraft/blended_wing.gd")
 
+# --------------------------------------------------------------- one of each
+## The aircraft there have been, each as it was first put together, by what was
+## asked for: the airframe and what hangs from it. The last wanted is last.
+static var _kept := {}
+## No more of them than this: every load in the hangar is another.
+const KEEP := 40
+
+## `spec` as an aircraft: {"root", and by name everything on it that moves}.
+##
+## Put together triangle by triangle it is ten to a hundred and thirty
+## milliseconds' work, and it was done over again for every one there was: the
+## ten Hornets parked on a carrier, each side's next wave in a conquest, the
+## fighter anybody got back into. The first of a kind is kept as it was made and
+## what is handed out is a copy, a millisecond or two -- of its nodes, that is.
+## The meshes and the paint are the same ones, so a line of them is held once
+## and drawn together, and nothing may change either on one aircraft alone.
 static func build(spec: Dictionary) -> Dictionary:
+	var key: int = spec.hash()
+	var out: Dictionary = _copy(_one_of(spec, key))
+	out["far"] = _watched(out, "jet%d" % key, maxf(float(spec.get("span", 10.0)), float(spec.get("length", 14.0))))
+	return out
+
+## `spec`'s own, `key` being its hash: the one there is, or the first of them.
+static func _one_of(spec: Dictionary, key: int) -> Array:
+	var k: Array = _kept.get(key, [])
+	if k.is_empty():
+		MeshKit.note(true)
+		var made: Dictionary = _assemble(spec)
+		FarModel.make("jet%d" % key, _far_pieces(made))
+		for part: Node3D in (made["parts"] as Dictionary).values():
+			AirframeDebris.learn(part)
+		MeshKit.note(false)
+		var nodes: Array = (made["root"] as Node).find_children("*", "", true, false)
+		var telling: Array = []
+		for n: Node in nodes:
+			for m in n.get_meta_list():
+				if _names_a_node(n.get_meta(m)):
+					telling.append([n, m])
+		k = [made, nodes, telling]
+		while _kept.size() >= KEEP:
+			var old: int = _kept.keys()[0]
+			(_kept[old][0]["root"] as Node).free()
+			_kept.erase(old)
+	else:
+		_kept.erase(key)
+	_kept[key] = k
+	return k
+
+## What is likely to be in the air before this is over: see `bespeak`.
+static var _bespoke: Array[Dictionary] = []
+
+## One of these will be wanted. The first of a kind is a long frame wherever
+## it falls, and it fell where it was called for: the first strike of a match
+## stopped the picture for a tenth of a second as it came in. It is put
+## together ahead of that instead, by whoever has a moment to (`get_ahead`).
+static func bespeak(spec: Dictionary) -> void:
+	if not _kept.has(spec.hash()):
+		_bespoke.append(spec)
+
+## Nothing bespoken before is wanted after all.
+static func bespeak_none() -> void:
+	_bespoke.clear()
+
+## The next of what is bespoken, put together: one of them, so that nobody waits
+## long. False when there was nothing left to do.
+static func get_ahead() -> bool:
+	while not _bespoke.is_empty():
+		var spec: Dictionary = _bespoke.pop_front()
+		var key: int = spec.hash()
+		if not _kept.has(key):
+			_one_of(spec, key)
+			return true
+	return false
+
+## Nothing kept: the game is closing.
+static func forget() -> void:
+	_bespoke.clear()
+	for k: Array in _kept.values():
+		(k[0]["root"] as Node).free()
+	_kept.clear()
+
+## Another of one that is kept: [it, its nodes, which of them name others in
+## their notes].
+static func _copy(k: Array) -> Dictionary:
+	var made: Dictionary = k[0]
+	var was: Array = k[1]
+	var root: Node3D = (made["root"] as Node3D).duplicate()
+	var now: Array = root.find_children("*", "", true, false)
+	var twin := {made["root"]: root}
+	for i in was.size():
+		twin[was[i]] = now[i]
+		if now[i] is MultiMeshInstance3D:
+			# a refuelling hose: where its links are is its own
+			var links := now[i] as MultiMeshInstance3D
+			links.multimesh = MeshKit.own_batch(links.multimesh)
+	for t: Array in k[2]:
+		(twin[t[0]] as Node).set_meta(t[1], _across((t[0] as Node).get_meta(t[1]), twin))
+	return _across(made, twin)
+
+## `v` with each node of the first in it the copy's own.
+static func _across(v: Variant, twin: Dictionary) -> Variant:
+	if v is Node:
+		return twin.get(v, v)
+	if v is Array:
+		var a: Array = []
+		for x in v:
+			a.append(_across(x, twin))
+		return a
+	if v is Dictionary:
+		var d := {}
+		for x in v:
+			d[x] = _across(v[x], twin)
+		return d
+	return v
+
+static func _names_a_node(v: Variant) -> bool:
+	if v is Dictionary:
+		v = (v as Dictionary).values()
+	return v is Node or (v is Array and (v as Array).any(_names_a_node))
+
+## What goes on being drawn as itself however far off it is: what turns, what
+## burns and what is lit.
+static func _always(m: Dictionary) -> Array:
+	var out: Array = (m["props"] + m["ab"] + m["burners"] + m["lights"]) as Array
+	for r: Dictionary in m["rotors"]:
+		out.append(r["node"])
+	return out
+
+## What of an aircraft shows from a long way off, for `FarModel.make`: the
+## airframe, the legs under it, and what hangs outside it. Not what is in it.
+static func _far_pieces(m: Dictionary) -> Array:
+	var skip := {}
+	for n in _always(m) + m["gear"] + m["stores"].values() + m["crew"] + m["cockpit_parts"] + m.get("stovl_wells", []):
+		skip[n] = true
+	for id in ["cabin", "airstairs", "ladder", "lift_well"]:
+		if m.has(id):
+			skip[m[id]] = true
+	# the hold is a room, but its ramp and the door over that are the tail
+	for id in ["Shell", "Lamps", "Lining", "Cargo", "Stairs", "RampDeck", "RampLining", "DoorLining"]:
+		skip[id] = true
+	var root: Node3D = m["root"]
+	var legs: Array = []
+	for g: Node3D in m["gear"]:
+		FarModel.gather(g, {}, g.transform, legs)
+	var hung: Array = []
+	for h: Node3D in _outside(m):
+		var on := h.get_parent() as Node3D
+		FarModel.gather(h, {}, h.transform if on == root else on.transform * h.transform, hung)
+	return [FarModel.gather(root, skip), legs, hung]
+
+## The stores that hang where they can be seen: under the body, and the wings.
+static func _outside(m: Dictionary) -> Array:
+	return (m["stores"] as Dictionary).values().filter(func(h: Node3D) -> bool:
+		var on: Node = h.get_parent()
+		return h.visible and (on == m["root"]
+			or (on.get_parent() == m["root"] and String(on.name).begins_with("Wing"))))
+
+static func _watched(m: Dictionary, kind: String, across: float) -> FarModel:
+	var root: Node3D = m["root"]
+	var f := FarModel.watch(root, kind, [root, root, root], across)
+	f.marks = [[], m["gear"], _outside(m)]
+	for n in _always(m):
+		f.keep[n] = true
+	return f
+
+# ---------------------------------------------------------------- the first of it
+static func _assemble(spec: Dictionary) -> Dictionary:
 	var sh: Dictionary = spec["shape"]
 	var paint: Color = sh["paint"]
 	var dark: Color = sh["dark"]
@@ -426,9 +592,9 @@ static func build(spec: Dictionary) -> Dictionary:
 			return _hood_at(stations, cp, t, ang) - hinge_pt
 		for i in 18:
 			for ang in [0.0, PI]:
-				FlightDeck._tube(rim, at_rim.call(float(i) / 18.0, ang), at_rim.call(float(i + 1) / 18.0, ang), 0.022, 0.022, 6)
+				MeshKit.rod(rim, at_rim.call(float(i) / 18.0, ang), at_rim.call(float(i + 1) / 18.0, ang), 0.022, 0.022, 6)
 		for i in 14:
-			FlightDeck._tube(rim, at_rim.call(hoop_t, PI * float(i) / 14.0), at_rim.call(hoop_t, PI * float(i + 1) / 14.0),
+			MeshKit.rod(rim, at_rim.call(hoop_t, PI * float(i) / 14.0), at_rim.call(hoop_t, PI * float(i + 1) / 14.0),
 				0.020, 0.020, 6)
 		canopy_hinge.add_child(MeshKit.mi(MeshKit.finish(rim, mat_dark), "HoodFrame"))
 	var canopy_mi := MeshKit.mi(MeshKit.finish(cst, mat_glass), "Canopy")
@@ -446,15 +612,15 @@ static func build(spec: Dictionary) -> Dictionary:
 		var ly: float = l_top.y - 0.66
 		while ly > l_foot.y + 0.12:
 			var lt: float = inverse_lerp(l_foot.y, l_top.y, ly)
-			FlightDeck._tube(lad, l_foot.lerp(l_top, lt) + Vector3(0, -0.02, -0.21),
+			MeshKit.rod(lad, l_foot.lerp(l_top, lt) + Vector3(0, -0.02, -0.21),
 				l_foot.lerp(l_top, lt) + Vector3(0, -0.02, 0.21), 0.018, 0.018, 6)
 			ly -= Boarding.RUNG
 		for lsz in [-0.21, 0.21]:
 			var lo := Vector3(0.0, 0.0, lsz)
-			FlightDeck._tube(lad, l_foot + lo, l_top + lo, 0.024, 0.024, 6)
+			MeshKit.rod(lad, l_foot + lo, l_top + lo, 0.024, 0.024, 6)
 			# hooked over what it leans on
 			var l_in: float = (ll["sill"] as Vector3).x if (ll["sill"] as Vector3).x - l_top.x < 0.95 else l_top.x + 0.12
-			FlightDeck._tube(lad, l_top + lo, Vector3(l_in, l_top.y + 0.02, l_top.z + lsz), 0.024, 0.018, 6)
+			MeshKit.rod(lad, l_top + lo, Vector3(l_in, l_top.y + 0.02, l_top.z + lsz), 0.024, 0.018, 6)
 		var lad_mi := MeshKit.mi(MeshKit.finish(lad, MeshKit.mat(Color(0.72, 0.70, 0.20), 0.7, 0.2)), "Ladder")
 		lad_mi.visible = false
 		root.add_child(lad_mi)
@@ -608,9 +774,9 @@ static func build(spec: Dictionary) -> Dictionary:
 	# out of engines that physically cannot light one.
 	var has_reheat: bool = float(spec.get("thrust_ab", 0.0)) \
 		> float(spec.get("thrust_mil", 1.0)) * 1.04
-	var glow_mat: StandardMaterial3D = MeshKit.mat(Color(0.05, 0.03, 0.02), 0.4, 0.0,
-		Color(0.55, 0.16, 0.05)) if has_reheat \
-		else MeshKit.mat(Color(0.045, 0.045, 0.05), 0.75, 0.05)
+	var glow_mat: Material = MeshKit.shared(Color(0.045, 0.045, 0.05), 0.75, 0.05)
+	if has_reheat:
+		glow_mat = _glowing()
 	for n in nozzles:
 		var gst := MeshKit.begin()
 		MeshKit.cone(gst, nr * 0.72, nr * 0.30, -0.5, 0.5, Vector3.ZERO, 12, true)
@@ -632,49 +798,11 @@ static func build(spec: Dictionary) -> Dictionary:
 		if has_reheat:
 			out["burners"].append(gmi)
 
-	# Afterburner plume. A flat additive cone just reads as a grey paper cone, so
-	# this shades along the axis: white hot at the throat, through the blue
-	# stoichiometric core, out to orange, with shock diamonds and an edge falloff
-	# so it looks like a volume of burning gas.
-	var flame_sh := Shader.new()
-	flame_sh.code = """
-shader_type spatial;
-render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
-uniform float plume_len = 4.2;
-uniform float heat : hint_range(0.0, 1.0) = 1.0;
-uniform float flicker = 0.0;
-varying float axial;
-varying float radial;
-void vertex() {
-	axial = clamp(VERTEX.z / plume_len, 0.0, 1.0);
-	radial = clamp(length(VERTEX.xy) / max(plume_len * 0.16, 0.001), 0.0, 1.0);
-}
-void fragment() {
-	float t = axial;
-	vec3 core = vec3(1.00, 0.96, 0.90);
-	vec3 blue = vec3(0.42, 0.62, 1.00);
-	vec3 warm = vec3(1.00, 0.46, 0.12);
-	vec3 col = mix(core, blue, smoothstep(0.02, 0.22, t));
-	col = mix(col, warm, smoothstep(0.45, 0.95, t));
-	// shock diamonds down the first half of the plume
-	float diamonds = 0.55 + 0.45 * sin(t * 34.0) * exp(-t * 5.0);
-	float edge = 1.0 - smoothstep(0.35, 1.0, radial);
-	float fade = (1.0 - smoothstep(0.55, 1.0, t)) * (0.35 + 0.65 * heat);
-	ALBEDO = col * diamonds;
-	ALPHA = edge * fade * (0.85 + flicker);
-}
-"""
-	var flame_mat := ShaderMaterial.new()
-	flame_mat.shader = flame_sh
-	flame_mat.set_shader_parameter("plume_len", 4.2)
-	flame_mat.set_shader_parameter("heat", 1.0)
-	# over the cloud deck and the air shells, as the smoke trails are
-	flame_mat.render_priority = 6
 	# no reheat, no plume either
 	for n in (nozzles if has_reheat else []):
 		var fst := MeshKit.begin()
 		MeshKit.cone(fst, nr * 0.80, 0.03, 0.0, 4.2, Vector3.ZERO, 8, false)
-		var fmi := MeshKit.mi(MeshKit.finish(fst, flame_mat.duplicate()), "AB")
+		var fmi := MeshKit.mi(MeshKit.finish(fst, _burning()), "AB")
 		fmi.position = n + Vector3(0, 0, 0.5)
 		fmi.scale = Vector3(0.001, 0.001, 0.001)
 		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1258,17 +1386,9 @@ void fragment() {
 	var tip_x: float = _tip_x(raw_poly)
 	var tip_c: Vector2 = _chord_at(raw_poly, tip_x)
 	for l in [[-1.0, Color(1.0, 0.15, 0.15)], [1.0, Color(0.2, 1.0, 0.35)]]:
-		var lm := MeshInstance3D.new()
-		var sp := SphereMesh.new()
-		sp.radius = 0.09
-		sp.height = 0.18
-		sp.radial_segments = 6
-		sp.rings = 4
-		lm.mesh = sp
-		lm.material_override = MeshKit.mat(Color.BLACK, 0.4, 0.0, l[1])
+		var lm := bulb(l[1])
 		lm.position = Vector3(float(l[0]) * tip_x, float(wing["y"]) + 0.05,
 			lerpf(tip_c.x, tip_c.y, 0.62))
-		lm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(_mounted(lm))
 		out["lights"].append(lm)
 
@@ -1371,7 +1491,7 @@ void fragment() {
 	for k in outline.size() - 1:
 		var o0: Vector2 = outline[k]
 		var o1: Vector2 = outline[k + 1]
-		FlightDeck._tube(bow, Vector3(o0.x, o0.y, hd_z), Vector3(o1.x, o1.y, hd_z), 0.0045, 0.0045, 6)
+		MeshKit.rod(bow, Vector3(o0.x, o0.y, hd_z), Vector3(o1.x, o1.y, hd_z), 0.0045, 0.0045, 6)
 	MeshKit.box(bow, Vector3(hd_w * 1.7, maxf(hd_lo - glare_y, 0.02), 0.20),
 		Vector3(0.0, (hd_lo + glare_y) * 0.5, hd_z + 0.04))
 	var bow_mi := MeshKit.mi(MeshKit.finish(bow, MeshKit.mat(Color(0.085, 0.09, 0.095), 0.92, 0.0)), "Bow")
@@ -1534,6 +1654,94 @@ void fragment() {
 		dt.call("details", root, out, {"paint": mat_paint, "dark": mat_dark, "glass": mat_glass})
 	return out
 
+static var _flame_mat: ShaderMaterial = null
+static var _glow_mat: ShaderMaterial = null
+
+## Afterburner plume. A flat additive cone just reads as a grey paper cone, so
+## this shades along the axis: white hot at the throat, through the blue
+## stoichiometric core, out to orange, with shock diamonds and an edge falloff
+## so it looks like a volume of burning gas.
+##
+## One for every engine there is: how hot each burns is its own mesh's
+## (`Aircraft._burn`). Each aircraft had a shader of its own for it, and that
+## was put through the compiler every time one was built.
+static func _burning() -> ShaderMaterial:
+	if _flame_mat != null:
+		return _flame_mat
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
+uniform float plume_len = 4.2;
+instance uniform float heat : hint_range(0.0, 1.0) = 1.0;
+instance uniform float flicker = 0.0;
+varying float axial;
+varying float radial;
+void vertex() {
+	axial = clamp(VERTEX.z / plume_len, 0.0, 1.0);
+	radial = clamp(length(VERTEX.xy) / max(plume_len * 0.16, 0.001), 0.0, 1.0);
+}
+void fragment() {
+	float t = axial;
+	vec3 core = vec3(1.00, 0.96, 0.90);
+	vec3 blue = vec3(0.42, 0.62, 1.00);
+	vec3 warm = vec3(1.00, 0.46, 0.12);
+	vec3 col = mix(core, blue, smoothstep(0.02, 0.22, t));
+	col = mix(col, warm, smoothstep(0.45, 0.95, t));
+	// shock diamonds down the first half of the plume
+	float diamonds = 0.55 + 0.45 * sin(t * 34.0) * exp(-t * 5.0);
+	float edge = 1.0 - smoothstep(0.35, 1.0, radial);
+	float fade = (1.0 - smoothstep(0.55, 1.0, t)) * (0.35 + 0.65 * heat);
+	ALBEDO = col * diamonds;
+	ALPHA = edge * fade * (0.85 + flicker);
+}
+"""
+	_flame_mat = ShaderMaterial.new()
+	_flame_mat.shader = sh
+	_flame_mat.set_shader_parameter("plume_len", 4.2)
+	# over the cloud deck and the air shells, as the smoke trails are
+	_flame_mat.render_priority = 6
+	return _flame_mat
+
+## What a reheated engine shows up its tailpipe, as bright as it is running.
+static func _glowing() -> ShaderMaterial:
+	if _glow_mat != null:
+		return _glow_mat
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+uniform vec3 albedo : source_color = vec3(0.05, 0.03, 0.02);
+uniform vec3 glow : source_color = vec3(0.55, 0.16, 0.05);
+instance uniform float lit = 2.0;
+void fragment() {
+	ALBEDO = albedo;
+	ROUGHNESS = 0.4;
+	EMISSION = glow * lit;
+}
+"""
+	_glow_mat = ShaderMaterial.new()
+	_glow_mat.shader = sh
+	return _glow_mat
+
+static var _bulb_mesh: SphereMesh = null
+static var _bulb_mats := {}
+
+## A lamp on the skin, of `colour`: the one bulb, whatever it is on.
+static func bulb(colour: Color) -> MeshInstance3D:
+	if _bulb_mesh == null:
+		_bulb_mesh = SphereMesh.new()
+		_bulb_mesh.radius = 0.09
+		_bulb_mesh.height = 0.18
+		_bulb_mesh.radial_segments = 6
+		_bulb_mesh.rings = 4
+	if not _bulb_mats.has(colour):
+		_bulb_mats[colour] = MeshKit.mat(Color.BLACK, 0.4, 0.0, colour)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _bulb_mesh
+	mi.material_override = _bulb_mats[colour]
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
 ## A leg that stows in a well: oleo, a bogie of one or two wheels (child 1, so
 ## `Aircraft._draw_oleo` can slide it), a drag brace and, for a main leg, the
 ## door on its outer face that closes the slot it folds into.
@@ -1595,7 +1803,7 @@ static func _build_leg(pivot: Node3D, g: Dictionary, leg: float, mat_strut: Mate
 	var brace := MeshKit.begin()
 	var b0 := Vector3(0, -leg * 0.55, 0)
 	var b1 := Vector3(0, -0.05, 0.3) if fold == "fwd" else Vector3(0, -0.05, -leg * 0.35)
-	FlightDeck._tube(brace, b0, b1, 0.045, 0.045, 6)
+	MeshKit.rod(brace, b0, b1, 0.045, 0.045, 6)
 	pivot.add_child(MeshKit.mi(MeshKit.finish(brace, mat_strut), "Brace"))
 	if fold == "in":
 		# outer face of the leg: flush under the wing once it is folded
@@ -1846,7 +2054,7 @@ static func _flat_nozzle(root: Node3D, out: Dictionary, at: Vector3, mat_paint: 
 		for e: Array in [[ob, oc, drop, thin, Vector3.RIGHT], [oa, od, drop, thin, Vector3.LEFT], [oc, ot, thin, thin, Vector3(0.45, 0, 0.9)], [od, ot, thin, thin, Vector3(-0.45, 0, 0.9)]]:
 			MeshKit.quad_n(ost, e[0], e[1], (e[1] as Vector3) + (e[3] as Vector3), (e[0] as Vector3) + (e[2] as Vector3), (e[4] as Vector3).normalized())
 		# the round of its hinge, so turning it opens no gap at the lip
-		FlightDeck._tube(ost, Vector3(-w0, -s * 0.01, 0), Vector3(w0, -s * 0.01, 0), 0.042, 0.042, 10)
+		MeshKit.rod(ost, Vector3(-w0, -s * 0.01, 0), Vector3(w0, -s * 0.01, 0), 0.042, 0.042, 10)
 		flap.add_child(MeshKit.mi(MeshKit.finish(ost, burnt), "Outer"))
 		flap.add_child(MeshKit.mi(MeshKit.finish(ist, mat_dark), "Inner"))
 		pivot.add_child(flap)
@@ -2393,7 +2601,7 @@ static func _plated_hood(glass: SurfaceTool, bars: SurfaceTool, stations: Array,
 		var n: Vector3 = ((b[1] as Vector3) - (a[1] as Vector3)).cross(Vector3.LEFT).normalized()
 		n = n if n.y > 0.0 else -n
 		MeshKit.quad_n(glass, a[1], other.call(a[1]), other.call(b[1]), b[1], n)
-		FlightDeck._tube(bars, (b[1] as Vector3) - off, (other.call(b[1]) as Vector3) - off, 0.020, 0.020, 6)
+		MeshKit.rod(bars, (b[1] as Vector3) - off, (other.call(b[1]) as Vector3) - off, 0.020, 0.020, 6)
 		for s: float in [1.0, -1.0]:
 			var q: Array = [a[0], a[1], b[1], b[0]]
 			for k in 4:
@@ -2401,8 +2609,8 @@ static func _plated_hood(glass: SurfaceTool, bars: SurfaceTool, stations: Array,
 			var m: Vector3 = ((q[2] as Vector3) - (q[0] as Vector3)).cross((q[3] as Vector3) - (q[1] as Vector3)).normalized()
 			MeshKit.quad_n(glass, q[0], q[1], q[2], q[3], m if m.x * s > 0.0 else -m)
 			for e: Array in [[1, 2], [0, 3], [2, 3]]:
-				FlightDeck._tube(bars, (q[e[0]] as Vector3) - off, (q[e[1]] as Vector3) - off, 0.022, 0.022, 6)
-	FlightDeck._tube(bars, (rows[0][0] as Vector3) - off, (other.call(rows[0][0]) as Vector3) - off, 0.022, 0.022, 6)
+				MeshKit.rod(bars, (q[e[0]] as Vector3) - off, (q[e[1]] as Vector3) - off, 0.022, 0.022, 6)
+	MeshKit.rod(bars, (rows[0][0] as Vector3) - off, (other.call(rows[0][0]) as Vector3) - off, 0.022, 0.022, 6)
 
 ## The top and the underside of the skin at `x` out and `z` along, as (top,
 ## under); the same height twice where there is none.

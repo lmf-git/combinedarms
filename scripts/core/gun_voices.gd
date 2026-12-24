@@ -140,7 +140,7 @@ static func has(id: String) -> bool:
 static func clip_for(id: String) -> String:
 	return "gun:%s#%d" % [id, randi() % VARIANTS]
 
-## Every clip, for `Sfx.warm`.
+## Every clip, for `Sfx.begin`.
 static func all_clips() -> Array:
 	var out: Array = []
 	for id in VOICES:

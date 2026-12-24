@@ -10,8 +10,6 @@ extends RefCounted
 # ---------------------------------------------------------------- biomes
 ## Blended biome weights at a spot. Everything that dresses the ground - terrain
 ## colour, scatter species, density - reads from here so they always agree.
-## Written without allocations: this runs a few hundred thousand times during
-## terrain generation and a Dictionary per vertex was costing seconds.
 const B_SNOW := 0
 const B_ROCK := 1
 const B_FOREST := 2
@@ -29,9 +27,13 @@ const COLOURS := [
 	Color(0.60, 0.55, 0.38),   # sand
 	Color(0.19, 0.28, 0.20),   # marsh
 ]
-var _bw := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0])
 
-## Fills the shared weight buffer and returns it. Do not hold on to the result.
+## The weights, by `NAMES`: an array of the caller's own. It was one array for
+## everybody, filled and handed out, and the scatter asks from two dozen workers
+## at once: a tree took the biome of whatever another worker was looking at, and
+## as each worker's plants are dressed from one run of random numbers, everything
+## after it in its slice came out different too. So no two machines had quite the
+## same woods, and in a match a man lay behind a bush nobody else could see.
 ## `cl` overrides the two climate lookups with values from somewhere else --
 ## the baked texture the ground shader reads. Only the harness passes it, and it
 ## is what lets the fidelity of that texture be measured against this, the
@@ -86,35 +88,36 @@ func weights(x: float, z: float, y_in: float, slope: float,
 	var steep: float = clampf((0.90 - slope) / 0.34, 0.0, 1.0)
 	# Snow keyed on height alone, so a polar plain at sea level was grass and
 	# the only white in the world was on the mountains. Cold is cold.
-	_bw[B_SNOW] = clampf((y - 1500.0) / 700.0, 0.0, 1.0) * (1.0 - steep * 0.7) \
+	var bw := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0])
+	bw[B_SNOW] = clampf((y - 1500.0) / 700.0, 0.0, 1.0) * (1.0 - steep * 0.7) \
 		* clampf(1.0 - temp * 1.4, 0.0, 1.0) + clampf((y - 2400.0) / 500.0, 0.0, 1.0) \
 		+ clampf((0.18 - temp) / 0.18, 0.0, 1.0) * 1.6
-	_bw[B_ROCK] = steep + clampf((y - 1100.0) / 1400.0, 0.0, 1.0) * 0.5
-	_bw[B_FOREST] = clampf(moist * 1.5 - 0.35, 0.0, 1.0) * clampf(temp * 1.6, 0.0, 1.0) \
+	bw[B_ROCK] = steep + clampf((y - 1100.0) / 1400.0, 0.0, 1.0) * 0.5
+	bw[B_FOREST] = clampf(moist * 1.5 - 0.35, 0.0, 1.0) * clampf(temp * 1.6, 0.0, 1.0) \
 		* clampf(1.0 - (y - 200.0) / 1500.0, 0.0, 1.0)
 	# and grass was drawn so broadly that it won nearly everywhere it was not
 	# outright excluded, which is why the map read as one green sheet
-	_bw[B_GRASS] = clampf(1.0 - absf(moist - 0.55) * 3.2, 0.0, 1.0) * 0.85 \
+	bw[B_GRASS] = clampf(1.0 - absf(moist - 0.55) * 3.2, 0.0, 1.0) * 0.85 \
 		* clampf(1.0 - (y - 400.0) / 1600.0, 0.0, 1.0)
-	_bw[B_STEPPE] = clampf(0.62 - moist, 0.0, 1.0) * 1.7 * clampf(temp * 1.3, 0.0, 1.0)
+	bw[B_STEPPE] = clampf(0.62 - moist, 0.0, 1.0) * 1.7 * clampf(temp * 1.3, 0.0, 1.0)
 	# Desert wanted moisture under 0.30 *and* temperature over 0.55 at once,
 	# which almost never happened: there was no desert anywhere in the world,
 	# only the thin band of beach sand along the shore.
-	_bw[B_SAND] = clampf(1.0 - absf(y - Sim.WATER_LEVEL) / 26.0, 0.0, 1.0) * 1.4 \
+	bw[B_SAND] = clampf(1.0 - absf(y - Sim.WATER_LEVEL) / 26.0, 0.0, 1.0) * 1.4 \
 		+ clampf(0.40 - moist, 0.0, 1.0) * clampf(temp - 0.30, 0.0, 1.0) * 7.0
-	_bw[B_MARSH] = clampf(moist - 0.72, 0.0, 1.0) * 2.2 \
+	bw[B_MARSH] = clampf(moist - 0.72, 0.0, 1.0) * 2.2 \
 		* clampf(1.0 - absf(y - Sim.WATER_LEVEL) / 140.0, 0.0, 1.0)
 	var total := 0.0
 	for i in 7:
-		if _bw[i] < 0.0:
-			_bw[i] = 0.0
-		total += _bw[i]
+		if bw[i] < 0.0:
+			bw[i] = 0.0
+		total += bw[i]
 	if total < 0.001:
-		_bw[B_GRASS] = 1.0
+		bw[B_GRASS] = 1.0
 		total = 1.0
 	for i in 7:
-		_bw[i] /= total
-	return _bw
+		bw[i] /= total
+	return bw
 
 func colour(x: float, z: float, y: float, slope: float,
 		cl: Vector2 = Vector2(-1.0, -1.0)) -> Color:

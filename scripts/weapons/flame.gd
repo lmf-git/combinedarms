@@ -49,10 +49,16 @@ var _on := 0.0
 var _reach := REACH
 var _key := 0
 
+## What the nozzle is part of, and where the stream is on it: it goes with it
+## between one puff and the next.
+var _nozzle: Node3D = null
+var _held := Transform3D.IDENTITY
+
 ## One puff, from `muzzle` along `dir`. `hurt` is false for a copy of
-## somebody else's (`NetLink.net_foot_shot`): it is only seen.
+## somebody else's (`NetLink.net_foot_shot`): it is only seen. `on` and `mouth`
+## are as they are for a round (`Firearm.fire`).
 static func spray(world: Node, shooter: Node, team: int, muzzle: Vector3, dir: Vector3,
-		dt: float, hurt: bool) -> void:
+		dt: float, hurt: bool, on: Node3D = null, mouth := Vector3.INF) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	var key: int = shooter.get_instance_id() if is_instance_valid(shooter) else 0
@@ -66,7 +72,12 @@ static func spray(world: Node, shooter: Node, team: int, muzzle: Vector3, dir: V
 		s._key = key
 		world.add_child(s)
 		_streams[key] = s
-	s._aim(muzzle, dir, reach)
+	if mouth == Vector3.INF or mouth.distance_squared_to(muzzle) < 0.0025:
+		s._aim(muzzle, dir, reach, on)
+	else:
+		# out of the nozzle, to where the burning is done
+		var end: Vector3 = muzzle + dir * maxf(reach, 1.5)
+		s._aim(mouth, (end - mouth).normalized(), mouth.distance_to(end), on)
 	# the roar of it, a few times a second rather than every puff
 	var now: float = Time.get_ticks_msec() * 0.001
 	if now - float(_last_sound.get(key, -9.0)) > 0.28:
@@ -79,7 +90,7 @@ static func spray(world: Node, shooter: Node, team: int, muzzle: Vector3, dir: V
 	var was_cause: String = KillFeed.cause
 	KillFeed.cause = "explosion"
 	var done: Dictionary = {}
-	for grp in ["infantry", "hittable"]:
+	for grp in ["infantry", "sentries", "hittable"]:
 		for n in world.get_tree().get_nodes_in_group(grp):
 			if done.has(n) or not is_instance_valid(n) or n == shooter or not (n is Node3D) \
 					or not n.has_method("take_hit"):
@@ -90,7 +101,7 @@ static func spray(world: Node, shooter: Node, team: int, muzzle: Vector3, dir: V
 			if team >= 0 and ("team" in n) and int(n.get("team")) == team:
 				continue
 			var at: Vector3 = (n as Node3D).global_position
-			if grp == "infantry":
+			if grp != "hittable":
 				at += Vector3(0.0, 1.0, 0.0)
 			var along: float = (at - muzzle).dot(dir)
 			if along < 0.0 or along > reach + 0.6:
@@ -133,6 +144,8 @@ static func reach_of(muzzle: Vector3, dir: Vector3) -> float:
 	return maxf(reach, 0.5)
 
 func _ready() -> void:
+	# (put where it is drawn every frame)
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	if _mesh == null:
 		_mesh = _build_mesh()
 	if _shader == null:
@@ -158,18 +171,26 @@ func _exit_tree() -> void:
 	if _streams.get(_key) == self:
 		_streams.erase(_key)
 
-func _aim(muzzle: Vector3, dir: Vector3, reach: float) -> void:
+func _aim(muzzle: Vector3, dir: Vector3, reach: float, on: Node3D = null) -> void:
 	_left = HOLD
 	_reach = reach
 	global_transform = Transform3D(Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.98
 		else Vector3.RIGHT), muzzle)
-	# the sag is straight down in the world, whichever way it is pointed
-	var down_local: Vector3 = global_transform.basis.inverse() * Vector3.DOWN
+	_nozzle = on
+	if on != null:
+		_held = on.global_transform.affine_inverse() * global_transform
 	_mat.set_shader_parameter("reach", reach)
 	_mat.set_shader_parameter("sag", SAG * pow(reach / REACH, 2.0))
-	_mat.set_shader_parameter("down", down_local)
+	_hang()
+
+## The sag is straight down in the world, whichever way it is pointed.
+func _hang() -> void:
+	_mat.set_shader_parameter("down", global_basis.inverse() * Vector3.DOWN)
 
 func _process(delta: float) -> void:
+	if is_instance_valid(_nozzle) and _nozzle.is_inside_tree():
+		global_transform = _nozzle.get_global_transform_interpolated() * _held
+		_hang()
 	_left -= delta
 	# lit at once, dying away over a fifth of a second once let go
 	_on = move_toward(_on, 1.0 if _left > 0.0 else 0.0, delta * (12.0 if _left > 0.0 else 5.0))

@@ -13,7 +13,10 @@ const HEAVE_DAMP := 0.25
 const MAX_YAW_RATE := 1.2
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
-	if ghost or not alive:
+	if ghost:
+		return
+	if not alive:
+		_tumble(state)
 		return
 	var xf := state.transform
 	var b := xf.basis
@@ -173,6 +176,12 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	state.apply_central_force(force)
 	state.apply_torque(torque)
 
+
+## Its wreck is pulled about by whatever the rotor still gives, along the way that points.
+func _wreck_push(xf: Transform3D) -> Vector3:
+	if main_rotor_hp <= 0.0:
+		return Vector3.ZERO
+	return xf.basis.y * 9.81 * HOVER_MARGIN * power
 
 # ----------------------------------------------------------------- the rotors
 ## Each rotor's own strength. They are what can be shot off it with a rifle:

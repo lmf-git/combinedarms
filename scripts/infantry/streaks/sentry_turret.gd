@@ -94,6 +94,26 @@ func is_alive() -> bool:
 func hit_radius() -> float:
 	return 0.7
 
+## Where to shoot at it, and where a round goes into it: the gun and what it turns on.
+## Nothing that asks what a round or a burst has met knew of one, nor of the machine gun
+## posts and the dogs: they went through it, and it could not be shot by anybody.
+func middle() -> Vector3:
+	return global_position + Vector3(0.0, 0.92, 0.0)
+
+## Steel, for the most part: a rifle takes half a magazine to stop it.
+const TAKES := 0.4
+
+func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
+	return Firearm.post_hit(global_position + Vector3(0.0, 0.3, 0.0), middle() + Vector3(0.0, 0.12, 0.0),
+		0.24, from, to) * Vector2(TAKES, 1.0)
+
+## A knife does for the wiring.
+func melee_hit(_push: Vector3, amount: float, from: Node) -> void:
+	take_hit(amount * 1.5, from)
+
+func display_name() -> String:
+	return what()
+
 func take_hit(amount: float, from: Node = null) -> void:
 	if not alive:
 		return
@@ -141,7 +161,7 @@ func _ghost_tick(delta: float) -> void:
 	var world := get_tree().current_scene
 	var dir: Vector3 = -_gun.global_transform.basis.z
 	var g: Dictionary = gun_spec()
-	Effects.muzzle_flash(world, _muzzle.global_position + dir * 0.1, dir, Firearm.flash_of(g))
+	Effects.muzzle_flash(world, _muzzle.global_position + dir * 0.1, dir, Firearm.flash_of(g), _muzzle)
 	Firearm.report(world, g, _muzzle.global_position)
 	_cycled()
 	Effects.bullet(world, _muzzle.global_position, dir * float(g["muzzle"]), null, 0.0, team,
@@ -176,7 +196,7 @@ func _physics_process(delta: float) -> void:
 		want_pitch = atan2(to.y, Vector2(to.x, to.z).length())
 	else:
 		# sweeping its arc while there is nothing to shoot
-		want_yaw = facing + sin(Time.get_ticks_msec() * 0.0006) * ARC * 0.8
+		want_yaw = facing + sin(Sim.sea_time * 0.6) * ARC * 0.8
 	var dy: float = clampf(wrapf(want_yaw - _yaw, -PI, PI), -TURN * delta, TURN * delta)
 	_yaw = _clamp_arc(_yaw + dy)
 	_pitch = move_toward(_pitch, clampf(want_pitch, -0.5, 0.6), TURN * delta)
@@ -192,7 +212,7 @@ func _physics_process(delta: float) -> void:
 	var was: String = KillFeed.cause
 	KillFeed.cause = "sentry"
 	Firearm.fire(world, owner_node if is_instance_valid(owner_node) else self, team,
-		Firearm.spec(GUN), _muzzle.global_position, dir, SPREAD)
+		Firearm.spec(GUN), _muzzle.global_position, dir, SPREAD, 1.0, false, Vector3.ZERO, _muzzle)
 	KillFeed.cause = was
 	rounds -= 1
 	_burst += 1
@@ -243,7 +263,8 @@ func _pick() -> Node3D:
 		if not is_instance_valid(n) or not n.is_alive():
 			continue
 		var at: Vector3 = _chest(n)
-		var d: float = from.distance_to(at)
+		# (the one it is on, unless there is another a good deal nearer)
+		var d: float = from.distance_to(at) * (0.7 if n == _target else 1.0)
 		if d > best_d:
 			continue
 		var to: Vector3 = at - from

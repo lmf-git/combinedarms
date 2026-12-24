@@ -1563,7 +1563,7 @@ func tick_obstacle() -> bool:
 	if _obstacle_test:
 		_obstacle_test = false
 		print("[obs] %d structures in %d cells" % [int(Obstacles.stats["count"]),
-			int(Obstacles.stats["cells"])])
+			Obstacles.filed().x])
 		# Every town building should answer for its own footprint.
 		var inside := 0
 		var missed := 0

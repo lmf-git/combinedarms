@@ -104,6 +104,7 @@ void fragment() {
 
 var _mi: MeshInstance3D
 var _mat: ShaderMaterial
+var _ball: ArrayMesh
 
 func build() -> void:
 	# wound to face outwards, a unit ball scaled where it is drawn
@@ -114,7 +115,8 @@ func build() -> void:
 	_mat.shader = sh
 	_mi = MeshInstance3D.new()
 	_mi.name = "MoonBody"
-	_mi.mesh = st.commit()
+	_ball = st.commit()
+	_mi.mesh = _ball
 	_mi.material_override = _mat
 	_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_mi.extra_cull_margin = 16384.0
@@ -139,6 +141,9 @@ func follow(cam: Camera3D, sun: Vector3) -> void:
 	var k: float = carry / dist
 	_mi.global_position = eye + to * k
 	_mi.scale = Vector3.ONE * (Sim.MOON_R * k)
+	var ball: ArrayMesh = MeshKit.dot() if MeshKit.is_dot(Sim.MOON_R / dist, get_viewport()) else _ball
+	if _mi.mesh != ball:
+		_mi.mesh = ball
 	# The same face to the planet all month, as the real one keeps.
 	var back: Vector3 = Sim.planet_to_world_dir(-Sim.moon_dir())
 	var up: Vector3 = Sim.planet_to_world_dir(Sim.MOON_AXIS.normalized())

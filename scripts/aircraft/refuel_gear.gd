@@ -131,13 +131,13 @@ static func _probe(root: Node3D, out: Dictionary, spec: Dictionary, mats: Dictio
 	var elbow := Vector3(side * 0.42, 0.34, -0.75)
 	var nose := Vector3(side * 0.46, 0.38, -2.15)
 	var st := MeshKit.begin()
-	_tube(st, Vector3.ZERO, elbow, 0.085, 0.07)
-	_tube(st, elbow, nose, 0.07, 0.05)
+	MeshKit.rod(st, Vector3.ZERO, elbow, 0.085, 0.07)
+	MeshKit.rod(st, elbow, nose, 0.07, 0.05)
 	arm.add_child(MeshKit.mi(MeshKit.finish(st, mats["paint"]), "Probe"))
 	var tip := nose + Vector3(0, 0, -0.26)
 	var ts := MeshKit.begin()
-	_tube(ts, nose, nose + Vector3(0, 0, -0.10), 0.075, 0.075)
-	_tube(ts, nose + Vector3(0, 0, -0.10), tip, 0.055, 0.03)
+	MeshKit.rod(ts, nose, nose + Vector3(0, 0, -0.10), 0.075, 0.075)
+	MeshKit.rod(ts, nose + Vector3(0, 0, -0.10), tip, 0.055, 0.03)
 	arm.add_child(MeshKit.mi(MeshKit.finish(ts, MeshKit.mat(Color(0.62, 0.63, 0.65), 0.3, 0.8)), "ProbeTip"))
 	var fixed: bool = bool(spec["aar"].get("fixed", false))
 	arm.visible = fixed
@@ -145,21 +145,6 @@ static func _probe(root: Node3D, out: Dictionary, spec: Dictionary, mats: Dictio
 		"tip": arm.position + tip}
 
 # --------------------------------------------------------------- tankers
-## A straight tube from `a` to `b`.
-static func _tube(st: SurfaceTool, a: Vector3, b: Vector3, r0: float, r1: float, seg := 10) -> void:
-	var z := (b - a).normalized()
-	var x := Vector3.UP.cross(z)
-	x = Vector3.RIGHT if x.length() < 0.01 else x.normalized()
-	var y := z.cross(x)
-	var r_a := PackedVector3Array()
-	var r_b := PackedVector3Array()
-	for i in seg:
-		var t := TAU * float(i) / float(seg)
-		var o: Vector3 = x * cos(t) + y * sin(t)
-		r_a.append(a + o * r0)
-		r_b.append(b + o * r1)
-	MeshKit.loft(st, [r_a, r_b], (a + b) * 0.5)
-
 ## The flying boom: a gimbal under the tail, the outer tube, the two ruddervators
 ## that fly it, and the inner tube that slides out to the receiver. The boom
 ## operator's window is in the fairing just ahead of it.
@@ -261,7 +246,7 @@ static func _hose(root: Node3D, s: Dictionary, mats: Dictionary) -> Dictionary:
 	for i in ribs:
 		var a := TAU * float(i) / float(ribs)
 		var o := Vector3(cos(a), sin(a), 0.0)
-		_tube(cup, o * 0.11 + Vector3(0, 0, -0.05), o * 0.36 + Vector3(0, 0, 0.55), 0.014, 0.010, 5)
+		MeshKit.rod(cup, o * 0.11 + Vector3(0, 0, -0.05), o * 0.36 + Vector3(0, 0, 0.55), 0.014, 0.010, 5)
 	bask.add_child(MeshKit.mi(MeshKit.finish(cup, MeshKit.mat(Color(0.30, 0.31, 0.32), 0.4, 0.7)), "Coupling"))
 	var can := MeshKit.begin()
 	MeshKit.cone(can, 0.35, 0.41, 0.48, 0.68, Vector3.ZERO, 20, false)
@@ -289,13 +274,25 @@ static func _director_lights(root: Node3D, spec: Dictionary) -> Array:
 			var sec: Array = JetFactory._section_at(stations, z)
 			var st := MeshKit.begin()
 			MeshKit.box(st, Vector3(0.30, 0.07, 0.62), Vector3.ZERO)
-			var col := Color(0.25, 1.0, 0.35) if i == 2 else \
-				(Color(1.0, 0.75, 0.2) if i in [1, 3] else Color(1.0, 0.25, 0.18))
-			var m := MeshKit.mat(col * 0.35, 0.4, 0.0, col)
-			m.emission_energy_multiplier = 0.0
-			var lamp := MeshKit.mi(MeshKit.finish(st, m), "DirectorLight")
+			var lamp := MeshKit.mi(MeshKit.finish(st, director(i, false)), "DirectorLight")
 			lamp.position = Vector3(side * 0.62, float(sec[3]) - float(sec[2]) * 0.975, z)
 			root.add_child(lamp)
-			row.append(m)
+			row.append(lamp)
 		rows.append(row)
 	return rows
+
+static var _directors := {}
+
+## The glass of the `i`th director light of a row, out or lit: green in the
+## middle, amber either side of that and red at the ends. What a lamp is lit
+## with is put over it (`AirRefuel._draw_lamps`): its own glass is every
+## tanker's.
+static func director(i: int, lit: bool) -> StandardMaterial3D:
+	var key := "%d%s" % [i, lit]
+	if not _directors.has(key):
+		var col := Color(0.25, 1.0, 0.35) if i == 2 else \
+			(Color(1.0, 0.75, 0.2) if i in [1, 3] else Color(1.0, 0.25, 0.18))
+		var m := MeshKit.mat(col * 0.35, 0.4, 0.0, col)
+		m.emission_energy_multiplier = 5.0 if lit else 0.0
+		_directors[key] = m
+	return _directors[key]

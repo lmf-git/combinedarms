@@ -56,6 +56,20 @@ final), **Ramp walk** (start on foot beside the flight line), **Carrier trap**
 **Rush** (sectors open one at a time), **Warlords** (sequential sectors paying
 command points), **Team Deathmatch**, **Free For All**.
 
+*In a town:* **CQB** (two squads on foot), **Ground Combat** (the same streets
+with armour in them) and **Combat** (aircraft over it as well), up to sixteen a
+side in whichever town you pick. Each is played for kills or, with PLAYED FOR
+set to **THREE POINTS**, for three places in the streets: a pole and a ring at
+A, B and C, one before each side's end of the town and one between them. Stand
+in a ring to take it -- faster with two or three of you, and not at all while
+one of theirs is in it -- and it is yours until they have taken it back down to
+nothing. Each one held pays a point every five seconds, and the first side to
+the number you set has it. They are on the compass, both maps and in the street
+itself, with a bar for the one you are standing in; both sides' fire teams share
+them out, go and take them, and turn back for one that is being taken off them.
+`--points=6 --pointstest --preset=cqb:foot --cqbtown=1` checks it, and
+`--points[=N]` starts any of the three that way.
+
 **Zombie Survival** is the whole country, overrun. You start on a road outside
 a town with a car and a pistol, and go where you like; there is no score to
 reach and no waves. The dead are where people were: thick in the towns, a few
@@ -640,8 +654,44 @@ then bounced for several seconds. Measured swing on spawn: 1.44 m and still
 moving at three seconds, against 0.02 m and settled inside a frame now.
 
 `W`/`S` drive, `A`/`D` steer, `X` brake, mouse lays the turret (rate-limited
-slew), `SPACE` main gun, `V` coax, `C` gunner sight, `U` to get out. A light
-4x4 has no main gun and no coaxial: `SPACE` runs the gun on the roof.
+slew), `SPACE` main gun, `K` coax, `P` gunner's sight, `O` the commander's (the
+sensor page), `C` smoke, `U` to get out. A light 4x4 has no main gun and no
+coaxial: `SPACE` runs the gun on the roof.
+
+**The gunner's sight** (`P`, `Tank._look`) is steadied apart from the gun. It stays on
+what it was laid on while the hull pitches and turns under it, the mouse is as much
+finer in it as the view is narrower, and firing throws neither. The barrel comes after
+it at its own rate: until it is there a ring shows where it is really pointing, and the
+round goes where the barrel does. The sight of a vehicle that lobs what it fires, or
+launches it, is left on the mount.
+
+What an aimed gun does to what stands in the street is by what it fires. A shell bursts
+on whatever would stop it -- a parked car, a lorry, a stall, a fence -- and takes a
+hedge or a shut door with it on the way to what is behind. An autocannon has a stall or
+a lorry down in a few rounds, a machine gun gets through a crate, a fence or sandbags in
+time.
+
+**The corners of the driver's screen** (`DriverPanels`): `[` turns over what is in
+the lower left one and `]` what is in the lower right, out of what the vehicle has
+to show -- its radar, what its gunner sees, what is behind it, the map. What was up
+is kept for each sort of vehicle: cars, armour, and what shoots at aircraft. The
+second look at the world (`SecondView`) is drawn 24 times a second without the
+sun's shadows, for each view with the sun in it costs all of those over again.
+
+**The radar** of an anti-aircraft gun or battery (`TankRadar`) is the aerial you see
+turning on it, and the scope in the corner is what that sees: contacts light up as
+the beam passes and fade behind it, and a hill hides what is behind it. It follows
+the nearest of theirs in the air by itself, `T` goes on to the next, `-` and `=` set
+how far the scope reaches. The followed one has its range, height and speed beside
+the scope, a ring in the sky ahead of it where the guns have to be pointed, and the
+missiles go to it; its pilot hears that he is being tracked.
+
+**Smoke** (`TankSmoke`): tanks, infantry fighting vehicles, howitzers, anti-aircraft
+guns and open or armed 4x4s have two salvos, each loaded again in 45 seconds. Six
+canisters go out in a fan and four up over the roof. Behind it nobody can see the
+vehicle, nor can a missile that goes by what it sees; a missile that is on its way is
+called out with where it comes from. A crew on its own throws it when it has one
+after it or has been hit hard, and backs away.
 
 ## A tank that could not turn
 
@@ -861,6 +911,15 @@ nothing to land on and fell for ever. Measured, 640 m below the airfield and
 still accelerating. Wreckage is ballistic against the height field instead,
 bounces once or twice and comes to rest.
 
+An **aircraft** with nobody alive to fly it goes on as it was left (`LastFlight`), and
+no two alike: on the power it had, on some other that a dead hand has pushed it to,
+surging, failing, or with the engines out -- which of them is drawn by lot, and may
+change on the way -- until it comes down somewhere, ten seconds or a minute later. One
+that has been *destroyed* has its engines go out, or splutter on for a few seconds;
+what is left of it is slowed by the air like anything else that size, falls each in its
+own way and loses pieces as it does. The other machines of a session see the same
+aircraft fly on.
+
 A **ship** over ninety metres **breaks her back**. The intact hull is put away
 and two sections are lofted from the same station profile either side of the
 fracture, each hung on a node at the break so it tips about the break rather
@@ -916,6 +975,13 @@ side of a transport goes in and hits whoever is standing behind it, a pistol
 round stops in the skin, and a sniper's round crosses the hold and comes out
 of the far side. `--holdfire` checks all three.
 
+And through what is in a room by what there is of it. A bookcase is boards and
+books, a wardrobe boards and coats, and under a table there is nothing at all: a
+rifle round goes through any of them, a pistol round through a bookcase or a door
+and not through a fridge or a filing cabinet. Furniture hides you; it does not
+stop much. The same goes for being seen: a man behind a table is seen under it, by
+you and by them. `--furntest --preset=cqb:foot --cqbtown=1` checks it.
+
 A kill made through a wall or a skin is a wallbang, and the kill feed shows a
 brick wall after the weapon. A kill by a killstreak shows that streak's mark
 (the one on the deploy menu): the sentry, the dogs, the attack helicopter, the
@@ -941,6 +1007,103 @@ Up out of the seat of a transport in flight, the seats are left empty -- the
 autopilot is flying it -- and the hint on the flight deck says where the
 stairs down to the hold are. `--seatwalk --preset=free:c17` walks it: off the
 flight deck, down to the hold, into a vehicle carried there, firing on the way.
+
+### Pointing things out
+
+`J` (or the side button of the mouse) marks whatever is in the middle of the
+view, on foot or in a vehicle's seat, through a scope or field glasses as well: a
+place, or one of theirs. Everybody on the side has it on the glass, on the compass
+along the top of the screen and on every map (`MarksHud`); one of theirs stays
+marked for nine seconds wherever he goes, the side's own men hear of him as they
+do from one another (`CqbMatch.contact`), and somebody else dropping a man you
+marked is worth 25 to you.
+
+Held down it is an order (`CqbMatch.order`): the men of your own fire team go there
+and keep it -- up on a floor if that is where it is -- and say so when they are in
+position, until they are sent somewhere else. Shown the ground at your feet, they
+come back to you.
+
+In a session it is the pointing that is sent and not what came of it: which of
+theirs is standing there every machine finds out for itself, and only the host, who
+has the men, gives them the order. `--marktest --preset=cqb:foot --cqbtown=1`
+checks marking, sending and calling back.
+
+### The men on both sides
+
+They shoot at what there is to be seen of you and not at where you are
+(`Soldier._what_shows`): your head over a wall, the middle of you, or nothing. A man
+with something between his barrel and you does not fire into it. He gets up off his knee,
+steps out from the corner, crosses to the next window (`CqbMatch.find_shot`); and when
+you have gone out of sight one man in three comes straight in after you and the others
+round by one side and the other (`find_round`). Whoever he has taken on he stays with
+until that one has been gone a second or more, or somebody is as good as on top of him.
+
+He has what he carries and no more: the magazines for his rifle, a pistol for when that
+is empty and you are close, and after that whatever there is -- a rifle somebody has
+dropped, a crate his side has been sent. A sentry gun, a machine-gun post and a dog can
+be shot, burnt, blown up and knifed; a sentry stands about half a magazine of a rifle.
+`--aitest --preset=cqb:foot --cqbtown=1` checks it: somebody behind a wall, three in
+plain view, an empty rifle and then an empty pistol, a rifle on the ground, a sentry and
+a dog.
+
+### What breaks
+
+Walls lose the pieces that are knocked out of them, and a floor with nothing left under
+it comes down. A tall building stands on its columns, each one line from the ground to
+the roof. Rounds, cannon and blasts strip the concrete off a column, down to its core
+and the bars in it: that is the look of it, and a round goes through the corner that is
+gone. What brings one down is charges and heavy rockets, and enough of them the
+building; a stump is left on the floor and one under the ceiling.
+
+What stands about in the street -- crates, stalls, fences, garden walls, sandbags,
+benches, kiosks, planters, parked cars -- wears down under whatever hits it and then
+goes (`TownSet.prop_shot`, `props_blast`): a crate after a few rounds of a machine gun,
+a garden wall after a belt of it, any of them after one shell.
+
+### Riding a round
+
+`Y` arms the weapon camera: the view goes with a round as it leaves, a bullet slowed
+down until it can be watched and a shell or a missile at its own pace, and comes back
+when what it did has been seen. A man it goes into is shown from the inside from where
+it broke the skin. The camera says that it is armed in the top left corner, and it is off
+whenever the game is started. Of a gun on a vehicle or an aircraft that goes on firing it
+takes the first round of each burst. Meanwhile your hands go on with what they were
+doing: the bolt is worked, a reload is finished, and `R` begins one.
+
+Reloaded with the right button held, a weapon is kept up in front of you, the magazine
+and the hand on it in view and the aim point clear, and the sights are back as soon as it
+is done.
+
+### Grenades
+
+`G` throws a fragmentation grenade; `X` throws what the class carries besides
+(`Grenade.LOBS`, chosen on the deploy screen under THROWN): a flashbang, smoke or an
+incendiary. Smoke pours out of the can where it stopped, as far as the walls round
+it let it, and for twenty seconds nobody sees through it, on either side
+(`SmokePall`, `SmokeScreen.blocks`); standing in it, it is all there is to see. An
+incendiary breaks on what it meets and the ground there burns for ten seconds.
+
+The AI throw them too (`Soldier`). A man who knows somebody is behind a wall puts
+one over it, if none of his own are near it; one who is pinned with nothing to get
+behind puts smoke between himself and them; and a man with one at his feet runs, if
+he has noticed it. A side takes turns at it (`CqbMatch.THROW_EVERY`). Yours to run
+from is shown round the middle of the view, beating faster the nearer it is.
+`--lobtest --preset=cqb:foot --cqbtown=1` checks all of it. Scripted fights (the
+campaign's) have none of the AI's.
+
+### The Javelin
+
+The TANK HUNTER class carries one with three missiles, and any class can have it as
+its second weapon. The right button puts his face in the launch unit; held on a
+vehicle for two seconds it locks, and then it finds its own way (`TankKiller`). `V`
+sets it to go over the top and down through the roof, which knocks out any tank, or
+straight in, for one under a bridge or close by; the gunsmith says which it begins
+with. Nearer than 45 m it always goes straight. Smoke breaks the lock, before it is
+fired and after. In a match with vehicles and eight or more a side, one man in each
+squad has a single round for his own use.
+`--javelintest --preset=free:f16` checks it, with the smoke, the panels and the radar.
+(Not right yet: sent straight in by a man standing on level ground, at 520 m, it did
+the tank no harm in that test. Over the top it does.)
 
 ## Controls
 
@@ -968,10 +1131,12 @@ flight deck, down to the hold, into a vehicle carried there, firing on the way.
 | `C` / `V` | flares / chaff |
 | `N` | night vision |
 | `N` (pod up) | sensor channel: TV, night, white hot, black hot |
-| `[` / `]` | cycle the left / right corner panel: off, sensor, radar, minimap |
+| `[` / `]` | cycle the left / right corner panel: off, sensor, radar, minimap; in a vehicle its radar, gunner's sight, rear view and map |
 | `-` / `=` | radar range: 10, 20, 40 or 80 km |
-| `Y` | weapon camera — ride the round you just released |
+| `C` / `T` (in a vehicle) | throw smoke / follow the next aircraft on the radar |
+| `Y` | weapon camera on / off — ride the round you just released; a line at the top left says while it is on |
 | `J` (in a hold) | take the gun station from inside a gunship |
+| `J` (on foot, driving) | point a place or one of theirs out to your side; held down, send your fire team there |
 | `M` | tactical map — baked relief, roads, towns, objectives, contacts |
 | `O` | the same map drawn on the planet: drag to turn it, wheel to zoom |
 | `L` | landing lamp |
@@ -981,6 +1146,17 @@ flight deck, down to the hold, into a vehicle carried there, firing on the way.
 | `;` | mouse stick on / off |
 | `H` | fly-by-wire on / off (STOVL conversion on the F-35B) |
 | `ESC` menu · `F2` hide the control legend |
+
+`ESC` → SETTINGS → DISPLAY has fullscreen, vsync, and what the picture costs:
+
+- **SHADOWS**, HIGHEST to NONE: how fine a picture the sun's shadows are drawn into.
+  HIGH is the default; HIGHEST is what there was before there was a choice, four times
+  the size. In a street fight at 1600 × 900 on an M3 the graphics card took 11.0 ms a
+  frame at HIGHEST, 8.3 at HIGH, 7.9 at LOW and 6.3 with none.
+- **RENDER SCALE**, 100 to 50 %: what the world is drawn at before it is blown up to
+  fill the window (by MetalFX on a Mac that has it, FSR anywhere else). What is written
+  over it stays sharp. The same frame took 8.7 ms at 100 %, 6.9 at 75 and 5.4 at 50.
+- **SHOW FRAME RATE**, in the top left corner.
 
 ### Flying with the mouse
 
@@ -2111,14 +2287,22 @@ scripts/aircraft/   jet_spec.gd      the airframe table, gathered from models/
                     models/<id>.gd   one airframe a file: its tuning, its shape, its own details()
                     jet_factory.gd   builds an airframe + its moving parts
                     aircraft.gd      flight model, gear, bays, stores, damage
+                    last_flight.gd   an aircraft with nobody alive at the controls, and one that is a wreck
                     player_jet.gd    human pilot + the scripted test pilot
 scripts/vehicles/   vehicle_spec.gd  the ground vehicle table (VehicleSpec.KINDS), gathered from models/
                     models/<id>.gd   one vehicle a file: its numbers and its own details()
                     tank_model.gd    builds a vehicle's hull, chassis and turret
                     tank.gd          driving, gunnery, the AI crew, damage
+                    tank_radar.gd    the radar of what shoots at aircraft: its aerial and what it follows
+                    tank_smoke.gd    the smoke a vehicle throws, and what its crew know of a missile
+scripts/core/       far_model.gd     the coarse self of a vehicle or an aircraft, far off
+                    errand.gd        work for a worker thread, for somebody who may be gone by then
 scripts/weapons/    weapon_spec.gd   store database and store meshes
                     missile.gd       separation, boost, PN guidance, fuse
+                    tank_killer.gd   the Javelin's own way of flying and seeing
                     effects.gd       tracers, explosions, smoke, embers
+                    puffs.gd         smoke, sparks and trails: soft pictures, each let go and left to itself
+                    smoke_pall.gd    a can of smoke: how it spreads, hides and thins
 scripts/world/      world.gd         main scene: building the world, starting a mission, the frame
                     mission_setup.gd each mission's own pieces: battle, strike, ramp, rocket, threats
                     match_session.gd hosting, joining, REDEPLOY and where each mode starts you
@@ -2137,12 +2321,18 @@ scripts/world/      world.gd         main scene: building the world, starting a 
                     airbase.gd       runway, markings, lighting, PAPI
                     scenery.gd       towns, military sites, scatter, home base
                     weather.gd       cloud deck and environment presets
+                    rehearsal.gd     one of everything first drawn in a fight, shown out of sight beforehand
                     pilot.gd         posable aircrew figure
+                    body/far_man.gd  a man past 28 m as one mesh
+                    body/sitting.gd  a body being sculpted off the main thread, and what has been done to it
                     ragdoll.gd       jointed rigid-body crew
 scripts/infantry/   street_fight.gd  the CQB match and firing range as the world runs them
                     cqb.gd           the street fight itself: ground, routes, men, armour, plans
                     killstreaks.gd   streaks: earned, picked on the map, called in, pictured
                     streaks/         one file per streak's actor (gun run, mortar round, drone...)
+                    marks.gd         what has been pointed out, and the fire team's orders
+                    glass.gd         every pane of glass in a town, and what breaks it
+                    grenade.gd       what is thrown: frag, flashbang, smoke, incendiary; and the arc of it
                     gun_model.gd     the parts kit and drawing helpers every small arm is built with
                     guns/<id>.gd     one weapon a file: its finish and its shape (handgun_model.gd: what the pistols share)
 scripts/net/        net_link.gd      the session: peers, roster, sides, ghosts, the match
@@ -2157,6 +2347,9 @@ scripts/ai/         ai_plane.gd      patrol / engage / extend / defend
                     ground_target.gd hangars, radars, fuel, shooting SAM sites
 scripts/ui/         hud.gd           world-referenced HUD
                     cqb_map.gd       the street fight's map panel
+                    marks_hud.gd     marks on the glass, the compass and the maps
+                    driver_panels.gd the two corners of a driver's screen
+                    second_view.gd   the world from a second place, small and cheap
                     key_card.gd      the F2 key card
                     menu.gd          hangar screen
 
@@ -2166,6 +2359,17 @@ native/src/         field.rs         the land before anything is built on it
                     survey.rs        what height it was built to
                     raster.rs        ground mask, climate, road ribbons, map
                     index.rs         cell keys and the segment grid
+                    solid.rs         what stands on the ground, as boxes: what a line or a man meets
+                    flight.rs        a tick of a round's flight with nothing in its way
+                    decks.rs         the road bridges' decks
+                    dips.rs          the ground with the holes blown in it
+                    drawn.rs         the ground under a vehicle's wheels
+                    walls.rs         broken walls, and what is left hanging of them
+                    pieces.rs        a street fight's route grids
+                    panels.rs        a car's sheet metal crushed, burnt or bent
+                    sculpt.rs        bodies, meshed as one surface; face.rs the heads
+                    shapes.rs        a mesh put together out of a few simple shapes
+                    pool.rs          which threads a piece of work goes on
                     lib.rs           the `Terra` class the game calls
 ```
 
@@ -2217,7 +2421,8 @@ the gear and the crash test, so there is no collision mesh for the world at all.
 ## Test harness
 
 The game can fly itself, which is how the flight model was tuned. Arguments go
-after `--`:
+after `--`. A run that takes one of the `--…test` flags starts with the sound off
+(`Sim.hushed`); `--loud` with it lets you hear it.
 
 ```
 godot --headless --path . --quit-after 9000 -- --preset=landing --auto=land --dump=100

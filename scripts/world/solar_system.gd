@@ -166,6 +166,9 @@ void fragment() {
 
 var _body: Array = []          # MeshInstance3D a planet, in PLANETS order
 var _mats: Array = []
+var _ball: ArrayMesh
+## What they were last put in the sky for: [visiting, the camera's reach].
+var _put_for: Array = []
 var _ring: MeshInstance3D
 var _ring_mat: ShaderMaterial
 ## The planet the eye is at, or "" for home; and which way is down to it
@@ -176,7 +179,7 @@ var visit_down := Vector3.DOWN
 var visit_alt := 0.6
 
 func build() -> void:
-	var sphere: ArrayMesh = MeshKit.globe(MeshKit.even_rings(64), 128, 1.0, true, true).commit()
+	_ball = MeshKit.globe(MeshKit.even_rings(64), 128, 1.0, true, true).commit()
 	var sh := Shader.new()
 	sh.code = SHADER
 	for i in PLANETS.size():
@@ -189,7 +192,7 @@ func build() -> void:
 		m.set_shader_parameter("seed", float(i) * 0.37)
 		var mi := MeshInstance3D.new()
 		mi.name = String(pd[0]).capitalize()
-		mi.mesh = sphere
+		mi.mesh = MeshKit.dot()
 		mi.material_override = m
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.extra_cull_margin = 16384.0
@@ -267,9 +270,20 @@ func follow(cam: Camera3D, sun: Vector3) -> void:
 			eye_p = here - Sim.world_to_planet_dir(visit_down) * float(PLANETS[at_i][1]) * (1.0 + visit_alt)
 	var eye: Vector3 = cam.global_position
 	var carry_most: float = cam.far * 0.9
-	_ring.visible = false
+	# They are carried round the eye together, and one of them is worked out
+	# afresh each frame: from home none of them moves a pixel in a minute. All
+	# of them, visiting one, or on first coming away.
+	global_position = eye
+	var put_for: Array = [visiting, cam.far]
+	var all: bool = visiting != "" or put_for != _put_for
+	_put_for = put_for
+	var turn: int = Engine.get_process_frames() % PLANETS.size()
 	for i in PLANETS.size():
+		if not all and i != turn:
+			continue
 		var mi: MeshInstance3D = _body[i]
+		if bool(PLANETS[i][8]):
+			_ring.visible = false
 		# home is the planet itself, drawn by `Planet`, until it is far off
 		if i == 2 and visiting == "":
 			mi.visible = false
@@ -283,8 +297,11 @@ func follow(cam: Camera3D, sun: Vector3) -> void:
 		var shown_r: float = maxf(ang, MIN_ANG * 0.5)
 		var carry: float = carry_most * (0.98 if i == at_i else 1.0)
 		mi.visible = true
-		mi.global_position = eye + to_w * carry
+		mi.position = to_w * carry
 		mi.scale = Vector3.ONE * (shown_r * carry)
+		var ball: ArrayMesh = MeshKit.dot() if MeshKit.is_dot(shown_r, get_viewport()) else _ball
+		if mi.mesh != ball:
+			mi.mesh = ball
 		# lit from where the sun is from it: the one being visited from where
 		# the sky's own sun is, so it and the ship are lit alike
 		var from_sun: Vector3 = Sim.planet_to_world_dir(-helio(i, sun_p, days).normalized())
@@ -295,8 +312,8 @@ func follow(cam: Camera3D, sun: Vector3) -> void:
 		m.set_shader_parameter("show", 1.0 if visiting != "" else _daylight(eye, sun))
 		if bool(pd[8]):
 			_ring.visible = true
-			_ring.global_position = mi.global_position
-			_ring.global_basis = Basis(Vector3.RIGHT, 0.47).scaled(mi.scale)
+			_ring.position = mi.position
+			_ring.basis = Basis(Vector3.RIGHT, 0.47).scaled(mi.scale)
 			_ring_mat.set_shader_parameter("lit", clampf(from_sun.dot(Vector3.UP) * 0.5 + 0.7, 0.2, 1.0))
 
 ## How much a planet shows through the sky: from inside the lit air, hardly.

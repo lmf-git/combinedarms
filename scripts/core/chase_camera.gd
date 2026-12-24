@@ -50,6 +50,7 @@ var weapon_cam: Node3D = null:   # ride a round in flight
 		weapon_cam = v
 		_wcam_live = v != null
 		if v == null:
+			_wcam_small = false
 			remove_meta(&"ride_planes")
 ## Set while a ride is on, including the frames between the round going off and
 ## this camera noticing and starting to hold on the spot. Without it there was
@@ -63,6 +64,13 @@ var _wcam_blend := 1.0
 var _wcam_age := 0.0
 var _wcam_far_was := 0.0
 var _wcam_prev: Node3D = null
+## Where it was in the last picture of it (`WoundView.ride_on`): it is drawn up to a
+## tick behind where it has got to.
+var ridden_at := Vector3.ZERO
+## The last frame's ride was a bullet's: taken straight on to another -- from
+## the round to its way through a man, and back onto it out of him -- the view
+## goes on from where it is instead of being set up afresh behind the new one.
+var _wcam_small := false
 var _wcam_hold := 0.0
 var _wcam_off := Vector3.ZERO
 var _wcam_look := Vector3.FORWARD
@@ -264,7 +272,7 @@ func _process(delta: float) -> void:
 				wp = wxf * (weapon_cam.call("ride_centre") as Vector3)
 			# a bullet is ridden from the first frame at its own scale: eased in
 			# from a missile's boom it spent its whole flight twenty metres back
-			if rs < 0.05 and _wcam_prev != weapon_cam:
+			if rs < 0.05 and _wcam_prev != weapon_cam and not _wcam_small:
 				_ride_s = rs
 			_ride_s = lerpf(_ride_s, rs, clampf(delta * 2.0, 0.0, 1.0))
 			rs = _ride_s
@@ -326,7 +334,11 @@ func _process(delta: float) -> void:
 			# direction of flight swings as the weapon guides, and the terrain
 			# floor snaps as the ground comes up under it.
 			var off := want - wp
-			if fresh and rs < 0.05:
+			var on_from: bool = _wcam_small and rs < 0.05
+			_wcam_small = rs < 0.05
+			if fresh and on_from:
+				_wcam_blend = 1.0
+			elif fresh and rs < 0.05:
 				_wcam_off = off
 				_wcam_look = wdir
 				_wcam_blend = 1.0
@@ -380,6 +392,7 @@ func _process(delta: float) -> void:
 				_wcam_off = _wcam_off.lerp(off, k)
 				_wcam_look = _wcam_look.slerp(wdir, k).normalized()
 			_wcam_prev = weapon_cam
+			ridden_at = wp
 			# Free look rides with it: ALT swings the view round the round --
 			# the boom and the line of sight together, about the round itself
 			# -- so you can look back at the launcher, down at the target or

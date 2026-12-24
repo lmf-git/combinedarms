@@ -20,8 +20,11 @@
 //! collected a frame or two later. Nothing here ever blocks a frame.
 
 use crate::index::FxHasher;
+use crate::pool;
+use crate::solid;
 use crate::sphere;
 use crate::world::Ground;
+use godot::prelude::Vector2;
 use rayon::prelude::*;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::BuildHasherDefault;
@@ -50,35 +53,30 @@ const BLOCKED: u8 = 0;
 
 // ------------------------------------------------------------ what it knows
 
-/// The obstacle field, as `Obstacles._ent` lays it out: x, ybase, z, hx,
-/// height, hz, cos, -sin, eight floats a box; and whether each is standing.
+/// What stands in one strip of a tile, out of the obstacle field: x, ybase, z,
+/// hx, height, hz, cos, -sin, eight floats a box.
+///
+/// The planner had a copy of the whole field, three megabytes, taken and filed
+/// again for every change anywhere in it; and a town being fought over changes
+/// every second.
 struct Boxes {
     ent: Vec<f32>,
-    #[allow(dead_code)]
-    live: Vec<bool>,
-    /// box ids by 32 m cell
+    /// box numbers by 32 m cell
     hash: Fx<(i32, i32), Vec<u32>>,
 }
 
 const BOX_CELL: f32 = 32.0;
 
-impl Boxes {
-    fn empty() -> Boxes {
-        Boxes { ent: Vec::new(), live: Vec::new(), hash: Fx::default() }
-    }
+/// How far outside a cell a box can stand and still be in the way in it.
+const BESIDE: f32 = 2.0;
 
-    fn build(ent: Vec<f32>, dead: &[u8]) -> Boxes {
-        let n = ent.len() / 8;
-        let mut live = vec![false; n];
+impl Boxes {
+    fn within(x0: f32, z0: f32, x1: f32, z1: f32) -> Boxes {
+        let ent = solid::in_the_way(Vector2::new(x0 - BESIDE, z0 - BESIDE), Vector2::new(x1 + BESIDE, z1 + BESIDE));
         let mut hash: Fx<(i32, i32), Vec<u32>> = Fx::default();
-        for i in 0..n {
-            // LIVE only: a soft entry stops rounds and nothing else
-            live[i] = dead.get(i).copied().unwrap_or(0) == 0;
-            if !live[i] {
-                continue;
-            }
+        for i in 0..ent.len() / 8 {
             let b = i * 8;
-            let r = (ent[b + 3] * ent[b + 3] + ent[b + 5] * ent[b + 5]).sqrt() + 2.0;
+            let r = (ent[b + 3] * ent[b + 3] + ent[b + 5] * ent[b + 5]).sqrt() + BESIDE;
             let (x, z) = (ent[b], ent[b + 2]);
             for j in ((z - r) / BOX_CELL).floor() as i32..=((z + r) / BOX_CELL).floor() as i32 {
                 for k in ((x - r) / BOX_CELL).floor() as i32..=((x + r) / BOX_CELL).floor() as i32 {
@@ -86,7 +84,7 @@ impl Boxes {
                 }
             }
         }
-        Boxes { ent, live, hash }
+        Boxes { ent, hash }
     }
 
     /// The tallest standing box over (x, z), grown by `pad` all round, as its
@@ -123,30 +121,25 @@ struct Deck {
 
 const DECK_HALF: f32 = 7.5;
 
-/// Shared, not copied: a reader takes its own handle on both and lets the lock
-/// go before it does anything with them (see `KNOWN`).
-#[derive(Clone)]
-struct Known {
-    boxes: Arc<Boxes>,
-    decks: Arc<Vec<Deck>>,
+/// Shared, not copied: a reader takes its own handle and lets the lock go
+/// before it does anything with it. No lock here, nor the field's (`solid`), is
+/// ever held across work on the pool. A tile build held a read lock through its
+/// parallel loops, and an update of the field waiting for the write lock made
+/// every later reader wait behind it -- among them the very workers the tile
+/// build was waiting on. The pool stopped, and the main thread with it, as soon
+/// as anything asked it for a route or a sight line: a nuclear burst, which
+/// changes more of the field at once than anything else, froze the game seconds
+/// after it went off.
+static DECKS: RwLock<Option<Arc<Vec<Deck>>>> = RwLock::new(None);
+
+fn decks_now() -> Arc<Vec<Deck>> {
+    DECKS.read().unwrap().clone().unwrap_or_default()
 }
 
-/// Held only long enough to take or swap the handles, never across work on the
-/// pool. A tile build held the read lock through its parallel loops, and an
-/// update of the field (`set_boxes_now`, itself on the pool) waiting for the
-/// write lock made every later reader wait behind it -- among them the very
-/// workers the tile build was waiting on. The pool stopped, and the main
-/// thread with it, as soon as anything asked it for a route or a sight line:
-/// a nuclear burst, which changes more of the field at once than anything
-/// else, froze the game seconds after it went off.
-static KNOWN: RwLock<Option<Known>> = RwLock::new(None);
-
-/// The field as it stands, to work from with no lock held.
-fn known_now() -> Known {
-    KNOWN.read().unwrap().clone().unwrap_or_else(|| Known {
-        boxes: Arc::new(Boxes::empty()),
-        decks: Arc::new(Vec::new()),
-    })
+/// What there is to go round, over and under in a strip of a tile.
+struct Known {
+    boxes: Boxes,
+    decks: Arc<Vec<Deck>>,
 }
 
 /// The tiles built so far, fine and coarse, keyed by tile; and a count that
@@ -184,24 +177,9 @@ pub fn reset() {
     });
 }
 
-/// The obstacle field, whole. `rects` are where it changed (x0, z0, x1, z1
-/// each); empty with `all` true means everything is to be looked at again.
-pub fn set_boxes(ent: Vec<f32>, dead: &[u8], rects: &[f32], all: bool) {
-    // hashed on the pool: a town's worth of boxes is tens of milliseconds
-    let dead = dead.to_vec();
-    let rects = rects.to_vec();
-    nav_pool().spawn(move || set_boxes_now(ent, &dead, &rects, all));
-}
-
-fn set_boxes_now(ent: Vec<f32>, dead: &[u8], rects: &[f32], all: bool) {
-    let boxes = Boxes::build(ent, dead);
-    {
-        let mut k = KNOWN.write().unwrap();
-        match k.as_mut() {
-            Some(kn) => kn.boxes = Arc::new(boxes),
-            None => *k = Some(Known { boxes: Arc::new(boxes), decks: Arc::new(Vec::new()) }),
-        }
-    }
+/// The obstacle field has changed: in `rects` (x0, z0, x1, z1 each), or, with
+/// `all`, anywhere.
+pub fn changed(rects: &[f32], all: bool) {
     if all {
         reset();
     } else {
@@ -225,13 +203,7 @@ pub fn set_decks(lines: Vec<Vec<[f32; 2]>>, tops: Vec<Vec<f32>>, cuts: Vec<Vec<b
             rects.extend_from_slice(&[p[0] - 40.0, p[1] - 40.0, p[0] + 40.0, p[1] + 40.0]);
         }
     }
-    {
-        let mut k = KNOWN.write().unwrap();
-        match k.as_mut() {
-            Some(kn) => kn.decks = Arc::new(decks),
-            None => *k = Some(Known { boxes: Arc::new(Boxes::empty()), decks: Arc::new(decks) }),
-        }
-    }
+    *DECKS.write().unwrap() = Some(Arc::new(decks));
     forget(&rects);
 }
 
@@ -323,6 +295,41 @@ fn deck_within(decks: &[Deck], x: f32, z: f32, half: f32) -> DeckAt {
     }
 }
 
+/// The top of the standing deck (x, z) is beside, within `half` of its line, if
+/// it is beside the length of it and not off one of its ends.
+fn deck_beside(decks: &[Deck], x: f32, z: f32, half: f32) -> Option<f32> {
+    for d in decks {
+        let m = (half - DECK_HALF).max(0.0);
+        if x < d.bbox[0] - m || z < d.bbox[1] - m || x > d.bbox[2] + m || z > d.bbox[3] + m {
+            continue;
+        }
+        let last = d.pts.len().saturating_sub(2);
+        for s in 0..d.pts.len().saturating_sub(1) {
+            if d.cut.get(s).copied().unwrap_or(false) {
+                continue;
+            }
+            let (a, b) = (d.pts[s], d.pts[s + 1]);
+            let (abx, abz) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = (abx * abx + abz * abz).max(1e-3);
+            let t = ((x - a[0]) * abx + (z - a[1]) * abz) / l2;
+            if (s == 0 && t < 0.0) || (s == last && t > 1.0) {
+                continue;
+            }
+            let t = t.clamp(0.0, 1.0);
+            let (px, pz) = (a[0] + abx * t - x, a[1] + abz * t - z);
+            if px * px + pz * pz < half * half {
+                if let (Some(ya), Some(yb)) = (d.ys.get(s), d.ys.get(s + 1)) {
+                    let top = ya + (yb - ya) * t;
+                    if top.is_finite() {
+                        return Some(top);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 // ------------------------------------------------------- over and under a deck
 //
 // A fine cell a deck crosses is two places: the deck, and the ground under
@@ -351,6 +358,8 @@ const DECK_COST: [u8; 2] = [8, 4];
 /// is too low to stand under, the ground is shut too. The deck as somewhere
 /// to walk is narrower (`DECK_HALF`), so as not to route along its very edge.
 const DECK_EDGE: [f32; 2] = [8.5 + 0.5, 8.5 + 2.0];
+/// A deck this far under the ground beside it has its parapet under it too.
+const DECK_SUNK: f32 = -1.0;
 
 /// The costs of one cell `size` across with its corner at (x0, z0), sampled at
 /// `n` by `n` points: [foot, wheels].
@@ -377,6 +386,18 @@ fn cell_cost(g: &Ground, kn: &Known, x0: f32, z0: f32, size: f32, n: usize, char
                         if top.is_finite() && over > DECK_STEP && over < DECK_CLEAR[who] {
                             cost[who] = BLOCKED;
                         }
+                    }
+                    // and where the deck is no more than a step up, its
+                    // parapet stands between the two: on and off it by its
+                    // ends. (A whole cell wide, or a route slips between.)
+                    if cost[who] != BLOCKED
+                        && deck_beside(&kn.decks, cx, cz, DECK_EDGE[who].max(DECK_HALF + size))
+                            .is_some_and(|top| {
+                                let gy = heights[hj * stride + hi];
+                                top - gy > DECK_SUNK && top - gy < DECK_CLEAR[who]
+                            })
+                    {
+                        cost[who] = BLOCKED;
                     }
                 }
             }
@@ -486,8 +507,7 @@ fn ground_cost(g: &Ground, kn: &Known, x0: f32, z0: f32, size: f32, n: usize, ch
 fn build_tile(ti: i32, tj: i32, size: f32, side: i32, n: usize) -> Tile {
     let g = Ground::land();
     let chart = sphere::chart();
-    let known = known_now();
-    let kn: &Known = &known;
+    let decks = decks_now();
     let s = side as usize;
     let x0 = ti as f32 * side as f32 * size;
     let z0 = tj as f32 * side as f32 * size;
@@ -499,10 +519,15 @@ fn build_tile(ti: i32, tj: i32, size: f32, side: i32, n: usize) -> Tile {
             *h = g.world_y(x0 + i as f32 * size, z0 + j as f32 * size);
         }
     });
-    let rows: Vec<Vec<([u8; 2], [u8; 2])>> = (0..s).into_par_iter().map(|j| {
-        (0..s).map(|i| {
-            cell_cost(&g, kn, x0 + i as f32 * size, z0 + j as f32 * size, size, n, &chart,
-                &heights, stride, i, j)
+    // so many rows together, with what stands in them
+    let deep = ((BOX_CELL / size) as usize).max(1);
+    let rows: Vec<Vec<([u8; 2], [u8; 2])>> = (0..s.div_ceil(deep)).into_par_iter().map(|k| {
+        let these = k * deep..((k + 1) * deep).min(s);
+        let z = |j: usize| z0 + j as f32 * size;
+        let boxes = Boxes::within(x0, z(these.start), x0 + s as f32 * size, z(these.end));
+        let kn = Known { boxes, decks: decks.clone() };
+        these.flat_map(|j| (0..s).map(move |i| (i, j))).map(|(i, j)| {
+            cell_cost(&g, &kn, x0 + i as f32 * size, z(j), size, n, &chart, &heights, stride, i, j)
         }).collect()
     }).collect();
     let mut foot = Vec::with_capacity(s * s);
@@ -963,7 +988,7 @@ pub fn ground_route(who: usize, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz:
     let fa = ((ax / FINE).floor() as i32, (az / FINE).floor() as i32);
     let fb = ((bx / FINE).floor() as i32, (bz / FINE).floor() as i32);
     let mut result: (Vec<((i32, i32), usize)>, bool) = (Vec::new(), false);
-    let decks: Arc<Vec<Deck>> = known_now().decks;
+    let decks = decks_now();
     let g = Ground::now();
     // which layers an end of the route is on: by its height, under a deck
     let layers = |x: f32, y: f32, z: f32| -> [bool; 2] {
@@ -1178,29 +1203,9 @@ pub struct Done {
 
 static DONE: Mutex<Vec<Done>> = Mutex::new(Vec::new());
 
-/// Routes, tiles and updates of the field are worked on their own pool, half
-/// the cores, never the shared one. None of it is wanted this frame -- a route
-/// is collected whenever it is ready (`take`) -- but on the shared pool it
-/// took every worker, and whatever the frame did need from the pool (the sight
-/// lines, the wheels) waited behind it: a nuclear burst invalidated a town's
-/// worth of tiles at once, and the frame stood still until they were rebuilt.
-/// A job run on this pool keeps its own parallel loops on it.
-static NAV_POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-
-fn nav_pool() -> &'static rayon::ThreadPool {
-    NAV_POOL.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        rayon::ThreadPoolBuilder::new()
-            .num_threads((cores / 2).max(2))
-            .thread_name(|i| format!("nav {}", i))
-            .build()
-            .expect("the nav pool")
-    })
-}
-
 /// Find a ground route on the pool; collected later with `take`.
 pub fn request_ground(id: i64, who: usize, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) {
-    nav_pool().spawn(move || {
+    pool::routes().spawn(move || {
         let t0 = std::time::Instant::now();
         let (pts, reached) = ground_route(who, ax, ay, az, bx, by, bz);
         DONE.lock().unwrap().push(Done { id, pts, reached,
@@ -1210,7 +1215,7 @@ pub fn request_ground(id: i64, who: usize, ax: f32, ay: f32, az: f32, bx: f32, b
 
 pub fn request_air(id: i64, ax: f32, az: f32, bx: f32, bz: f32, agl: f32, climb: f32,
         threats: Vec<f32>) {
-    nav_pool().spawn(move || {
+    pool::routes().spawn(move || {
         let t0 = std::time::Instant::now();
         let pts = air_route(ax, az, bx, bz, agl, climb, &threats);
         DONE.lock().unwrap().push(Done { id, pts, reached: true,

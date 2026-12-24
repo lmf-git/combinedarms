@@ -351,32 +351,8 @@ func _thin(k: int) -> bool:
 ## from `threat` (and from each of `others`) cannot reach a man kneeling at:
 ## the deck's answer to `CqbMatch.find_cover`.
 func find_cover(from: Vector3, threat: Vector3, others: Array = []) -> Vector3:
-	var k: int = _area_l(_inv * from)
-	if k < 0:
-		return Vector3.INF
-	var look: Array = [k]
-	for pi in (_by_area[k] as Array):
-		var p: Array = portals[pi]
-		var o: int = int(p[1]) if int(p[0]) == k else int(p[0])
-		if not look.has(o) and not _is_flight(o):
-			look.append(o)
-	var cand: Array = []
-	for j in look:
-		var a: Array = areas[j]
-		var x: float = float(a[0]) + 0.6
-		while x <= float(a[2]) - 0.6:
-			var z: float = float(a[1]) + 0.6
-			while z <= float(a[3]) - 0.6:
-				var p: Vector3 = frame * Vector3(x, y_at(j, x, z), z)
-				var d: float = p.distance_to(from)
-				if d < 22.0 and p.distance_to(threat) > 6.0:
-					cand.append([d + p.distance_to(threat) * 0.05, p])
-				z += 1.6
-			x += 1.6
-	cand.sort_custom(func(u, v) -> bool: return float(u[0]) < float(v[0]))
 	var tried := 0
-	for c in cand:
-		var p: Vector3 = c[1]
+	for p in _near_by(from, threat, 6.0):
 		if Firearm.can_see(p + Vector3(0, 1.1, 0), threat):
 			continue
 		tried += 1
@@ -392,6 +368,50 @@ func find_cover(from: Vector3, threat: Vector3, others: Array = []) -> Vector3:
 		if ok:
 			return p
 	return Vector3.INF
+
+## Places near `from` with a clear way to `mark` for a man standing there, the nearest
+## first: the deck's answer to `CqbMatch.find_shot`.
+func shots_at(from: Vector3, mark: Vector3, reach: float) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var tried := 0
+	for p in _near_by(from, mark, 3.0):
+		tried += 1
+		if tried > 40 or out.size() >= 4:
+			break
+		if p.distance_to(mark) <= reach and Firearm.can_see(p + Vector3(0, 1.5, 0), mark):
+			out.append(p)
+	return out
+
+## Places to stand near `from`, on his own level or the next one over, no nearer than
+## `least` to `mark`: the nearest first.
+func _near_by(from: Vector3, mark: Vector3, least: float) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var k: int = _area_l(_inv * from)
+	if k < 0:
+		return out
+	var look: Array = [k]
+	for pi in (_by_area[k] as Array):
+		var p: Array = portals[pi]
+		var o: int = int(p[1]) if int(p[0]) == k else int(p[0])
+		if not look.has(o) and not _is_flight(o):
+			look.append(o)
+	var cand: Array = []
+	for j in look:
+		var a: Array = areas[j]
+		var x: float = float(a[0]) + 0.6
+		while x <= float(a[2]) - 0.6:
+			var z: float = float(a[1]) + 0.6
+			while z <= float(a[3]) - 0.6:
+				var p: Vector3 = frame * Vector3(x, y_at(j, x, z), z)
+				var d: float = p.distance_to(from)
+				if d < 22.0 and p.distance_to(mark) > least:
+					cand.append([d + p.distance_to(mark) * 0.05, p])
+				z += 1.6
+			x += 1.6
+	cand.sort_custom(func(u, v) -> bool: return float(u[0]) < float(v[0]))
+	for c in cand:
+		out.append(c[1])
+	return out
 
 ## Whether `p` is on the plan at all, near enough: what the fight's `covers`
 ## asks of the street grid.

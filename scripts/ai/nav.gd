@@ -10,10 +10,11 @@ extends Node
 ## height over the ground *there*, through whatever hill stood in between.
 ##
 ## A route is asked for and comes back a frame or two later, found on the
-## worker pool; nothing here ever holds up a frame. The planner keeps its own
-## picture of the obstacle field and the bridge decks, and this keeps it up to
-## date: everything when the world is built or the chart moves, and only where
-## something changed after that.
+## worker pool; nothing here ever holds up a frame. The planner works out what
+## the ground costs to cross a square at a time, where a route goes, from the
+## obstacle field and the bridge decks, and keeps it; this tells it what to work
+## out again: everything when the world is built or the chart moves, and only
+## where something changed after that.
 
 static var current: Nav = null
 
@@ -108,15 +109,10 @@ func _sync(_urgent: bool) -> void:
 			for k in range(_edit_seen - Obstacles.edit_base, Obstacles.edits.size()):
 				var r: Rect2 = Obstacles.edits[k]
 				rects.append_array([r.position.x, r.position.y, r.end.x, r.end.y])
-		# a shut door is a way through to a man on foot: he opens it as he
-		# comes to it (`Door`), so the planner sees the doorway, not the door
-		var dead: PackedByteArray = Obstacles._dead
-		if not Door.by_box.is_empty():
-			dead = dead.duplicate()
-			for id in Door.by_box:
-				if int(id) < dead.size():
-					dead[int(id)] = 1
-		Sim.native.nav_set_boxes(Obstacles._ent, dead, rects, all)
+		# (it reads the field itself, where a route goes, as `Obstacles.tell`
+		# left it: a shut door is a way through, `Obstacles.set_door`)
+		Obstacles.tell()
+		Sim.native.nav_changed(rects, all)
 		_box_gen = Obstacles.generation
 		_edit_seen = Obstacles.edit_count()
 	if _cut_gen != Sim.roads.cut_gen or not is_same(_deck_src, Sim.roads.road_bridges):

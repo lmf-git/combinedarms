@@ -12,6 +12,8 @@ var tank: Tank
 ## their mouths sit, for where the muzzle goes.
 var _tube_len := 3.0
 var _tube_rise := 0.9
+## The parts of every kind there has been, by kind and part.
+static var _kept := {}
 
 func _init(w: Tank) -> void:
 	tank = w
@@ -20,12 +22,58 @@ func _init(w: Tank) -> void:
 ## The model for this vehicle's class, then whatever its own file
 ## (`scripts/vehicles/models/`) draws on top of it.
 func build() -> void:
-	var body := MeshKit.panelled(VehicleSpec.KINDS[tank.kind]["hull"], 0.92, 0.10, 1.1)
-	var dark := MeshKit.mat(Color(0.11, 0.11, 0.12), 0.85, 0.2)
+	if not _paints.has(tank.kind):
+		_paints[tank.kind] = MeshKit.panelled(VehicleSpec.KINDS[tank.kind]["hull"], 0.92, 0.10, 1.1)
+	var body: Material = _paints[tank.kind]
+	var dark := MeshKit.shared(Color(0.11, 0.11, 0.12), 0.85, 0.2)
+	# the first of a kind is also what its far self is made from: the hull on
+	# its wheels, the turret and the gun, which turn on each other
+	var far: String = far_name(tank.kind)
+	var first: bool = far != "" and not FarModel.known(far)
+	if first:
+		MeshKit.note(true)
 	_build_class(body, dark)
 	var dt: GDScript = VehicleSpec.details_of(tank.kind)
 	if dt != null:
 		dt.call("details", tank, body, dark)
+	if first:
+		FarModel.make(far, [FarModel.gather(tank, {tank._turret: true}),
+			FarModel.gather(tank._turret, {tank._mantlet: true}), FarModel.gather(tank._mantlet)],
+			Color(0, 0, 0, 0), FarModel.BELOW_VEHICLE)
+		MeshKit.note(false)
+
+static var _paints := {}
+
+## What the far self of a kind goes by (`FarModel`). A car, a van or a lorry has
+## the street's own (`StreetCars.far_kind`), and none by this.
+static func far_name(kind: String) -> String:
+	var ch: Dictionary = VehicleSpec.KINDS[kind].get("chassis", {})
+	return "" if String(ch.get("mount", "")) == "car" else "vehicle|" + kind
+
+## This one, watched, to be drawn as that from far enough off.
+func far_off() -> FarModel:
+	var k: String = far_name(tank.kind)
+	var across: float = tank.bounds.get_longest_axis_size()
+	if k != "":
+		return FarModel.watch(tank, k, [tank, tank._turret, tank._mantlet], across, FarModel.BELOW_VEHICLE)
+	var kd: Dictionary = VehicleSpec.KINDS[tank.kind]
+	var paint: Color = tank.paint if tank.paint.a > 0.0 else Color(kd["hull"])
+	var body := tank.get_node("Chassis") as Node3D
+	var f := FarModel.watch(tank, StreetCars.far_kind(String(kd.get("style", "saloon")), tank.faction_look, paint),
+		[body], across, FarModel.BELOW_VEHICLE)
+	f.coat = paint
+	# its headlamps, which are seen a long way further than it is
+	for l: Dictionary in CarPanels.of(tank).lamps:
+		f.keep[l["lens"]] = true
+	return f
+
+## `st` as the part `nm` of it, in `m`: the first one's, for every one of the
+## kind there is, so a column of them is held once and drawn together.
+func _part(nm: String, st: SurfaceTool, m: Material) -> MeshInstance3D:
+	var key := "%s|%s" % [tank.kind, nm]
+	if not _kept.has(key):
+		_kept[key] = MeshKit.finish(st, m)
+	return MeshKit.mi(_kept[key], nm)
 
 func _build_class(body: Material, dark: Material) -> void:
 	var st := MeshKit.begin()
@@ -55,7 +103,7 @@ func _build_class(body: Material, dark: Material) -> void:
 	MeshKit.box(st, Vector3(1.2, 0.45, 1.1), Vector3(0, 1.28, 3.2 * k))   # engine deck
 	if tank.vclass() == "spg":
 		MeshKit.box(st, Vector3(2.6, 0.35, 1.2), Vector3(0, 0.30, 4.1))   # recoil spade
-	tank.add_child(MeshKit.mi(MeshKit.finish(st, body), "Hull"))
+	tank.add_child(_part("Hull", st, body))
 
 	# tracks: belt shell plus separate road wheels that follow the suspension
 	var tst := MeshKit.begin()
@@ -66,19 +114,12 @@ func _build_class(body: Material, dark: Material) -> void:
 		MeshKit.prism(tst, belt, Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0),
 			PackedFloat32Array([0.30, 0.30, 0.30, 0.30, 0.30, 0.30]),
 			Vector3(sx * Tank.TRACK_HALF * k, 0.02, 0))
-	tank.add_child(MeshKit.mi(MeshKit.finish(tst, dark), "Tracks"))
+	tank.add_child(_part("Tracks", tst, dark))
 
 	for sx in [-1.0, 1.0]:
 		for i in Tank.WHEELS_PER_SIDE:
 			var z := lerpf(-2.95 * k, 2.95 * k, float(i) / float(Tank.WHEELS_PER_SIDE - 1))
-			var w := MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = Tank.WHEEL_R * k
-			cyl.bottom_radius = Tank.WHEEL_R * k
-			cyl.height = 0.34
-			cyl.radial_segments = 10
-			w.mesh = cyl
-			w.material_override = MeshKit.mat(Color(0.17, 0.18, 0.17), 0.9, 0.1)
+			var w := MeshKit.tyre(Tank.WHEEL_R * k, 0.34, 10, MeshKit.shared(Color(0.17, 0.18, 0.17), 0.9, 0.1))
 			w.rotation_degrees = Vector3(0, 0, 90)
 			w.position = Vector3(sx * Tank.TRACK_HALF * k, -0.18, z)
 			tank.add_child(w)
@@ -98,10 +139,9 @@ func _build_class(body: Material, dark: Material) -> void:
 			MeshKit.box(tu, Vector3(0.42, 0.36, 0.70), Vector3(0.86, 0.46, 0.15))
 			MeshKit.box(tu, Vector3(0.30, 0.24, 0.34), Vector3(-0.72, 0.72, -0.20))
 		"spaag":
-			# a wide radar-topped mount: two barrels and a dish
+			# a wide mount with two barrels in front and its radar on top
 			MeshKit.box(tu, Vector3(2.30, 0.72, 1.85), Vector3(0, 0.36, 0))
-			MeshKit.cone(tu, 0.46, 0.46, -0.10, 0.10, Vector3(0, 0.92, 0.55), 12)
-			MeshKit.box(tu, Vector3(0.10, 0.62, 0.62), Vector3(0, 1.24, 0.55))
+			_build_aerial(tu, tank._turret, body, dark)
 		"mlrs":
 			# armoured cab up front, rotating launcher cradle behind it
 			MeshKit.box(tu, Vector3(2.9, 1.05, 2.3), Vector3(0, 0.50, -1.4))
@@ -121,7 +161,10 @@ func _build_class(body: Material, dark: Material) -> void:
 			MeshKit.box(tu, Vector3(0.75, 0.30, 0.85), Vector3(-0.55, 0.80, 0.55))
 			MeshKit.box(tu, Vector3(0.42, 0.22, 0.60), Vector3(0.72, 0.78, 0.30))
 			MeshKit.box(tu, Vector3(1.9, 0.42, 0.28), Vector3(0, 0.42, 1.80))
-	tank._turret.add_child(MeshKit.mi(MeshKit.finish(tu, body), "TurretShell"))
+	if TankSmoke.suits(tank):
+		_dischargers(tu, {"mbt": Vector3(1.50, 0.46, -0.95), "ifv": Vector3(0.78, 0.40, -0.50),
+			"spaag": Vector3(1.25, 0.42, -0.55), "spg": Vector3(1.62, 0.62, -0.95)}[tank.vclass()])
+	tank._turret.add_child(_part("TurretShell", tu, body))
 
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"
@@ -162,7 +205,7 @@ func _build_class(body: Material, dark: Material) -> void:
 			MeshKit.cone(gst, 0.030, 0.030, -0.80, 0.0, Vector3(0.36, 0, 0), 6)
 			MeshKit.cone(gst, 0.20, 0.20, -4.3, -3.3, Vector3.ZERO, 10)
 			MeshKit.cone(gst, 0.19, 0.19, -5.75, -5.35, Vector3.ZERO, 10)
-	tank._mantlet.add_child(MeshKit.mi(MeshKit.finish(gst, dark), "Gun"))
+	tank._mantlet.add_child(_part("Gun", gst, dark))
 	tank._muzzle = Node3D.new()
 	match tank.vclass():
 		"spg":
@@ -178,6 +221,122 @@ func _build_class(body: Material, dark: Material) -> void:
 	tank._mantlet.add_child(tank._muzzle)
 
 # --------------------------------------------------------------------------
+## Its smoke dischargers (`TankSmoke`): a bank of short tubes on either side of the
+## turret, each of them pointing where it sends its canister. `at` is the right-hand
+## bank.
+func _dischargers(st: SurfaceTool, at: Vector3) -> void:
+	tank.smoke.fitted = true
+	tank.smoke.bank = at
+	var six := PackedVector2Array()
+	for k in 6:
+		six.append(Vector2.from_angle(TAU * float(k) / 6.0) * 0.046)
+	for side: float in [-1.0, 1.0]:
+		MeshKit.box(st, Vector3(0.05, 0.26, 0.56), Vector3(side * (at.x - 0.07), at.y - 0.02, at.z))
+		for i in TankSmoke.TUBES.size():
+			var t: Array = TankSmoke.TUBES[i]
+			var way: Basis = Basis(Vector3.UP, -side * deg_to_rad(float(t[0]))) \
+				* Basis(Vector3.RIGHT, deg_to_rad(float(t[1])))
+			MeshKit.prism(st, six, way.x, way.y, -way.z,
+				PackedFloat32Array([0.14, 0.14, 0.14, 0.14, 0.14, 0.14]),
+				Vector3(side * at.x, at.y + (0.055 if i % 2 == 0 else -0.055), at.z + 0.11 * float(i - 2)))
+
+## The radar of a vehicle that shoots at aircraft, by the `aerial` its own file gives
+## it: what turns hangs on `on` and is `TankRadar`'s, what does not goes into `st`.
+##
+## "bar": a wide shallow reflector going round, and the drum that lays the guns at the
+## front of the roof. "dish": the one round dish that does both. "plates": four flat
+## ones looking out over the corners, and nothing that moves. "face": the big flat one
+## on a battery's mast, which goes round, or faces what it follows.
+func _build_aerial(st: SurfaceTool, on: Node3D, body: Material, dark: Material) -> void:
+	var a: Dictionary = VehicleSpec.KINDS[tank.kind].get("aerial", {})
+	var sort: String = String(a.get("sort", "bar"))
+	var up := Vector3(0, 1, 0)
+	var ahead := Vector3(0, 0, 1)
+	var post := func(at: Vector3, r: float, tall: float) -> void:
+		var round_it := PackedVector2Array()
+		for k in 8:
+			round_it.append(Vector2.from_angle(TAU * float(k) / 8.0) * r)
+		var half := PackedFloat32Array()
+		half.resize(8)
+		half.fill(tall * 0.5)
+		MeshKit.prism(st, round_it, Vector3(1, 0, 0), ahead, up, half, at + up * tall * 0.5)
+	if sort == "plates":
+		for sx: float in [-1.0, 1.0]:
+			for sz: float in [-1.0, 1.0]:
+				var at := Vector3(sx * 0.98, 0.72, sz * 0.70)
+				post.call(at, 0.07, 0.16)
+				var out := Vector3(sx, 0.0, sz).normalized()
+				var eight := PackedVector2Array()
+				for k in 8:
+					eight.append(Vector2.from_angle(TAU * (float(k) + 0.5) / 8.0) * 0.27)
+				MeshKit.prism(st, eight, out.cross(up), up, out,
+					PackedFloat32Array([0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06]), at + up * 0.40)
+		return
+	var hub: Vector3 = a.get("at", Vector3(0.0, 0.72, 0.60))
+	var wide: float = float(a.get("wide", 2.0))
+	var high: float = float(a.get("high", 0.55))
+	var sheet := MeshKit.begin()
+	var feed := MeshKit.begin()
+	match sort:
+		"dish":
+			post.call(hub, 0.16, 0.22)
+			var mid := Vector3(0.0, 0.30 + wide * 0.5, 0.0)
+			MeshKit.cone(sheet, wide * 0.5, wide * 0.12, -0.20, 0.06, mid, 16, false)
+			MeshKit.cone_in(feed, wide * 0.485, wide * 0.11, -0.195, 0.045, mid, 16)
+			MeshKit.cone(feed, 0.022, 0.022, -0.46, 0.05, mid, 6)
+			MeshKit.cone(feed, 0.07, 0.05, -0.50, -0.45, mid, 8)
+			for sx: float in [-1.0, 1.0]:
+				MeshKit.box(sheet, Vector3(0.06, mid.y, 0.14), Vector3(sx * 0.16, mid.y * 0.5, 0.14))
+			MeshKit.box(sheet, Vector3(0.40, 0.24, 0.24), mid + Vector3(0.0, 0.0, 0.16))
+		"face":
+			var mid := Vector3(0.0, high * 0.5 + 0.10, 0.0)
+			var lean := Basis(Vector3.RIGHT, deg_to_rad(float(a.get("lean", 8.0))))
+			MeshKit.prism(sheet, PackedVector2Array([Vector2(-wide * 0.5, -high * 0.5),
+				Vector2(wide * 0.5, -high * 0.5), Vector2(wide * 0.5, high * 0.32),
+				Vector2(wide * 0.40, high * 0.5), Vector2(-wide * 0.40, high * 0.5),
+				Vector2(-wide * 0.5, high * 0.32)]), lean.x, lean.y, lean.z,
+				PackedFloat32Array([0.11, 0.11, 0.11, 0.11, 0.11, 0.11]), mid)
+			# what the beam comes out of, and the ribs down its back
+			MeshKit.prism(feed, PackedVector2Array([Vector2(-wide * 0.44, -high * 0.42),
+				Vector2(wide * 0.44, -high * 0.42), Vector2(wide * 0.44, high * 0.28),
+				Vector2(wide * 0.36, high * 0.42), Vector2(-wide * 0.36, high * 0.42),
+				Vector2(-wide * 0.44, high * 0.28)]), lean.x, lean.y, lean.z,
+				PackedFloat32Array([0.02, 0.02, 0.02, 0.02, 0.02, 0.02]), mid - lean.z * 0.12)
+			for k in 3:
+				MeshKit.prism(sheet, PackedVector2Array([Vector2(-0.04, -high * 0.42), Vector2(0.04, -high * 0.42),
+					Vector2(0.04, high * 0.36), Vector2(-0.04, high * 0.36)]), lean.x, lean.y, lean.z,
+					PackedFloat32Array([0.05, 0.05, 0.05, 0.05]),
+					mid + lean.z * 0.15 + lean.x * wide * 0.3 * float(k - 1))
+			MeshKit.box(feed, Vector3(0.44, 0.20, 0.44), Vector3(0.0, 0.0, 0.0))
+		_:
+			post.call(hub, 0.13, 0.42)
+			# a trough of a reflector, its two ends cut back
+			var mid := Vector3(0.0, 0.46 + high * 0.5, 0.0)
+			var bend := PackedVector2Array()
+			var half := PackedFloat32Array()
+			const BITS := 6
+			for back in 2:
+				for k in BITS + 1:
+					var v: float = -1.0 + 2.0 * float(k if back == 0 else BITS - k) / float(BITS)
+					bend.append(Vector2(-0.17 * v * v + 0.04 * float(back), v * high * 0.5))
+					half.append(wide * 0.5 * (1.0 - 0.16 * v * v))
+			MeshKit.prism(sheet, bend, ahead, up, Vector3(1, 0, 0), half, mid)
+			for sx: float in [-1.0, 1.0]:
+				MeshKit.box(sheet, Vector3(0.05, high * 0.5, 0.10), mid + Vector3(sx * wide * 0.22, 0.0, 0.08))
+			MeshKit.box(feed, Vector3(0.10, 0.06, 0.52), Vector3(0.0, 0.44, -0.24))
+			MeshKit.box(feed, Vector3(wide * 0.34, 0.10, 0.10), Vector3(0.0, 0.52, -0.48))
+			MeshKit.box(feed, Vector3(0.30, 0.16, 0.34), Vector3(0.0, 0.46, 0.10))
+			# and the one that lays the guns
+			MeshKit.box(st, Vector3(0.34, 0.22, 0.30), Vector3(0.0, 0.82, -0.52))
+			MeshKit.cone(st, 0.29, 0.31, -0.86, -0.40, Vector3(0.0, 1.14, 0.0), 14)
+	var turns: MeshInstance3D = _part("Aerial", sheet, body)
+	turns.position = hub
+	turns.add_child(_part("AerialFace", feed, dark))
+	on.add_child(turns)
+	tank.radar.aerial = turns
+	tank.radar.rate = float(a.get("rpm", 0.0)) * TAU / 60.0
+
+# --------------------------------------------------------------------------
 ## A surface-to-air battery: the launcher lorry with four rounds canted up on
 ## the back and a search radar behind the cab. It does not lay a gun — it
 ## acquires an aircraft and sends a round — so the "turret" carries the rail
@@ -191,36 +350,30 @@ func _build_battery(st: SurfaceTool, body: Material, dark: Material) -> void:
 	for sx in [-1.0, 1.0]:
 		MeshKit.box(st, Vector3(0.9, 0.22, 0.6), Vector3(sx * 1.70, 0.72, 3.4))
 		MeshKit.box(st, Vector3(0.9, 0.22, 0.6), Vector3(sx * 1.70, 0.72, -1.8))
-	# the search radar: a flat panel on a mast behind the cab, which is the one
-	# thing that tells you what this lorry is from a distance
-	MeshKit.box(st, Vector3(0.34, 1.30, 0.34), Vector3(0, 2.20, -2.20))
-	MeshKit.box(st, Vector3(2.30, 1.70, 0.16), Vector3(0, 3.45, -2.10))
-	tank.add_child(MeshKit.mi(MeshKit.finish(st, body), "Chassis"))
+	# the search radar, up on a mast behind the cab: the one thing that tells you
+	# what this lorry is from a distance
+	MeshKit.box(st, Vector3(0.62, 0.50, 0.62), Vector3(0, 1.70, -2.20))
+	MeshKit.box(st, Vector3(0.30, 1.55, 0.30), Vector3(0, 2.60, -2.20))
+	_build_aerial(st, tank, body, dark)
+	tank.add_child(_part("Chassis", st, body))
 	var axles := [-4.3, -3.1, 0.6, 1.9, 3.2]
 	for sx2 in [-1.0, 1.0]:
 		for i in axles.size():
 			var z: float = float(axles[i])
-			var w := MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = Tank.TEL_WHEEL_R
-			cyl.bottom_radius = Tank.TEL_WHEEL_R
-			cyl.height = 0.46
-			cyl.radial_segments = 12
-			w.mesh = cyl
-			w.material_override = MeshKit.mat(Color(0.09, 0.09, 0.10), 0.95, 0.0)
+			var w := MeshKit.tyre(Tank.TEL_WHEEL_R, 0.46, 12, MeshKit.shared(Color(0.09, 0.09, 0.10), 0.95, 0.0))
 			w.rotation_degrees = Vector3(0, 0, 90)
 			w.position = Vector3(sx2 * 1.40, Tank.TEL_WHEEL_R, z)
 			tank.add_child(w)
 			tank._road_wheels.append({"node": w, "side": sx2, "lat": sx2 * 1.40, "z": z,
 				"rest_y": Tank.TEL_WHEEL_R, "r": Tank.TEL_WHEEL_R, "comp": 0.0,
-				"steer": i < 2})
+				"steer": i < 2, "turns": i < 1})
 	tank._turret = Node3D.new()
 	tank._turret.name = "Turret"
 	tank._turret.position = Vector3(0, 1.55, 1.6)
 	tank.add_child(tank._turret)
 	var tu := MeshKit.begin()
 	MeshKit.box(tu, Vector3(2.2, 0.32, 2.4), Vector3(0, 0.08, 0))
-	tank._turret.add_child(MeshKit.mi(MeshKit.finish(tu, dark), "Deck"))
+	tank._turret.add_child(_part("Deck", tu, dark))
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"
 	tank._mantlet.position = Vector3(0, 0.36, 2.2)
@@ -237,7 +390,7 @@ func _build_battery(st: SurfaceTool, body: Material, dark: Material) -> void:
 				Vector3(cx, cy, 0), 10)
 	_tube_len = tube
 	_tube_rise = 0.75
-	tank._mantlet.add_child(MeshKit.mi(MeshKit.finish(gst, dark), "Gun"))
+	tank._mantlet.add_child(_part("Gun", gst, dark))
 	tank._muzzle = Node3D.new()
 	tank._muzzle.position = Vector3(0, 0.75, -tube * 1.9)
 	tank._mantlet.add_child(tank._muzzle)
@@ -336,7 +489,7 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 				Vector3(sx * (tk + 0.22), deck + 0.10, zz))
 			MeshKit.box(st, Vector3(tk * 0.6, 0.10, wr * 2.5),
 				Vector3(sx * (tk * 0.7 + 0.22), deck + 0.30, zz))
-	tank.add_child(MeshKit.mi(MeshKit.finish(st, body), "Chassis"))
+	tank.add_child(_part("Chassis", st, body))
 
 	# Glass: a two-piece windscreen standing between the A pillars, raked
 	# back a little, and the door windows. It was a wedge of dark glass lying
@@ -375,7 +528,7 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 			MeshKit.quad_n(gst, p0, p1, p2, p3, Vector3(-sx, 0, 0))
 		var gm := FlightDeck.clear_glass(Color(0.20, 0.25, 0.26))
 		gm.cull_mode = BaseMaterial3D.CULL_DISABLED
-		var gmi := MeshKit.mi(MeshKit.finish(gst, gm), "Glass")
+		var gmi := _part("Glass", gst, gm)
 		gmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		tank.add_child(gmi)
 		# the driver, on the left, and the commander beside him
@@ -387,17 +540,10 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 			tank.crew.append({"node": fig, "alive": true})
 
 	# four wheels on coils, the front pair steered
-	var tyre := MeshKit.mat(Color(0.08, 0.08, 0.09), 0.95, 0.0)
+	var tyre := MeshKit.shared(Color(0.08, 0.08, 0.09), 0.95, 0.0)
 	for sx in [-1.0, 1.0]:
 		for zz in [-wb * 0.5, wb * 0.5]:
-			var w := MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = wr
-			cyl.bottom_radius = wr
-			cyl.height = wr * 0.62
-			cyl.radial_segments = 14
-			w.mesh = cyl
-			w.material_override = tyre
+			var w := MeshKit.tyre(wr, wr * 0.62, 14, tyre)
 			w.rotation_degrees = Vector3(0, 0, 90)
 			w.position = Vector3(sx * tk, wr, zz)
 			tank.add_child(w)
@@ -415,7 +561,8 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 	MeshKit.cone(tu, 0.46, 0.46, -0.09, 0.09, Vector3(0, 0.10, 0), 12)
 	MeshKit.box(tu, Vector3(0.62, 0.22, 0.14), Vector3(0, 0.28, 0.34))   # gun shield mount
 	MeshKit.box(tu, Vector3(0.72, 0.34, 0.06), Vector3(0, 0.44, -0.22))  # shield plate
-	tank._turret.add_child(MeshKit.mi(MeshKit.finish(tu, dark), "Ring"))
+	_dischargers(tu, Vector3(0.46, 0.44, -0.16))
+	tank._turret.add_child(_part("Ring", tu, dark))
 
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"
@@ -426,8 +573,7 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 	MeshKit.cone(gst2, 0.045, 0.038, -0.92, -0.10, Vector3.ZERO, 8)      # barrel
 	MeshKit.box(gst2, Vector3(0.10, 0.10, 0.22), Vector3(0, 0.13, 0.10)) # ammo box
 	MeshKit.box(gst2, Vector3(0.06, 0.14, 0.06), Vector3(0, -0.14, -0.30))
-	tank._mantlet.add_child(MeshKit.mi(MeshKit.finish(gst2,
-		MeshKit.mat(Color(0.10, 0.10, 0.11), 0.85, 0.25)), "Gun"))
+	tank._mantlet.add_child(_part("Gun", gst2, MeshKit.shared(Color(0.10, 0.10, 0.11), 0.85, 0.25)))
 	tank._muzzle = Node3D.new()
 	tank._muzzle.position = Vector3(0, 0, -0.95)
 	tank._mantlet.add_child(tank._muzzle)
@@ -504,9 +650,7 @@ func _build_car(ch: Dictionary) -> void:
 			tank.add_child(w)
 			# built across x; the suspension turns the node a quarter about
 			# z as it spins it, which this takes back off
-			var wst := MeshKit.begin()
-			StreetCars._wheel(wst, Vector3.ZERO, wr, 0.22, sx)
-			var wm := MeshKit.mi(MeshKit.finish(wst, StreetCars.material()), "Wheel")
+			var wm := MeshKit.mi(StreetCars.wheel_mesh(wr, 0.22, sx), "Wheel")
 			wm.rotation_degrees = Vector3(0, 0, -90)
 			w.add_child(wm)
 			tank._road_wheels.append({"node": w, "side": sx, "lat": sx * tk, "z": zz,
@@ -574,12 +718,8 @@ func _build_lorry(paint: Color, style := "lorry") -> void:
 			w.position = Vector3(sx * tk, wr, float(zz))
 			w.rotation_degrees = Vector3(0, 0, 90)
 			tank.add_child(w)
-			var wst := MeshKit.begin()
-			StreetCars._wheel(wst, Vector3.ZERO, wr, 0.30 if wet else 0.34, sx)
-			if wet and float(zz) > 0.0:
-				# twin tyres
-				StreetCars._wheel(wst, Vector3(-sx * 0.34, 0.0, 0.0), wr, 0.30, sx)
-			var wm := MeshKit.mi(MeshKit.finish(wst, StreetCars.material()), "Wheel")
+			# (a tanker's back ones on twin tyres)
+			var wm := MeshKit.mi(StreetCars.wheel_mesh(wr, 0.30 if wet else 0.34, sx, wet and float(zz) > 0.0), "Wheel")
 			wm.rotation_degrees = Vector3(0, 0, -90)
 			w.add_child(wm)
 			tank._road_wheels.append({"node": w, "side": sx, "lat": sx * tk, "z": float(zz),
@@ -624,32 +764,24 @@ func _build_quad(st: SurfaceTool, body: Material, dark: Material, ch: Dictionary
 		for sx in [-1.0, 1.0]:
 			MeshKit.box(dst, Vector3(0.025, 0.025, 0.34), Vector3(sx * (tk + 0.05), top + 0.14, zz))
 	# handlebars on their column
-	FlightDeck._tube(dst, Vector3(0, top + 0.16, -0.44), Vector3(0, top + 0.46, -0.52), 0.025, 0.025, 6)
+	MeshKit.rod(dst, Vector3(0, top + 0.16, -0.44), Vector3(0, top + 0.46, -0.52), 0.025, 0.025, 6)
 	MeshKit.box(dst, Vector3(0.72, 0.03, 0.03), Vector3(0, top + 0.47, -0.52))
 	for sx in [-1.0, 1.0]:
-		FlightDeck._tube(dst, Vector3(sx * 0.30, top + 0.47, -0.52), Vector3(sx * 0.40, top + 0.47, -0.52),
+		MeshKit.rod(dst, Vector3(sx * 0.30, top + 0.47, -0.52), Vector3(sx * 0.40, top + 0.47, -0.52),
 			0.022, 0.022, 6)
 		# footboards either side
 		MeshKit.box(dst, Vector3(0.22, 0.03, 0.42), Vector3(sx * 0.30, wr + 0.16, 0.05))
-	tank.add_child(MeshKit.mi(MeshKit.finish(st, body), "Chassis"))
-	tank.add_child(MeshKit.mi(MeshKit.finish(dst, dark), "Frame"))
+	tank.add_child(_part("Chassis", st, body))
+	tank.add_child(_part("Frame", dst, dark))
 	var lamps := MeshKit.begin()
 	for sx in [-1.0, 1.0]:
 		MeshKit.box(lamps, Vector3(0.10, 0.06, 0.02), Vector3(sx * 0.15, top + 0.06, -wb * 0.5 - 0.43))
-	tank.add_child(MeshKit.mi(MeshKit.finish(lamps,
-		MeshKit.mat(Color(0.9, 0.9, 0.8), 0.3, 0.1, Color(0.9, 0.85, 0.6))), "Lamps"))
+	tank.add_child(_part("Lamps", lamps, MeshKit.shared(Color(0.9, 0.9, 0.8), 0.3, 0.1, Color(0.9, 0.85, 0.6))))
 	# fat low-pressure tyres, the front pair steered
-	var tyre := MeshKit.mat(Color(0.08, 0.08, 0.09), 0.95, 0.0)
+	var tyre := MeshKit.shared(Color(0.08, 0.08, 0.09), 0.95, 0.0)
 	for sx in [-1.0, 1.0]:
 		for zz in [-wb * 0.5, wb * 0.5]:
-			var w := MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = wr
-			cyl.bottom_radius = wr
-			cyl.height = 0.24
-			cyl.radial_segments = 14
-			w.mesh = cyl
-			w.material_override = tyre
+			var w := MeshKit.tyre(wr, 0.24, 14, tyre)
 			w.rotation_degrees = Vector3(0, 0, 90)
 			w.position = Vector3(sx * tk, wr, zz)
 			tank.add_child(w)
@@ -662,7 +794,7 @@ func _build_quad(st: SurfaceTool, body: Material, dark: Material, ch: Dictionary
 	tank.add_child(tank._turret)
 	var tu := MeshKit.begin()
 	MeshKit.box(tu, Vector3(0.05, 0.16, 0.05), Vector3(0, 0.08, 0))
-	tank._turret.add_child(MeshKit.mi(MeshKit.finish(tu, dark), "Pintle"))
+	tank._turret.add_child(_part("Pintle", tu, dark))
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"
 	tank._mantlet.position = Vector3(0, 0.18, 0)
@@ -671,8 +803,7 @@ func _build_quad(st: SurfaceTool, body: Material, dark: Material, ch: Dictionary
 	MeshKit.box(gst, Vector3(0.08, 0.10, 0.36), Vector3(0, 0, 0.08))
 	MeshKit.cone(gst, 0.022, 0.018, -0.62, -0.10, Vector3.ZERO, 8)
 	MeshKit.box(gst, Vector3(0.07, 0.08, 0.12), Vector3(0.07, -0.02, 0.06))
-	tank._mantlet.add_child(MeshKit.mi(MeshKit.finish(gst,
-		MeshKit.mat(Color(0.10, 0.10, 0.11), 0.85, 0.25)), "Gun"))
+	tank._mantlet.add_child(_part("Gun", gst, MeshKit.shared(Color(0.10, 0.10, 0.11), 0.85, 0.25)))
 	tank._muzzle = Node3D.new()
 	tank._muzzle.position = Vector3(0, 0, -0.64)
 	tank._mantlet.add_child(tank._muzzle)
@@ -699,27 +830,21 @@ func _build_tel_chassis(st: SurfaceTool, body: Material, dark: Material) -> void
 	for sx in [-1.0, 1.0]:
 		MeshKit.box(st, Vector3(0.9, 0.22, 0.6), Vector3(sx * 1.75, 0.72, 3.9))
 		MeshKit.box(st, Vector3(0.9, 0.22, 0.6), Vector3(sx * 1.75, 0.72, -2.2))
-	tank.add_child(MeshKit.mi(MeshKit.finish(st, body), "Chassis"))
+	tank.add_child(_part("Chassis", st, body))
 	# eight wheels a side on a proper wheelbase, not a track run
 	var axles := [-5.1, -3.9, -0.6, 0.7, 2.0, 3.3]
 	for sx2 in [-1.0, 1.0]:
 		for i in axles.size():
 			var z: float = float(axles[i])
-			var w := MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = 0.72
-			cyl.bottom_radius = 0.72
-			cyl.height = 0.46
-			cyl.radial_segments = 12
-			w.mesh = cyl
-			w.material_override = MeshKit.mat(Color(0.09, 0.09, 0.10), 0.95, 0.0)
+			var w := MeshKit.tyre(0.72, 0.46, 12, MeshKit.shared(Color(0.09, 0.09, 0.10), 0.95, 0.0))
 			w.rotation_degrees = Vector3(0, 0, 90)
 			w.position = Vector3(sx2 * 1.42, Tank.TEL_WHEEL_R, z)
 			tank.add_child(w)
-			# the front bogie steers, as it does on the real lorry
+			# The front bogie takes it round, but only the first pair of it is seen to
+			# turn: two pairs side by side on the same lock looked like a mistake.
 			tank._road_wheels.append({"node": w, "side": sx2, "lat": sx2 * 1.42, "z": z,
 				"rest_y": Tank.TEL_WHEEL_R, "r": Tank.TEL_WHEEL_R, "comp": 0.0,
-				"steer": i < 2})
+				"steer": i < 2, "turns": i < 1})
 	# the erector and its canisters live on the turret node, as with everything
 	# else, so laying and elevating work unchanged
 	tank._turret = Node3D.new()
@@ -731,7 +856,7 @@ func _build_tel_chassis(st: SurfaceTool, body: Material, dark: Material) -> void
 	_add_turret_mesh(tu, dark)
 
 func _add_turret_mesh(tu: SurfaceTool, dark: Material) -> void:
-	tank._turret.add_child(MeshKit.mi(MeshKit.finish(tu, dark), "Deck"))
+	tank._turret.add_child(_part("Deck", tu, dark))
 	tank._mantlet = Node3D.new()
 	tank._mantlet.name = "Mantlet"
 	# At the back of the load bed, where a launcher's erector is actually
@@ -763,7 +888,7 @@ func _add_turret_mesh(tu: SurfaceTool, dark: Material) -> void:
 		Vector3(0, 0.30, tube * 0.82 + back))
 	_tube_len = tube
 	_tube_rise = bore + 0.3
-	tank._mantlet.add_child(MeshKit.mi(MeshKit.finish(gst, dark), "Gun"))
+	tank._mantlet.add_child(_part("Gun", gst, dark))
 	tank._muzzle = Node3D.new()
 	tank._muzzle.position = Vector3(0, _tube_rise, -_tube_len - tube * 0.94)
 	tank._mantlet.add_child(tank._muzzle)

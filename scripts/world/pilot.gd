@@ -80,7 +80,7 @@ var _skin_on := false
 var _dead := 0.0
 ## What hangs off him and swings (`Flesh.cloth` with a hang): given his lag.
 var _hangs: Array = []
-## His sculpted body (`BodySculpt.dress`): a skirt on it swings too.
+## His sculpted body with his clothes on it: a skirt on it swings too.
 var _body_mi: MeshInstance3D = null
 var _lag := Vector3.ZERO
 var _lag_v := Vector3.ZERO
@@ -158,13 +158,17 @@ func _dress_face(l: Dictionary, hair_on := true) -> void:
 	var f: Dictionary = Look.face(l)
 	var dead: bool = _dead > 0.0
 	f["gape"] = dead
+	# (his own is the sculpted one, near)
+	var own: bool = not BodySculpt.available()
+	if not own:
+		f = Anatomy.stock(f)
 	head.add_child(_hp(_face(Anatomy.head(f), skin)))
 	if dead:
 		_eyes(head, Color(0.55, 0.58, 0.48), skin, Color(0.78, 0.80, 0.70))
 	else:
 		_eyes(head, l["eyes"], skin)
 	var hc: Color = l["hair_col"]
-	head.add_child(_hp(_wear(_put(Anatomy.brows(float(l["brow_thick"]), f), Vector3.ZERO, hc), hc, "hair")))
+	head.add_child(_hp(_wear(_put(Anatomy.brows(float(l["brow_thick"]) if own else 1.0, f), Vector3.ZERO, hc), hc, "hair")))
 	# ears, as big as they are
 	var ek: float = float(l["ears"])
 	for ex in [-0.079, 0.079]:
@@ -282,158 +286,135 @@ var _skin_wait := 0
 ## skin bends there itself.
 var _jballs: Array = []
 
+# ------------------------------------------------------------- from far off
+## Past `SKIN_NEAR` he is one mesh fast to his joints (`FarMan`), and all this is
+## put out of sight. Who else looks just like it, or "" if nobody does: it is
+## theirs as well.
+var far_key := ""
+## How far past it he has to go: walking along the line he is one or the other.
+const FAR_AFTER := 1.5
+var _far: FarMan = null
+var _far_on := false
+## How often his joints have been moved (`_rot`), and when the far one of him last
+## followed them.
+var _moves := 0
+var _far_moves := -1
+
+func _set_far(on: bool) -> void:
+	if on:
+		if _far == null:
+			_far = FarMan.of(self)
+		on = _far.ready()
+	if on != _far_on:
+		_far_on = on
+		hips.visible = not on
+		if is_instance_valid(weapon_mount):
+			weapon_mount.visible = not on
+		_far.show(self, on)
+	elif on:
+		_far.pose(self)
+
+## Whoever he belongs to is gone at the end of this tick: the body he leaves may have
+## what hangs on him (`Ragdoll.dress_as`), which is otherwise copied, thirty things to a
+## man, and the thirty they were copied from thrown away.
+var leaving := false
+
+## The far one of him, for the body he leaves (`Ragdoll.dress_as`).
+func give_far() -> FarMan:
+	var f := _far
+	_far = null
+	_far_on = false
+	return f
+
 func _process(_delta: float) -> void:
 	_skin_tick()
-
-func _notification(what: int) -> void:
-	# freed with a body still being sculpted: let it finish, and give its
-	# place back
-	if what == NOTIFICATION_PREDELETE and _sc_task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_sc_task)
-		_sc_task = -1
-		_sculpting -= 1
+	if _far_on and _far_moves != _moves:
+		_far_moves = _moves
+		_far.pose(self)
 
 ## What he looks like (`Look`), kept for his sculpted body (`BodySculpt`).
 var civilian_look: Dictionary = {}
-## The sculpted body being meshed off the main thread: the task, its rest
-## pose and its result.
-var _sc_task := -1
-var _sc_rest: Array = []
-var _sc_out: Array = []
-## How many bodies are being sculpted at once, between everybody.
-static var _sculpting := 0
+## His sculpted body, as far as it has got; whoever he falls as goes on with it
+## (`Ragdoll`).
+var _sitting: Sitting = null
 ## Bodies sculpted, all told (for the tests).
 static var sculpts_done := 0
 const SCULPT_AT_ONCE := 4
 
-## A step toward his sculpted body: the shapes made here, the meshing done
-## on a worker, and the body put on him when it is done.
+## Whether some of him is being sculpted now.
+func sculpting() -> bool:
+	return _sitting != null and _sitting.busy()
+
+## A step toward his sculpted body: sent for, or put on him when it is done.
 func _sculpt_step() -> void:
-	if _sc_task < 0:
-		if _sculpting >= SCULPT_AT_ONCE:
+	if not sculpting():
+		if Errand.under_way(&"body") >= SCULPT_AT_ONCE:
 			return
-		var l: Dictionary = civilian_look
 		_resculpt = false
-		_sc_rest = BodySculpt.rest_pose(self)
-		var rest: Array = _sc_rest
-		var lost_now: Dictionary = lost.duplicate()
-		var holes_now: Array = holes.duplicate(true)
-		var bones: Array = BodySculpt.bone_names(self)
-		var box: AABB = BodySculpt.bounds(_sc_rest)
+		if _sitting == null:
+			_sitting = Sitting.of(self)
 		# his hands sculpted only near enough to see the fingers; until then
 		# his jointed hands are drawn
-		var hjobs: Array = BodySculpt.hand_jobs(self, l, _sc_rest) if _hands_near_cam() else []
-		_sculpting += 1
-		_sc_out = []
-		var out: Array = _sc_out
-		var dead: bool = _dead > 0.0
-		var hair_on: bool = not bool(l.get("helmet", false)) and String(l["hat"]) != "helmet"
-		var head_holes: Array = []
-		for h in holes:
-			if h[0] == "head":
-				head_holes.append(h)
-		# the shapes made on the worker too: nothing of him is asked there
-		_sc_task = WorkerThreadPool.add_task(func() -> void:
-			var shapes: PackedFloat32Array = BodySculpt.body_shapes_of(l, rest, lost_now, holes_now, bones)
-			out.append(BodySculpt.mesh(shapes, box))
-			out.append(BodySculpt.head_meshes(l, dead, hair_on, head_holes))
-			out.append(BodySculpt.hand_meshes(hjobs))
-			out.append(BodySculpt.garment_meshes(BodySculpt.garment_jobs_of(shapes, l, rest))))
+		_sitting.begin(BodySculpt.hand_jobs(self, civilian_look, _sitting.rest)
+			if _hands_near_cam() and not _hands_sculpted else [])
 		return
-	if not WorkerThreadPool.is_task_completed(_sc_task):
-		return
-	WorkerThreadPool.wait_for_task_completion(_sc_task)
-	_sc_task = -1
-	_sculpting -= 1
-	var res: Array = _sc_out
-	_sc_out = []
-	sculpts_done += 1
-	# Sculpted again: what was there goes once the new one is in. The parts it
-	# stood in for come back first: which parts there are to stand in for is
-	# asked again below, of the ones that can be seen, and asked while they
-	# were hidden it found none of them -- so once he was far off again they
-	# were never drawn, and he went about with no legs.
-	var was_skinned: bool = _skinned
-	_set_skinned(false)
-	if is_instance_valid(_skel):
-		_skel.queue_free()
-	for n in _head_sculpt:
-		if is_instance_valid(n):
-			_head_meshes.erase(n)
-			(n as Node).queue_free()
-	_head_sculpt = []
-	_jballs = []
-	var extra: Array = []
-	if res.size() > 2:
-		extra.append_array(res[2])
-	if res.size() > 3:
-		extra.append_array(res[3])
-	var made: Array = BodySculpt.dress(self, _sc_rest, res[0] if res.size() > 0 else [], Flesh.body(_dead, near_fade),
-		extra)
-	# which of its surfaces are his hands (after the body's), for a body
-	# sculpted again without him (`Ragdoll`) to keep
-	if made.size() >= 2:
-		var hn := 0
-		if res.size() > 2:
-			for hm0 in res[2]:
-				if (hm0 as Array).size() >= 8:
-					hn += 1
-		(made[1] as Node).set_meta(&"hand_n", hn)
-		# a skirt on it swings with what hangs off him (`_cloth_step`)
-		_body_mi = made[1]
-	# the head: the face, the hair and the beard, on the head joint
-	_head_sculpt = []
-	if res.size() > 1 and is_instance_valid(head):
-		var hm: Array = res[1]
-		for i in hm.size():
-			if i == 3:
-				# the strands: their own mesh and material, near only
-				var sa: Array = hm[i]
-				if sa.size() == Mesh.ARRAY_MAX:
-					var am := ArrayMesh.new()
-					am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sa)
-					var smi := MeshInstance3D.new()
-					smi.name = "SculptStrands"
-					smi.mesh = am
-					smi.material_override = HairStrands.material()
-					smi.visibility_range_end = HairStrands.FAR
-					smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-					smi.visible = false
-					head.add_child(smi)
-					_head_sculpt.append(smi)
-					_head_meshes.append(smi)
-				continue
-			var mi: MeshInstance3D = BodySculpt.plain(hm[i], Flesh.body(_dead, near_fade))
-			if mi == null:
-				continue
-			mi.name = ["SculptFace", "SculptHair", "SculptBeard"][i]
-			mi.visible = false
-			head.add_child(mi)
-			_head_sculpt.append(mi)
-			_head_meshes.append(mi)
+	var made: Array = _sitting.take()
 	if made.is_empty():
-		_skel = Skeleton3D.new()
-		add_child(_skel)
 		return
-	_skel = made[0]
-	add_child(_skel)
-	_skin_joints = []
-	for b in BodySculpt.all_bones(self):
-		_skin_joints.append(b[1])
-	# the hands' parts: the palm, the fingers, the mitt
-	_hands_sculpted = false
-	var hand_meshes: Array = res[2] if res.size() > 2 else []
-	if not hand_meshes.is_empty():
-		for hd in [_hand_l, _hand_r]:
-			var h: Dictionary = hd
-			if h.is_empty():
-				continue
-			_hands_sculpted = true
-			for n in (h["wrist"] as Node).find_children("*", "MeshInstance3D", true, false):
-				_jballs.append(n)
-	# what it stands in for: every part of his body, and the joint balls
-	var pl: Array = BodySkin.plan(self)
+	sculpts_done += 1
+	# something it stands in for that it did not before: all of that is shown while
+	# it is asked what there is, and then as he is shown now
+	var was_skinned: bool = _skinned
+	if made[Sitting.HANDS] != null:
+		_set_skinned(false)
+	if _skel == null:
+		if made[Sitting.BODY] == null:
+			_skel = Skeleton3D.new()
+			add_child(_skel)
+			return
+		_skel = BodySculpt.skeleton(self, _sitting.rest)
+		_skel.visible = false
+		add_child(_skel)
+		_skin_joints = []
+		for b in BodySculpt.all_bones(self):
+			_skin_joints.append(b[1])
+		_stand_in()
+	if made[Sitting.BODY] != null:
+		# a skirt on it swings with what hangs off him (`_cloth_step`)
+		_body_mi = BodySculpt.hang(_skel, Sitting.NAMES[Sitting.BODY], made[Sitting.BODY])
+	if made[Sitting.HANDS] != null:
+		BodySculpt.hang(_skel, Sitting.NAMES[Sitting.HANDS], made[Sitting.HANDS])
+		_hands_sculpted = true
+		# the hands' parts: the palm, the fingers, the mitt
+		for h: Dictionary in [_hand_l, _hand_r]:
+			if not h.is_empty():
+				_jballs.append_array((h["wrist"] as Node).find_children("*", "MeshInstance3D", true, false))
+	# the head: the face, the hair, the beard and the strands, on the head joint
+	if made[Sitting.FACE] != null and is_instance_valid(head):
+		for i in range(Sitting.FACE, Sitting.ALL):
+			var mi: MeshInstance3D = head.get_node_or_null(String(Sitting.NAMES[i]))
+			if mi == null and made[i] != null:
+				mi = MeshInstance3D.new()
+				mi.name = Sitting.NAMES[i]
+				mi.visible = _skinned
+				if i == Sitting.STRANDS:
+					# their own material, near only
+					mi.material_override = HairStrands.material()
+					mi.visibility_range_end = HairStrands.FAR
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				head.add_child(mi)
+				_head_sculpt.append(mi)
+				_head_meshes.append(mi)
+			if mi != null:
+				mi.mesh = made[i]
+	_set_skinned(was_skinned)
+
+## What his sculpted body stands in for: every part of his body, and the joint
+## balls.
+func _stand_in() -> void:
 	_skin_parts = []
+	_jballs = []
+	var pl: Array = BodySkin.plan(self)
 	if not pl.is_empty():
 		for p in pl[2]:
 			_skin_parts.append(p[0])
@@ -452,9 +433,6 @@ func _sculpt_step() -> void:
 	for c in find_children("*", "MeshInstance3D", true, false):
 		if c.has_meta("garment") and not _skin_parts.has(c):
 			_skin_parts.append(c)
-	# shown as whatever he is shown as now
-	_skel.visible = false
-	_set_skinned(was_skinned)
 
 ## His skinned body, being worked out a part at a time (`BodySkin.plan`).
 var _skin_plan: Array = []
@@ -463,33 +441,35 @@ func _skin_tick() -> void:
 	if not _gore_pending.is_empty() or (_gore_open and not has_insides):
 		_gore_apply()
 	_skin_wait -= 1
-	if _skin_wait <= 0 or not _skin_plan.is_empty():
+	if _skin_wait <= 0 or not _skin_plan.is_empty() or FarModel.racked_up() or (_sitting != null and _sitting.done()):
 		_skin_wait = 12 + (get_instance_id() % 7)
-		var want: bool = skinning and is_visible_in_tree() and is_instance_valid(hips) and _skin_near()
+		var shown: bool = skinning and is_visible_in_tree() and is_instance_valid(hips)
+		var off: float = _looks_now() if shown else INF
+		var want: bool = shown and off < SKIN_NEAR
 		# a body being sculpted is collected when it is done, near or not, so
 		# it does not hold its place in the queue
-		if _sc_task >= 0:
+		if sculpting():
 			_sculpt_step()
-		elif want and _skel != null and _resculpt and BodySculpt.available() and civilian_look.size() > 0:
-			_sculpt_step()
-		elif want and _skel != null and not _hands_sculpted and _skel.get_child_count() > 0 \
-				and (not _hand_l.is_empty() or not _hand_r.is_empty()) and _hands_near_cam():
-			# come close: his hands too, now
-			_resculpt = true
-			_sculpt_step()
-		elif want and _skel == null:
-			if BodySculpt.available() and civilian_look.size() > 0:
+		elif want and civilian_look.size() > 0 and BodySculpt.available():
+			if _skel == null or _resculpt or _hands_due():
 				_sculpt_step()
-			else:
-				_build_skin()
+		elif want and _skel == null:
+			_build_skin()
 		elif not want:
 			_skin_plan = []
 		_set_skinned(want and _skel != null)
+		if shown and not FarMan.off and get_viewport() == get_tree().root:
+			_set_far(off > SKIN_NEAR + (0.0 if _far_on else FAR_AFTER))
 	if _skinned and is_instance_valid(_skel):
 		BodySkin.pose(self, _skel, _skin_joints)
 
 ## Near enough to see his fingers: his hands are sculpted from here in.
 const HAND_NEAR := 6.0
+
+## Come close enough for his hands to be sculpted too, and they are not yet.
+func _hands_due() -> bool:
+	return not _hands_sculpted and _skel.get_child_count() > 0 and not (_hand_l.is_empty() and _hand_r.is_empty()) \
+		and _hands_near_cam()
 
 func _hands_near_cam() -> bool:
 	if not near_fade:
@@ -501,11 +481,13 @@ func _hands_near_cam() -> bool:
 	return _looks_off(cam) < HAND_NEAR
 
 func _skin_near() -> bool:
+	return _looks_now() < SKIN_NEAR
+
+## How far off he looks from wherever he is being looked at from now.
+func _looks_now() -> float:
 	var vp := get_viewport()
 	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
-	if cam == null:
-		return false
-	return _looks_off(cam) < SKIN_NEAR
+	return _looks_off(cam) if cam != null else INF
 
 ## How far off he looks, in metres at a plain view of seventy degrees: as near
 ## as the closest of the views he might be in has him. Through a rifle's scope
@@ -513,10 +495,13 @@ func _skin_near() -> bool:
 ## asked of the view alone, a man on the scope was drawn as he is across a
 ## field, and the same man through binoculars as he is across a room.
 func _looks_off(cam: Camera3D) -> float:
-	var d: float = cam.global_position.distance_to(global_position) * maxf(cam.fov / 70.0, 0.1)
-	if get_viewport() != get_tree().root:
+	return looks_off(self, global_position, cam)
+
+static func looks_off(n: Node, at: Vector3, cam: Camera3D) -> float:
+	var d: float = cam.global_position.distance_to(at) * maxf(cam.fov / 70.0, 0.1)
+	if n.get_viewport() != n.get_tree().root:
 		return d             # on a stage of his own
-	return minf(d, Effects.zoomed_off(global_position))
+	return minf(d, Effects.zoomed_off(at))
 
 ## A step toward his skinned body: one part worked out a frame, between
 ## everybody (`SKIN_BUILDS`), and the body put together once all of them
@@ -582,6 +567,7 @@ func refresh_insides(key: String) -> void:
 
 func resculpt() -> void:
 	_resculpt = true
+	_skin_wait = 0
 
 ## Thinned out right up at the lens (first person); not on a stage.
 var near_fade := true
@@ -619,13 +605,16 @@ func _set_skinned(on: bool) -> void:
 ## what he has now, the next time he is near.
 func drop_skin() -> void:
 	_set_skinned(false)
-	if _sc_task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_sc_task)
-		_sc_task = -1
-		_sculpting -= 1
+	if _far != null:
+		_set_far(false)
+		_far.leave()
+		_far = null
+		far_key = ""
+	_sitting = null
 	if is_instance_valid(_skel):
 		_skel.queue_free()
 	_skel = null
+	_hands_sculpted = false
 	for n in _head_sculpt:
 		if is_instance_valid(n):
 			_head_meshes.erase(n)
@@ -722,17 +711,17 @@ static func _build_kit(part: String) -> ArrayMesh:
 			# two frags high on the right, a smoke on the left
 			for y in [0.30, 0.37]:
 				st.set_color(FRAG)
-				FlightDeck._tube(st, Vector3(0.15, y - 0.032, -0.15), Vector3(0.15, y + 0.032, -0.15),
+				MeshKit.rod(st, Vector3(0.15, y - 0.032, -0.15), Vector3(0.15, y + 0.032, -0.15),
 					0.027, 0.027, 8)
 				st.set_color(METAL)
 				MeshKit.box(st, Vector3(0.010, 0.05, 0.010), Vector3(0.178, y, -0.15))
 			st.set_color(SMOKE)
-			FlightDeck._tube(st, Vector3(-0.155, 0.27, -0.145), Vector3(-0.155, 0.37, -0.145), 0.024, 0.024, 8)
+			MeshKit.rod(st, Vector3(-0.155, 0.27, -0.145), Vector3(-0.155, 0.37, -0.145), 0.024, 0.024, 8)
 			# a radio on the back of the left shoulder, and its whip
 			st.set_color(POUCH)
 			MeshKit.box(st, Vector3(0.07, 0.13, 0.08), Vector3(-0.13, 0.30, 0.15))
 			st.set_color(HARNESS)
-			FlightDeck._tube(st, Vector3(-0.13, 0.36, 0.16), Vector3(-0.15, 0.64, 0.19), 0.004, 0.003, 4)
+			MeshKit.rod(st, Vector3(-0.13, 0.36, 0.16), Vector3(-0.15, 0.64, 0.19), 0.004, 0.003, 4)
 			# shoulder straps of the carrier
 			for x in [-0.12, 0.12]:
 				MeshKit.box(st, Vector3(0.05, 0.03, 0.26), Vector3(x, 0.46, 0.0))
@@ -749,12 +738,12 @@ static func _build_kit(part: String) -> ArrayMesh:
 			# the face itself is `Anatomy.head`: the chin strap down to the jaw
 			st.set_color(HARNESS)
 			for x in [-1.0, 1.0]:
-				FlightDeck._tube(st, Vector3(x * 0.104, 0.15, -0.01), Vector3(x * 0.05, 0.02, -0.07),
+				MeshKit.rod(st, Vector3(x * 0.104, 0.15, -0.01), Vector3(x * 0.05, 0.02, -0.07),
 					0.005, 0.005, 4)
 			# the night sight mount on the front of the helmet
 			st.set_color(Color(0.10, 0.10, 0.11))
 			MeshKit.box(st, Vector3(0.045, 0.035, 0.022), Vector3(0.0, 0.205, -0.135))
-	return MeshKit.finish(st)
+	return MeshKit.finish_kept(st)
 
 func _joint(parent: Node3D, at: Vector3, nm: String) -> Node3D:
 	var n := Node3D.new()
@@ -794,14 +783,16 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 	var mus: float = maxf(float(l["mus"]), 0.3)
 	hips = _joint(self, Vector3(0, 0.92, 0), "Hips")
 	# the shapes of a man (`Anatomy`), the uniform a little loose over them
-	hips.add_child(_body(Anatomy.part("pelvis", 1.0, female, 0.010, fat, mus), suit))
+	var cut := func(part: String) -> MeshInstance3D:
+		return _body(Anatomy.part(part, 1.0, female, Anatomy.UNIFORM[part], fat, mus), suit)
+	hips.add_child(cut.call("pelvis"))
 
 	torso = _joint(hips, Vector3(0, 0.12, 0), "Torso")
 	# chest and belly as one rounded trunk, broader than it is deep
 	# Its top at the shoulder line, not a hand above it: the trunk came up to
 	# the chin, and in first person it was the first thing under the eye --
 	# ten centimetres off, filling the view whenever he looked down.
-	torso.add_child(_body(Anatomy.part("torso", 1.0, female, 0.012, fat, mus), suit))
+	torso.add_child(cut.call("torso"))
 	# plate carrier over it, and the strap down the back
 	torso.add_child(_cap(0.20, 0.30, Vector3(0, 0.27, 0), HARNESS, Vector3(1.06, 1.0, 0.74)))
 	torso.add_child(_bit(Vector3(0.12, 0.30, 0.05), Vector3(0, 0.30, 0.135), HARNESS))
@@ -827,19 +818,21 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 
 	for s in [-1.0, 1.0]:
 		var sh := _joint(torso, Vector3(s * 0.25, 0.44, 0), "Shoulder")
-		sh.add_child(_body(Anatomy.part("upper_arm", 1.0, female, 0.010, fat, mus), suit))
+		sh.add_child(cut.call("upper_arm"))
 		sh.add_child(_deltoid(s, suit, 1.0, mus, fat))
 		if patch.a > 0.0:
-			# its own material: the shared ones must not be lit up
+			# a material of its own: the ones for everything else are not lit up
 			var pm := MeshInstance3D.new()
-			var pbm := BoxMesh.new()
-			pbm.size = Vector3(0.03, 0.10, 0.09)
-			pm.mesh = pbm
-			var lit := MeshKit.mat(patch, 0.85, 0.0)
-			lit.emission_enabled = true
-			lit.emission = patch
-			lit.emission_energy_multiplier = 0.6
-			pm.material_override = lit
+			pm.mesh = MeshKit.once(&"patch", func() -> Mesh:
+				var pbm := BoxMesh.new()
+				pbm.size = Vector3(0.03, 0.10, 0.09)
+				return pbm)
+			pm.material_override = MeshKit.once(StringName("patch " + patch.to_html()), func() -> Material:
+				var lit := MeshKit.mat(patch, 0.85, 0.0)
+				lit.emission_enabled = true
+				lit.emission = patch
+				lit.emission_energy_multiplier = 0.6
+				return lit)
 			pm.position = Vector3(s * 0.055, -0.09, 0)
 			sh.add_child(pm)
 		var fo := _joint(sh, Vector3(0, -0.30, 0), "Elbow")
@@ -849,7 +842,7 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 			_mech_fore(fo)
 			_hand_col = METAL
 		else:
-			fo.add_child(_body(Anatomy.part("forearm", 1.0, female, 0.010, fat, mus), suit))
+			fo.add_child(cut.call("forearm"))
 		var hand := _build_hand(fo, s)
 		_hand_col = GLOVE
 		if s < 0:
@@ -863,12 +856,12 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 
 	for s in [-1.0, 1.0]:
 		var hp := _joint(hips, Vector3(s * 0.11, -0.04, 0), "Hip")
-		hp.add_child(_body(Anatomy.part("thigh", 1.0, female, 0.012, fat, mus), suit))
+		hp.add_child(cut.call("thigh"))
 		var kn := _joint(hp, Vector3(0, -0.44, 0), "Knee")
 		kn.add_child(_ball(0.050, Vector3.ZERO, suit))
 		var leg: String = l["leg_l" if s < 0 else "leg_r"]
 		if leg == "leg":
-			kn.add_child(_body(Anatomy.part("shin", 1.0, female, 0.014, fat, mus), suit))
+			kn.add_child(cut.call("shin"))
 		else:
 			_false_leg(kn, leg, suit)
 		# The boot hangs off an ankle of its own. Fixed to the shin it could
@@ -876,7 +869,7 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 		# its toe whenever the knee was bent.
 		var an := _joint(kn, Vector3(0, -0.44, 0), "Ankle")
 		if leg != "peg":
-			an.add_child(_body(Anatomy.part("shoe", 1.0, false, 0.012), BOOT))
+			an.add_child(_body(Anatomy.part("shoe", 1.0, false, Anatomy.BOOTS), BOOT))
 		if leg == "leg":
 			an.add_child(_cap(0.062, 0.12, Vector3(0, 0.05, 0.0), BOOT))
 		if s < 0:
@@ -887,6 +880,18 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 			leg_r = hp
 			shin_r = kn
 			foot_r = an
+	MeshKit.thin(self, INSIDE_HIM)
+	# from across a street one face is as good as another, and so is one beard; and
+	# men built within a finger's breadth of each other are built alike
+	var bearded := ""
+	if not String(l["beard"]) in ["none", "stubble"]:
+		bearded = "fair" if (l["hair_col"] as Color).get_luminance() > 0.35 else "dark"
+	far_key = "|".join([suit.to_html(), helmet.to_html(), patch.to_html(), str(female), str(snappedf(fat, 0.5)),
+		str(snappedf(mus, 0.5)), bearded, String(l["arm_l"]), String(l["arm_r"]), String(l["leg_l"]), String(l["leg_r"])])
+
+## Under this across, a part of him is inside the shadow of the rest: the balls
+## his limbs bend on, his ears, his hands at any distance they are drawn like this.
+const INSIDE_HIM := 0.15
 
 # ------------------------------------------------------------- the dead
 ## Drawn as one of the dead (`Zombie`): ordinary clothes on an ordinary body,
@@ -1214,6 +1219,7 @@ func build_civilian(look: Dictionary) -> void:
 		torso.add_child(_garment(_bit(Vector3(0.10, 0.22, 0.01), Vector3(rng.randf_range(-0.06, 0.06), 0.30, -0.125),
 			BLOOD_DRY)))
 		wound_count += 1
+	MeshKit.thin(self, INSIDE_HIM)
 
 ## A wound of his look carved into his sculpted body: at `at` on joint `j`
 ## (its frame), `r` across, `depth` deep, into him along `inward` (or toward
@@ -1913,6 +1919,7 @@ func pose_seated() -> void:
 	_rot(shin_r, -1.25, 0, 0)
 
 func _rot(n: Node3D, x: float, y: float, z: float) -> void:
+	_moves += 1
 	if is_instance_valid(n):
 		n.rotation = Vector3(x, y, z)
 
@@ -1984,6 +1991,17 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 var last_path: Array = []
 var last_entry := Vector3.ZERO
 var last_dir := Vector3.ZERO
+
+## Where a round going `dir`, and taken to be into him at `at` (`last_entry`), breaks
+## his skin, as he is drawn. `at` again if he is not somebody who is sculpted.
+func skin_met(at: Vector3, dir: Vector3) -> Vector3:
+	if civilian_look.is_empty() or not BodySculpt.available():
+		return at
+	var who: Sitting = _sitting if _sitting != null else Sitting.of(self)
+	var now: Array = []
+	for b in BodySculpt.all_bones(self):
+		now.append((b[1] as Node3D).global_transform)
+	return who.skin_met(now, at - dir * 0.25, at + dir * 0.6) if now.size() == who.rest.size() else at
 
 ## Which part the last round to find him went into (`bullet_hit`): "head",
 ## "torso", "hips", "arm_l", "fore_l", "thigh_r", "shin_r" and so on.
@@ -2159,6 +2177,8 @@ var in_blind := Vector2.ZERO
 var in_aim_yaw := 0.0
 ## How far through a reload, 0 to 1, or negative when not reloading.
 var in_reload := -1.0
+## The aim held through a reload, 0 to 1: the weapon is kept up in front of him.
+var in_kept := 0.0
 ## Which part of it he is at, for a weapon whose drum swings out to load
 ## (`drum_action.gd`): "open", "load" (once a round) or "close", `in_reload`
 ## being how far through that part. "" if all that is known is the whole.
@@ -2179,6 +2199,9 @@ var in_foot_ik := true
 ## through it, and `in_action_t` how fast he is going down it, 0 to 1. `in_action_t` runs 0 to 1 through it and `in_point` is the
 ## place in the world the hands are going to -- the top of the wall, the rifle.
 var in_action := ""
+## Going up in an ejection seat ("seat"): the weapon on its sling, and both
+## hands on the handle between his knees.
+var in_strapped := false
 var in_action_t := 0.0
 var in_point := Vector3.ZERO
 
@@ -2312,6 +2335,7 @@ func equip(g: Dictionary, quiet := false) -> void:
 	if not is_instance_valid(weapon_mount):
 		weapon_mount = Node3D.new()
 		weapon_mount.name = "WeaponMount"
+		weapon_mount.visible = not _far_on
 		add_child(weapon_mount)
 	if is_instance_valid(gun_node):
 		gun_node.queue_free()
@@ -2335,7 +2359,7 @@ func equip(g: Dictionary, quiet := false) -> void:
 	_recoil_n = gun_node.get_node_or_null("Recoil") as Node3D
 	_bolt_home = _bolt_n.position if _bolt_n != null else Vector3.ZERO
 	_rounds_mm = _mag.get_node_or_null("Rounds") as MultiMeshInstance3D
-	_shot_ms = -1
+	_shot_at = -1.0
 	_fired = 0
 	_mag_fresh = false
 	_crane_n = gun_node.get_node_or_null("Crane") as Node3D
@@ -2346,39 +2370,9 @@ func equip(g: Dictionary, quiet := false) -> void:
 	_held_item(g)
 	_bipod = 0.0
 	_draw = 1.0
-	_rear_high = _rear_at_eye(gun_node, float(g.get("sight", 0.08)))
+	_rear_high = gun_node.get_meta(&"rear", -INF)
 
-## How far back, in the weapon's own frame, the rearmost part of it reaches
-## that is up at the height of the sight line and close to it side to side --
-## what would be in the eye if the weapon came back far enough. A rifle's stock
-## runs back under the cheek, well below the line, and does not count; an SMG's
-## receiver is up level with its sight, and when the butt went into the
-## shoulder that receiver went past the eye: the camera was inside it, its sides
-## faced away and were not drawn, and what was left was a sight on a mount with
-## nothing under it.
-static func _rear_at_eye(root: Node3D, sight: float) -> float:
-	var rear := -INF
-	var stack: Array = [[root, Transform3D()]]
-	while not stack.is_empty():
-		var it: Array = stack.pop_back()
-		var n: Node = it[0]
-		var xf: Transform3D = it[1]
-		for c in n.get_children():
-			if not (c is Node3D):
-				continue
-			var cx: Transform3D = xf * (c as Node3D).transform
-			stack.append([c, cx])
-			if c is MeshInstance3D and (c as MeshInstance3D).mesh != null:
-				var m: Mesh = (c as MeshInstance3D).mesh
-				for si in m.get_surface_count():
-					var vs: PackedVector3Array = m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
-					for v in vs:
-						var q: Vector3 = cx * v
-						if q.y > sight - 0.045 and absf(q.x) < 0.05:
-							rear = maxf(rear, q.z)
-	return rear
-
-## See `_rear_at_eye`; -INF for a weapon with nothing up there.
+## See `GunModel._rear_at_eye`; -INF for a weapon with nothing up there.
 var _rear_high := -INF
 ## How far in front of the eye the nearest of that has to stay.
 const EYE_RELIEF := 0.05
@@ -2491,7 +2485,7 @@ func _flinch_step(delta: float) -> bool:
 ## The shot going off: the weapon comes back into the shoulder and settles.
 func kick(amount: float) -> void:
 	_kick = minf(_kick + amount, 1.6)
-	_shot_ms = Time.get_ticks_msec()
+	_shot_at = _clock
 	_cyl_turns += 1
 	_fired += 1
 	match _action():
@@ -3109,6 +3103,7 @@ func pose_kneel(t: float, moving: bool) -> void:
 func animate(delta: float) -> void:
 	if not is_instance_valid(hips):
 		return
+	_clock += delta
 	if delta > 0.0:
 		var gp: Vector3 = global_position
 		if _last_at != Vector3.INF:
@@ -3389,6 +3384,15 @@ func animate(delta: float) -> void:
 		if armed:
 			_sling_weapon()
 		_rope_hands(delta)
+		return
+	if in_strapped:
+		if armed:
+			_sling_weapon()
+		var to_chest := torso.global_transform.affine_inverse()
+		for sgn in [-1.0, 1.0]:
+			_two_bone(arm_r if sgn > 0.0 else arm_l, fore_r if sgn > 0.0 else fore_l,
+				to_chest * (global_transform * Vector3(sgn * 0.05, SEAT_HIP + 0.17, -0.26)), ARM_1, ARM_2,
+				Vector3(sgn * 0.8, -0.4, 0.5))
 		return
 	if not armed:
 		return
@@ -3895,6 +3899,8 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	var hand: bool = gun.get("hand", false)
 	var sight: float = gun.get("sight", 0.08)
 	var hip := Vector3(0.09, -0.15, -0.36) if hand else Vector3(0.125, -0.150, -0.25)
+	# (`carry`: lower, for one with a box where his face goes, until he wants it there)
+	hip = gun.get("carry", hip)
 	var ads := Vector3(0.0, -sight, -0.40) if hand else Vector3(0.0, -sight, -0.235)
 	# A long gun with a stock is placed by its butt, not by its receiver: the
 	# butt goes into the pocket of the shoulder, at the front of the chest, and
@@ -3925,6 +3931,19 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	a = a * a * (3.0 - 2.0 * a)
 	var r: float = _ready_s
 	var off: Vector3 = low.lerp(hip.lerp(ads, a), r)
+	# With the aim held he does not take it down to load it. It went to his hip, out of the
+	# corner of the picture, and he was looking at the road over a magazine being changed
+	# somewhere under the edge of it. Now it comes a hand's breadth down off the line, so
+	# that what he was aiming at is still there over the top of it, and further out, where
+	# the well and the hand at it are in front of his eyes.
+	var kept: float = clampf(in_kept, 0.0, 1.0)
+	kept = kept * kept * (3.0 - 2.0 * kept) * r
+	if kept > 0.0:
+		var up := Vector3(0.030, -sight - 0.050, -0.40) if hand else Vector3(0.055, -sight - 0.030, ads.z - 0.17)
+		if _drum != null or gun.has("clip"):
+			# (these are brought up to be looked down into as it is: below)
+			up = hip.lerp(up, 0.45)
+		off = off.lerp(up, kept)
 	var yaw_r: float = (0.0 if hand else 0.70) * (1.0 - r)
 	var pitch_r: float = (-0.95 if hand else -0.62) * (1.0 - r)
 	var roll_r := 0.0
@@ -3998,10 +4017,12 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 			pitch_r += 0.10 * up_k
 			yaw_r += 0.14 * up_k
 		else:
-			off += Vector3(-0.03, -0.055, 0.02) * dip
-			roll_r -= 0.55 * dip
-			pitch_r += 0.30 * dip
-			yaw_r += 0.18 * dip
+			off += Vector3(-0.03, -0.055, 0.02) * dip * (1.0 - kept)
+			# (a long one kept up is not tipped up as well, its muzzle would be in the way,
+			# but turned further over: the well out to the side the hand comes from)
+			roll_r -= 0.55 * dip * (1.0 if hand else 1.0 + 0.55 * kept)
+			pitch_r += 0.30 * dip * (1.0 if hand else 1.0 - 0.85 * kept)
+			yaw_r += 0.18 * dip * (1.0 if hand else 1.0 - 0.3 * kept)
 	# the same for a bolt worked after a shot, or to chamber the first round
 	var bt_u: float = _bolt_t()
 	if bt_u >= 0.0:
@@ -4009,6 +4030,15 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 		off += Vector3(-0.045, 0.045, -0.110) * bk
 		roll_r += 0.10 * bk
 		yaw_r += 0.10 * bk
+		# On the sights his cheek stays on the stock, and the rifle rocks under it: over to
+		# the left as the handle goes up, back into him with the bolt and forward with it
+		# again. It lay dead still, and through a scope, where the hand is under the edge of
+		# the picture, there was nothing at all to be seen of the bolt being worked. (Only
+		# the rifle: where he is aiming is where he is looking.)
+		var stroke: Vector3 = _bolt_worked() * a
+		roll_r -= 0.085 * stroke.y
+		pitch_r += 0.014 * stroke.z
+		off += Vector3(-0.0035 * stroke.y, -0.0045 * stroke.z - 0.002 * stroke.x, 0.014 * stroke.z)
 	# coming up out of the holster or off the sling
 	_draw = move_toward(_draw, 0.0, delta * 3.2)
 	var dr: float = _draw * _draw
@@ -4160,12 +4190,18 @@ var _trig_n: Node3D = null
 var _ham_n: Node3D = null
 var _bolt_n: Node3D = null
 var _rounds_mm: MultiMeshInstance3D = null
-## When the last round went (ms), -1 for none yet.
-var _shot_ms := -1
+## His own clock: the seconds he has been animated for, which are the game's and not the
+## Mac's. The bolt, the slide, the trigger, a cylinder and a drum all went by the computer's
+## clock, and the weapon being ready again, its case and the reload by the game's: in slow
+## motion, or with the view away on the round just fired, the bolt had been worked before
+## anybody could see it, and the rifle still would not fire.
+var _clock := 0.0
+## When the last round went, by that clock; -1 for none yet.
+var _shot_at := -1.0
 ## How far back the trigger is, 0 to 1, and when it was last worked; and
 ## whether it is being held, where that is known (`Walker`).
 var trig_back := 0.0
-var _pull_ms := 0
+var _pull_at := 0.0
 var squeezing := false
 ## Rounds left in the magazine, set by whoever carries him (-1: not known,
 ## drawn full).
@@ -4193,9 +4229,9 @@ func _bolt_t() -> float:
 		return -1.0
 	if in_reload >= 0.0:
 		return (in_reload - 0.72) / 0.28 if in_reload_empty and in_reload >= 0.72 else -1.0
-	if _shot_ms < 0:
+	if _shot_at < 0.0:
 		return -1.0
-	var u: float = (float(Time.get_ticks_msec() - _shot_ms) / 1000.0 - BOLT_AT) / _bolt_span()
+	var u: float = (_clock - _shot_at - BOLT_AT) / _bolt_span()
 	return u if u >= 0.0 and u <= 1.0 else -1.0
 
 ## [how far the firing hand is off the grip and onto the knob, how far the
@@ -4243,15 +4279,14 @@ const BOLT_TRAVEL := 0.028
 ## it -- the hammer down and cocked again by the slide; and only as many
 ## rounds in the magazine as are left in it.
 func _work_action() -> void:
-	var t: float = float(Time.get_ticks_msec() - _shot_ms) / 1000.0 if _shot_ms >= 0 else 99.0
+	var t: float = _clock - _shot_at if _shot_at >= 0.0 else 99.0
 	# the trigger, and the finger on it (`_grip_fingers`): back with the shot
 	# and let go -- kept back while it is being held, or, for a man whose hand
 	# nobody here is told about, while the shots keep coming
 	var cd: float = float(gun.get("cd", 1.0))
 	var stay: float = maxf(0.09, cd * 1.4 if cd < 0.25 else 0.0)
-	var now: int = Time.get_ticks_msec()
-	var step: float = clampf(float(now - _pull_ms) / 1000.0, 0.0, 0.1)
-	_pull_ms = now
+	var step: float = clampf(_clock - _pull_at, 0.0, 0.1)
+	_pull_at = _clock
 	var want: bool = in_reload < 0.0 and (t < stay or squeezing)
 	trig_back = move_toward(trig_back, 1.0 if want else 0.0, step * (30.0 if want else 9.0))
 	var hand: bool = gun.get("hand", false)
@@ -4261,7 +4296,7 @@ func _work_action() -> void:
 	var back: float = sin(PI * u) if u < 1.0 else 0.0
 	# empty: the follower lifts the stop and it stays back
 	var locked: bool = in_rounds == 0 and _action() == "auto"
-	if locked and (u >= 0.5 or _shot_ms < 0):
+	if locked and (u >= 0.5 or _shot_at < 0.0):
 		back = 1.0
 	if is_instance_valid(_slide_n):
 		_slide_n.position = Vector3(0.0, 0.0, back * SLIDE_TRAVEL)
@@ -4330,7 +4365,7 @@ func _feed_rounds(t: float, span: float) -> void:
 		left = full - _fired
 	# how far the next one has come up: as the bolt comes home
 	var fed := 1.0
-	if _shot_ms >= 0 and not _mag_fresh and in_reload < 0.0:
+	if _shot_at >= 0.0 and not _mag_fresh and in_reload < 0.0:
 		fed = smoothstep(0.52, 0.69, (t - BOLT_AT) / _bolt_span()) if _action() == "bolt" \
 			else smoothstep(0.5, 1.0, t / span)
 	if fed <= 0.0:
@@ -4473,6 +4508,9 @@ func _held_item(g: Dictionary) -> void:
 		_well_mm.transform_format = MultiMesh.TRANSFORM_3D
 		_well_mm.mesh = cm
 		_well_mm.instance_count = 5
+		# (one of them put somewhere before it is hung on the gun: see
+		# `MeshKit.own_batch`)
+		_well_mm.set_instance_transform(0, Transform3D.IDENTITY)
 		var wmi := MultiMeshInstance3D.new()
 		wmi.name = "WellRounds"
 		wmi.multimesh = _well_mm

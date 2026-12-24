@@ -105,6 +105,9 @@ func install() -> void:
 	# the equipment -- a claymore, a mine, C4: a tap sets one down or throws
 	# it, holding it sets off the C4 he has out. Y is nothing anywhere else.
 	_add(&"equipment",    [_key(KEY_Y)])
+	# pointing something out to the side, and held, sending the fire team there
+	# (`Marks`). J is the way to the guns aboard a gunship, and nothing outside.
+	_add(&"mark",         [_key(KEY_J), _mb(MOUSE_BUTTON_XBUTTON1), _btn(JOY_BUTTON_DPAD_LEFT)])
 	# the knife: T cycles targets in a cockpit and does nothing on foot. It
 	# was B, which on foot is also the binoculars (`bay`): every press put
 	# them up and, a frame later, the swing took them down again, and all
@@ -173,6 +176,8 @@ func install() -> void:
 	# also the bomb bay -- so every bundle of chaff opened the bay doors.
 	_add(&"flare",        [_key(KEY_C), _btn(JOY_BUTTON_DPAD_UP)])
 	_add(&"chaff",        [_key(KEY_V), _btn(JOY_BUTTON_DPAD_DOWN)])
+	# a vehicle's own are its smoke, on the same key
+	_add(&"smoke_screen", [_key(KEY_C), _btn(JOY_BUTTON_DPAD_UP)])
 	# on foot the same key: chaff is an aircraft's, fire select a rifle's
 	_add(&"fire_mode",    [_key(KEY_V), _btn(JOY_BUTTON_DPAD_DOWN)])
 	_add(&"mouse_fly",    [_key(KEY_SEMICOLON)])

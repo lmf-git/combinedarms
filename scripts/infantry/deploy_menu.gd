@@ -18,8 +18,8 @@ signal side_picked(abs_side: int)
 
 const LONG := ["carbine", "ak", "scar", "smg", "vector", "shotgun", "aa20", "lmg", "dmr", "sniper",
 	"fifty", "mosin", "enfield", "m16a1", "m14", "ak47", "fal", "g3", "svd", "m60", "rpk", "uzi", "bow"]
-const SECOND := ["smg", "vector", "glock", "carbine", "shotgun", "aa20", "gl", "law", "rpg", "stinger", "mortar",
-	"uzi", "m79", "bow"]
+const SECOND := ["smg", "vector", "glock", "carbine", "shotgun", "aa20", "gl", "law", "rpg", "javelin", "stinger",
+	"mortar", "uzi", "m79", "bow"]
 
 # ------------------------------------------------------------------ the look
 const BG := Color(0.035, 0.045, 0.06, 0.94)
@@ -37,6 +37,7 @@ var _page := 0
 
 # CLASS
 var _class_btns: Array = []
+var _class_scroll: ScrollContainer
 var _class_cards: Array = []
 var _note: Label
 
@@ -47,6 +48,7 @@ var _second: OptionButton
 var _side: OptionButton
 ## The class's equipment (`Charge`).
 var _equip: OptionButton
+var _lob: OptionButton
 ## Which of the three is on the bench: 0 the primary, 1 the second, 2 the
 ## sidearm.
 var _bench := 0
@@ -57,6 +59,7 @@ var _grip: CheckButton
 var _mag: CheckButton
 var _choke: OptionButton
 var _load: OptionButton
+var _attack: OptionButton
 var _stats: Label
 var _bars: Dictionary = {}
 var _stand: SubViewport = null
@@ -264,6 +267,7 @@ func _build_class_page() -> Control:
 	page.add_theme_constant_override("separation", 10)
 	page.add_child(_label("Choose what to go in as. GUNSMITH changes the one chosen.", 13, DIM))
 	var scroll := ScrollContainer.new()
+	_class_scroll = scroll
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	page.add_child(scroll)
@@ -276,7 +280,7 @@ func _build_class_page() -> Control:
 	var all: Array = CqbMatch.kit_classes()
 	for i in all.size():
 		var card := Button.new()
-		card.custom_minimum_size = Vector2(340, 168)
+		card.custom_minimum_size = Vector2(340, 200)
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.toggle_mode = true
 		card.pressed.connect(_pick.bind(i))
@@ -297,6 +301,7 @@ func _build_class_page() -> Control:
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		inner.add_child(art)
 		var wl := _label("", 12, DIM)
+		wl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		wl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		inner.add_child(wl)
 		var nt := _label("", 12, Color(0.66, 0.75, 0.82))
@@ -319,9 +324,10 @@ func _refresh_class_cards() -> void:
 		(d["name"] as Label).text = String(c["name"])
 		(d["art"] as WeaponArt).ids = [String(c["primary"]), String(c["second"])]
 		(d["art"] as WeaponArt).queue_redraw()
-		(d["weapons"] as Label).text = "%s  +  %s  +  %s  +  %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
+		(d["weapons"] as Label).text = "%s  +  %s  +  %s  +  %s  +  %s" % [String(Firearm.spec(String(c["primary"]))["name"]),
 			String(Firearm.spec(String(c["second"]))["name"]),
-			String(Firearm.spec(Firearm.sidearm_of(c))["name"]), String(Charge.NAMES[Charge.of(c)])]
+			String(Firearm.spec(Firearm.sidearm_of(c))["name"]), String(Charge.NAMES[Charge.of(c)]),
+			String(Grenade.NAMES[Grenade.of(c)])]
 		(d["note"] as Label).text = String(c.get("note", ""))
 		var on: bool = i == CqbMatch.class_pick
 		var b: Button = _class_btns[i]
@@ -362,6 +368,19 @@ func _build_gunsmith_page() -> Control:
 		_equip.add_item(String(Charge.NAMES[ek]))
 		_equip.set_item_tooltip(_equip.item_count - 1, String(Charge.NOTES[ek]))
 	_equip.item_selected.connect(_equip_changed)
+	var lrow := HBoxContainer.new()
+	left.add_child(lrow)
+	var ll := _label("THROWN", 12, DIM)
+	ll.custom_minimum_size = Vector2(70, 0)
+	lrow.add_child(ll)
+	_lob = OptionButton.new()
+	_lob.custom_minimum_size = Vector2(210, 32)
+	_lob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lrow.add_child(_lob)
+	for lk: String in Grenade.LOBS:
+		_lob.add_item(String(Grenade.NAMES[lk]))
+		_lob.set_item_tooltip(_lob.item_count - 1, String(Grenade.NOTES[lk]))
+	_lob.item_selected.connect(_lob_changed)
 	left.add_child(_label("ON THE BENCH", 12, DIM))
 	var bench := HBoxContainer.new()
 	bench.add_theme_constant_override("separation", 6)
@@ -377,7 +396,7 @@ func _build_gunsmith_page() -> Control:
 	# the middle: the weapon on a turning stand, and what it does
 	var mid := VBoxContainer.new()
 	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mid.add_theme_constant_override("separation", 10)
+	mid.add_theme_constant_override("separation", 6)
 	page.add_child(mid)
 	var frame := PanelContainer.new()
 	frame.add_theme_stylebox_override("panel", _box(Color(0.02, 0.03, 0.04), EDGE, 8, 1))
@@ -413,7 +432,7 @@ func _build_gunsmith_page() -> Control:
 	mid.add_child(_stats)
 	# the right: what is fitted
 	var right := VBoxContainer.new()
-	right.custom_minimum_size = Vector2(300, 0)
+	right.custom_minimum_size = Vector2(430, 0)
 	right.add_theme_constant_override("separation", 8)
 	page.add_child(right)
 	right.add_child(_label("FITTED", 12, DIM))
@@ -429,6 +448,9 @@ func _build_gunsmith_page() -> Control:
 	_load = _choice(right, "LOAD", [], false)
 	for ld in Firearm.LOADS:
 		_load.add_item(String(Firearm.LOAD_NAMES[ld]))
+	_attack = _choice(right, "ATTACK", [], false)
+	for at in Firearm.ATTACKS:
+		_attack.add_item(String(Firearm.ATTACK_NAMES[at]))
 	return page
 
 ## A stand for the weapon on the bench: lit, turning, against nothing.
@@ -601,6 +623,10 @@ func _choice(into: Control, label: String, ids: Array, weapon := true) -> Option
 	var ob := OptionButton.new()
 	ob.custom_minimum_size = Vector2(210, 32)
 	ob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# (its column says how wide it is, not the longest thing in its list: that left the
+	# weapon and what is said about it a strip down the middle)
+	ob.fit_to_longest_item = false
+	ob.clip_text = true
 	for id in ids:
 		ob.add_item(String(Firearm.spec(String(id))["name"]))
 	if weapon:
@@ -631,6 +657,13 @@ func _show_page(i: int) -> void:
 			b.add_theme_stylebox_override(st, _box(CARD_HI if on else CARD,
 				ACCENT if on else EDGE, 6, 2 if on else 1))
 		b.add_theme_color_override("font_color", ACCENT if on else DIM)
+	if i == 0:
+		_find_class.call_deferred()
+
+## The card of the class that is chosen, brought into view.
+func _find_class() -> void:
+	if is_instance_valid(_class_scroll) and CqbMatch.class_pick < _class_btns.size():
+		_class_scroll.ensure_control_visible(_class_btns[CqbMatch.class_pick])
 
 # ------------------------------------------------------------------ open
 ## Show it. `takes` is what the mode lets you bring ("none", "ground", "any")
@@ -739,6 +772,7 @@ func _pick(i: int) -> void:
 	_second.select(maxi(SECOND.find(String(c["second"])), 0))
 	_side.select(maxi(Firearm.SIDEARMS.find(Firearm.sidearm_of(c)), 0))
 	_equip.select(maxi(Charge.KINDS.find(Charge.of(c)), 0))
+	_lob.select(maxi(Grenade.LOBS.find(Grenade.of(c)), 0))
 	_name_edit.text = String(c["name"])
 	_filling = false
 	_note.text = String(c.get("note", ""))
@@ -794,6 +828,7 @@ func _to_bench(which: int) -> void:
 	var shot: bool = Firearm.is_shotgun(g)
 	_choke.select(maxi(Firearm.CHOKES.find(String(s.get("choke", "none"))), 0) if shot else 0)
 	_load.select(maxi(Firearm.LOADS.find(Firearm.load_of(s)), 0) if shot else 0)
+	_attack.select(maxi(Firearm.ATTACKS.find(String(s.get("attack", "top"))), 0))
 	_filling = false
 	_sight.disabled = g.has("launcher")
 	_quiet.disabled = not Firearm.can_suppress(g)
@@ -801,6 +836,7 @@ func _to_bench(which: int) -> void:
 	_mag.disabled = no_mag
 	_choke.disabled = not shot
 	_load.disabled = not shot
+	_attack.disabled = not g.has("modes")
 	_show_stats(c)
 
 ## A different piece of equipment was chosen for the class.
@@ -810,6 +846,16 @@ func _equip_changed(i: int) -> void:
 	var c: Dictionary = CqbMatch.kit_classes()[CqbMatch.class_pick]
 	c["equip"] = Charge.KINDS[clampi(i, 0, Charge.KINDS.size() - 1)]
 	_note.text = String(Charge.NOTES[c["equip"]])
+	_refresh_class_cards()
+	_refresh_summary()
+
+## Something else to throw was chosen for the class.
+func _lob_changed(i: int) -> void:
+	if _filling:
+		return
+	var c: Dictionary = CqbMatch.kit_classes()[CqbMatch.class_pick]
+	c["lob"] = Grenade.LOBS[clampi(i, 0, Grenade.LOBS.size() - 1)]
+	_note.text = String(Grenade.NOTES[c["lob"]])
 	_refresh_class_cards()
 	_refresh_summary()
 
@@ -852,6 +898,8 @@ func _changed() -> void:
 		s["choke"] = Firearm.CHOKES[_choke.selected]
 		s["load"] = Firearm.LOADS[_load.selected]
 		s["slug"] = s["load"] == "slug"
+	if not _attack.disabled:
+		s["attack"] = Firearm.ATTACKS[_attack.selected]
 	_show_stats(c)
 
 ## One weapon as it is fitted, in words.
@@ -862,6 +910,9 @@ func _stat_lines(c: Dictionary, id: String) -> String:
 		return "%s — three rockets: armour, walls, anything" % String(base["name"])
 	if launcher == "sam":
 		return "%s — two missiles: aircraft only, needs a lock" % String(base["name"])
+	if launcher == "atgm":
+		return "%s — three missiles: vehicles only, needs a lock, then finds its own way. Starts on %s; V changes it" \
+			% [String(base["name"]), Walker.mode_name(String(Firearm.setup_for(c, id).get("attack", "top")))]
 	if launcher == "gl":
 		return "%s — six 40 mm rounds in the drum, twelve more: they arc, and burst past ten metres" \
 			% String(base["name"])

@@ -33,6 +33,7 @@ var _t := 0.0
 var _n := 0
 var _life := 0.0
 var _sight: Array = []
+var _lamps_t := 0.0
 var _mmi: MultiMeshInstance3D = null
 
 ## A cloud for a building of `half` (x, z) in the frame `xf`, from storey
@@ -56,16 +57,35 @@ static func _setup() -> void:
 	_shader = Shader.new()
 	_shader.code = """
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled,
-	skip_vertex_transform, diffuse_lambert_wrap, specular_disabled;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled,
+	skip_vertex_transform;
+// Its light is worked out here, at the corners of a puff, from what the weather says
+// of it (`Weather._tell_light`). Lit by the engine it was done at every pixel of every
+// puff, one behind another: four cans of smoke before the eye took nine milliseconds of
+// the card, and take under two like this.
+global uniform vec3 sun_way;
+global uniform vec3 sun_light;
+global uniform vec3 fill_way;
+global uniform vec3 fill_light;
+global uniform vec3 sky_light;
 uniform sampler2D puff_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 uniform vec3 tint : source_color = vec3(0.56, 0.55, 0.53);
 uniform vec3 wind = vec3(3.6, 0.0, 1.26);
+// The rest is what a can of smoke has otherwise (`SmokePall`): how fast it goes on
+// up, how long it is before the last puff comes out, how near the eye one is gone
+// (whoever is in it has the veil the HUD draws instead), and how far from a wall it
+// starts to thin.
+uniform float rise = 0.3;
+uniform float pour = 1.5;
+uniform float near = 0.0;
+uniform float touch = 4.0;
 instance uniform float age = 0.0;
 instance uniform float span = 20.0;
+// the street lamps by it (`StreetLamps.on_cloud`)
+instance uniform vec3 lamps = vec3(0.0);
 varying float v_alpha;
-varying float v_shade;
+varying vec3 v_light;
 varying float v_rot;
 
 void vertex() {
@@ -74,18 +94,22 @@ void vertex() {
 	float size = length(MODEL_MATRIX[0].xyz);
 	vec3 v0 = INSTANCE_CUSTOM.xyz;
 	float seed = INSTANCE_CUSTOM.w;
-	float t = max(age - COLOR.a * 1.5, 0.0);
+	float t = max(age - COLOR.a * pour, 0.0);
 	float k = 0.9;
 	float e = (1.0 - exp(-k * t)) / k;
 	// it rolls out and stops; what goes up keeps going up, slowly; and all
 	// of it goes off down the wind, the more the longer it has been out
-	vec3 pos = p0 + vec3(v0.x, v0.y, v0.z) * e + vec3(0.0, 0.3 * t, 0.0)
+	vec3 pos = p0 + vec3(v0.x, v0.y, v0.z) * e + vec3(0.0, rise * t, 0.0)
 		+ wind * t * smoothstep(0.0, 6.0, t) * (0.6 + 0.4 * seed);
 	float grow = clamp(t / 2.6, 0.0, 1.0);
 	float s = size * (0.3 + 0.7 * (1.0 - (1.0 - grow) * (1.0 - grow))) * (1.0 + 0.035 * t);
-	v_alpha = smoothstep(0.0, 0.5, t) * step(COLOR.a * 1.5, age)
+	v_alpha = smoothstep(0.0, 0.5, t) * step(COLOR.a * pour, age)
 		* (1.0 - smoothstep(span * 0.55, span, t));
-	v_shade = COLOR.r;
+	if (near > 0.0) {
+		float gone = smoothstep(near * 0.4, near, distance(pos, CAMERA_POSITION_WORLD));
+		v_alpha *= gone;
+		s *= step(0.001, gone);
+	}
 	v_rot = seed * 6.2831 + t * 0.06 * (seed - 0.5);
 	vec3 right = INV_VIEW_MATRIX[0].xyz;
 	vec3 up = INV_VIEW_MATRIX[1].xyz;
@@ -94,9 +118,12 @@ void vertex() {
 	vec2 q = vec2(VERTEX.x * c - VERTEX.y * sn, VERTEX.x * sn + VERTEX.y * c);
 	vec3 world = pos + (right * q.x + up * q.y) * s * 2.0;
 	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
-	// lit as a soft ball is: round the edges towards the eye's sides
-	vec3 nw = normalize(INV_VIEW_MATRIX[2].xyz + (right * q.x + up * q.y) * 1.2);
-	NORMAL = normalize((VIEW_MATRIX * vec4(nw, 0.0)).xyz);
+	// lit as a soft ball is: round the edges towards the eye's sides. (The sums are the
+	// engine's own for something rough that light wraps round.)
+	vec3 nw = INV_VIEW_MATRIX[2].xyz + (right * q.x + up * q.y) * 1.2;
+	v_light = COLOR.r * (sky_light + lamps + 0.12
+		+ sun_light * 0.25 * max(dot(nw, sun_way) + 1.0, 0.0)
+		+ fill_light * 0.25 * max(dot(nw, fill_way) + 1.0, 0.0));
 }
 
 void fragment() {
@@ -105,11 +132,9 @@ void fragment() {
 	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
 	sv.xyz /= sv.w;
 	// soft where it meets the ground and the walls, not cut off along them
-	float soft = clamp((VERTEX.z - sv.z) / 4.0, 0.0, 1.0);
-	ALBEDO = tint * v_shade * (0.78 + 0.32 * tx.r);
+	float soft = clamp((VERTEX.z - sv.z) / touch, 0.0, 1.0);
+	ALBEDO = tint * v_light * (0.78 + 0.32 * tx.r);
 	ALPHA = tx.a * v_alpha * soft * 0.82;
-	ROUGHNESS = 1.0;
-	EMISSION = ALBEDO * 0.12;
 }
 """
 	_mat = ShaderMaterial.new()
@@ -214,8 +239,12 @@ func _process(delta: float) -> void:
 	for e in _sight:
 		e[1] = float(e[2]) * grow * (1.0 - thin)
 		e[0] = (e[0] as Vector3) + WIND * delta * wf
+	_lamps_t -= delta
+	if _lamps_t <= 0.0 and _mmi != null and not _sight.is_empty():
+		_lamps_t = 0.25
+		_mmi.set_instance_shader_parameter("lamps", StreetLamps.on_cloud(_sight[0][0], _sight[0][2]))
 	if _t >= _life:
-		queue_free()
+		Effects.over(self)
 
 func _exit_tree() -> void:
 	for e in _sight:

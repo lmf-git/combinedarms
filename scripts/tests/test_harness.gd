@@ -49,6 +49,8 @@ func _init(w: World) -> void:
 
 
 func parse_arg(a: String) -> bool:
+	if a == "--loud":
+		return true
 	if a.begins_with("--watchdog="):
 		_watchdog_s = float(a.substr(11))
 		return true
@@ -74,6 +76,9 @@ func _arm_watchdog() -> void:
 	if _watchdog_armed:
 		return
 	_watchdog_armed = true
+	# and not a sound out of it, unless it is asked to be heard: `--loud`
+	Sim.hushed = not OS.get_cmdline_user_args().has("--loud")
+	Sim.apply_audio()
 	# after the rest of the arguments, so --watchdog= anywhere on the line counts
 	_start_watchdog.call_deferred()
 
@@ -381,6 +386,11 @@ func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_floors_test()
 	infantry_tests.tick_cars_test()
 	infantry_tests.tick_flinch_test()
+	infantry_tests.tick_mark_test()
+	infantry_tests.tick_points_test()
+	infantry_tests.tick_ai_test()
+	infantry_tests.tick_lob_test()
+	infantry_tests.tick_javelin_test()
 	infantry_tests.tick_knife_test()
 	infantry_tests.tick_gundeath_test()
 	infantry_tests.tick_ragshot_test()
@@ -389,6 +399,7 @@ func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_bino_test()
 	infantry_tests.tick_rag_stress()
 	infantry_tests.tick_rag_pop()
+	infantry_tests.tick_furn_test()
 	infantry_tests.tick_glass_test()
 	infantry_tests.tick_drive_test()
 	infantry_tests.tick_race_test()

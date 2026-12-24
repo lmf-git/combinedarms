@@ -1075,6 +1075,16 @@ func _edge_arrow(q: Vector2, box: Rect2, kind: String, lab: String, eta: float,
 	var at_l: Vector2 = e - dn * 22.0 + Vector2(-4.0 * float(txt.length()) * (0.5 + 0.5 * dn.x), 4.0)
 	_label(at_l, txt, col, 12)
 
+## The buildings, close in, as one mesh in metres from `_blocks_at`: what stands
+## in `_blocks_over`, no narrower than `_blocks_thin`. Made again when the map
+## has been moved off it or zoomed, and every second, because they come down.
+## Each was a polygon of its own, cut into triangles every frame the map was up.
+var _blocks: ArrayMesh = null
+var _blocks_at := Vector2.ZERO
+var _blocks_over := Rect2()
+var _blocks_thin := 0.0
+var _blocks_at_ms := 0
+
 func _draw() -> void:
 	if globe:
 		globe_view._draw_globe()
@@ -1115,28 +1125,28 @@ func _draw() -> void:
 	# it is a smear, and a map of a street fight has to show the streets.
 	if ppm > 0.35:
 		var half_w: Vector2 = vp * 0.5 / ppm
+		var seen := Rect2(centre - half_w, half_w * 2.0)
 		# A building is a block and the bays of its walls and its partitions,
 		# each a box of its own (`BuildingShell`): drawn as they are, every
 		# building was a stack of overlapping rectangles, ragged at the edges,
 		# and the walls inside it. The block is the building's footprint; what
 		# is thinner than a metre across is a wall, a partition or a fence,
-		# and is left off.
-		for f in BuildingShell.map_footprints(centre - half_w, centre + half_w, 1500, 0.5):
-			var fc: Vector2 = f[0]
-			var fh: Vector2 = f[1]
-			# Too small to read is hidden, not drawn: a few pixels across is a
-			# speck, and under one the four corners are on top of one another
-			# and the polygon fill fails to triangulate.
-			if minf(fh.x, fh.y) * 2.0 * ppm < 3.0:
-				continue
-			var fy: float = f[2]
-			var ax := Vector2(cos(fy), -sin(fy)) * fh.x
-			var az := Vector2(sin(fy), cos(fy)) * fh.y
-			var tall: float = f[3]
-			var fcol := Color(0.62, 0.66, 0.72, 0.92) if tall > 4.0 else Color(0.50, 0.46, 0.38, 0.9)
-			draw_colored_polygon(PackedVector2Array([_w2s(fc - ax - az, org, ppm),
-				_w2s(fc + ax - az, org, ppm), _w2s(fc + ax + az, org, ppm),
-				_w2s(fc - ax + az, org, ppm)]), fcol)
+		# and is left off -- and so is what is too small to read: a few pixels
+		# across is a speck.
+		var thin: float = maxf(0.5, 1.5 / ppm)
+		var now := Time.get_ticks_msec()
+		if _blocks == null or now - _blocks_at_ms > 1000 or thin != _blocks_thin \
+				or not _blocks_over.encloses(seen):
+			_blocks_at_ms = now
+			_blocks_thin = thin
+			_blocks_over = seen.grow(half_w.x * 0.2)
+			_blocks_at = centre
+			_blocks = BuildingShell.map_mesh(_blocks_over.position, _blocks_over.end, centre, 6000, thin,
+				Color(0.62, 0.66, 0.72, 0.92), Color(0.50, 0.46, 0.38, 0.9))
+		if _blocks.get_surface_count() > 0:
+			draw_set_transform(_w2s(_blocks_at, org, ppm), 0.0, Vector2(ppm, ppm))
+			draw_mesh(_blocks, null)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		# a scale, because at this zoom nothing else says how far anything is
 		var bar: float = 50.0 * ppm
 		draw_line(Vector2(24, vp.y - 60), Vector2(24 + bar, vp.y - 60), Color(1, 1, 1, 0.9), 2.0)
@@ -1325,8 +1335,9 @@ func _draw() -> void:
 			col = Color(0.35, 0.75, 1.0)
 		elif z.owner_team == 1:
 			col = Color(1.0, 0.35, 0.3)
-		draw_arc(p, maxf(z.radius * ppm, 6.0), 0, TAU, 28, col, 1.8)
-		_label(p - Vector2(4, 8), str(z.label), col)
+		var wide: float = maxf(z.radius * ppm, 6.0)
+		draw_arc(p, wide, 0, TAU, 28, col, 1.8)
+		_label(p + letter_in(wide), str(z.label), col)
 
 	# contacts
 	for n in get_tree().get_nodes_in_group("hittable"):
@@ -1386,6 +1397,7 @@ func _draw() -> void:
 		draw_line(op + Vector2(-16, 0), op + Vector2(16, 0), oc, 1.4)
 		draw_line(op + Vector2(0, -16), op + Vector2(0, 16), oc, 1.4)
 		_label(op + Vector2(14, -14), "OBJECTIVE", oc, 12)
+	MarksHud.on_map(self, func(at: Vector3) -> Vector2: return _w2s(Vector2(at.x, at.z), org, ppm), 1.0)
 	if strategic_mark != Vector3.INF:
 		var sp := _w2s(Vector2(strategic_mark.x, strategic_mark.z), org, ppm)
 		draw_arc(sp, 9.0, 0.0, TAU, 20, Color(1.0, 0.45, 0.2), 1.8)
@@ -1554,6 +1566,11 @@ func draw_autoland(proj: Callable, vp: Vector2) -> void:
 				draw_circle(turn, 3.5, col)
 	_label(Vector2(24, vp.y - 144), "AUTOLAND  %s  —  %s  %.0f km" % [plan["runway"],
 		plan["phase"], (pl as Node3D).global_position.distance_to(plan["aim"]) * 0.001], col, 15)
+
+## Where a sector's letter goes, from the middle of a ring `wide` across its half: in the
+## middle of it, or beside one too small to hold it.
+func letter_in(wide: float) -> Vector2:
+	return Vector2(-4.5, 5.0) if wide > 11.0 else Vector2(wide + 3.0, 5.0)
 
 func _label(at: Vector2, t: String, col: Color, pt := 13) -> void:
 	draw_string(_font, at, t, HORIZONTAL_ALIGNMENT_LEFT, -1, pt, col)

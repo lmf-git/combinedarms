@@ -1724,7 +1724,7 @@ func tick_lag(delta: float) -> bool:
 			var stack: Array = [world.get_tree().root]
 			while not stack.is_empty():
 				var n: Node = stack.pop_back()
-				if n is GPUParticles3D:
+				if n is Puffs or n is GPUParticles3D:
 					var owner_name := "(root)"
 					var par := n.get_parent()
 					if par != null:
@@ -1769,7 +1769,7 @@ func _census() -> Dictionary:
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
 		out["nodes"] = int(out["nodes"]) + 1
-		if n is GPUParticles3D:
+		if n is Puffs or n is GPUParticles3D:
 			out["particles"] = int(out["particles"]) + 1
 		elif n is Light3D:
 			out["lights"] = int(out["lights"]) + 1

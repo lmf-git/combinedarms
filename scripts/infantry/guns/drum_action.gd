@@ -24,7 +24,8 @@ var _bare := 0
 var _dumped := false
 ## How far the drum has been turned by hand, loading.
 var _spin := 0.0
-var _last_ms := 0
+## When it was last worked, by the clock of the man who has it (`Pilot._clock`).
+var _last_at := -1.0
 var _drawn := Vector3i(-1, -1, -1)
 var _live: MultiMeshInstance3D
 var _cases: MultiMeshInstance3D
@@ -43,7 +44,6 @@ func _init(gun_node: Node3D) -> void:
 	_carried.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_carried.visible = false
 	gun_node.add_child(_carried)
-	_last_ms = Time.get_ticks_msec()
 
 ## Both sets in the drum, hung on it as the weapon is built.
 static func fill(drum: Node3D, rear: float) -> void:
@@ -98,9 +98,8 @@ func tipped(b: Pilot) -> float:
 
 ## One frame of it: `turns` shots since it was taken up, the last `t` s ago.
 func work(b: Pilot, turns: int, t: float) -> void:
-	var ms: int = Time.get_ticks_msec()
-	var dt: float = minf(float(ms - _last_ms) / 1000.0, 0.1)
-	_last_ms = ms
+	var dt: float = clampf(b._clock - _last_at, 0.0, 0.1) if _last_at >= 0.0 else 0.0
+	_last_at = b._clock
 	_carried.visible = false
 	var s: Array = _now(b)
 	var stage: String = s[0]

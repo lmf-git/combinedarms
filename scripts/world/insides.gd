@@ -30,20 +30,29 @@ static func _mats() -> void:
 	_mat_wet.roughness = 0.22
 	_mat_wet.metallic_specular = 0.65
 
-## The unit shapes the insides are made of, as arrays: a ball, and a tube a
-## metre long and a metre thick.
-static var _ball_a: Array = []
-static var _tube_a: Array = []
+## The few shapes the insides are made of, as [vertices, normals, indices]: a
+## ball, the rounded end of a tube, and a tube a metre long and a metre thick.
+enum {BALL, END, TUBE}
+static var _shapes: Array = []
 
-static func _prims() -> void:
-	if not _ball_a.is_empty():
-		return
+static func _ball_shape(around: int, rings: int) -> Array:
 	var sm := SphereMesh.new()
 	sm.radius = 1.0
 	sm.height = 2.0
-	sm.radial_segments = 14
-	sm.rings = 7
-	_ball_a = sm.get_mesh_arrays()
+	sm.radial_segments = around
+	sm.rings = rings
+	return _shape_of(sm)
+
+static func _shape_of(m: PrimitiveMesh) -> Array:
+	var a: Array = m.get_mesh_arrays()
+	return [a[Mesh.ARRAY_VERTEX], a[Mesh.ARRAY_NORMAL], a[Mesh.ARRAY_INDEX]]
+
+## (The engine keeps its own shapes on the card and nowhere else: to have their
+## corners back is a wait of four milliseconds each, so it is done at the start,
+## `Rehearsal`, and not when the first round opens somebody.)
+static func shapes() -> void:
+	if not _shapes.is_empty():
+		return
 	var cm := CylinderMesh.new()
 	cm.top_radius = 1.0
 	cm.bottom_radius = 1.0
@@ -52,17 +61,32 @@ static func _prims() -> void:
 	cm.rings = 1
 	cm.cap_top = false
 	cm.cap_bottom = false
-	_tube_a = cm.get_mesh_arrays()
+	_shapes = [_ball_shape(14, 7), _ball_shape(8, 4), _shape_of(cm)]
 
-static func _add(st: SurfaceTool, arr: Array, xf: Transform3D, col: Color) -> void:
-	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
-	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
-	var nb: Basis = xf.basis.inverse().transposed()
-	for i in idx:
-		st.set_color(col)
-		st.set_normal((nb * n[i]).normalized())
-		st.add_vertex(xf * v[i])
+## One surface of them, as it is listed: which shape, where, what colour. Made
+## all at once, natively (`shapes.rs`): a trunk is a hundred and twenty shapes,
+## and a corner at a time in script a round into a man already opened up was a
+## twentieth of a second, and a tenth or more in the thick of it.
+class Lot:
+	var what := PackedByteArray()
+	var to: Array[Transform3D] = []
+	var c := PackedColorArray()
+
+	func add(shape: int, xf: Transform3D, col: Color) -> void:
+		what.append(shape)
+		to.append(xf)
+		c.append(col)
+
+	func into(m: ArrayMesh, mat: Material) -> void:
+		var got: Array = Sim.native.put_together(Insides._shapes, what, to, c)
+		var a: Array = []
+		a.resize(Mesh.ARRAY_MAX)
+		a[Mesh.ARRAY_VERTEX] = got[0]
+		a[Mesh.ARRAY_NORMAL] = got[1]
+		a[Mesh.ARRAY_COLOR] = got[2]
+		a[Mesh.ARRAY_INDEX] = got[3]
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+		m.surface_set_material(m.get_surface_count() - 1, mat)
 
 ## The insides of a joint of kind `kind` (`Organs`) on side `side`, as one
 ## mesh, made once and shared by everybody whose insides there are whole.
@@ -79,13 +103,11 @@ const CRACK := Color(0.16, 0.04, 0.03)
 ## changes. `dmg` [entry index, side of a pair, in (joint), out (joint),
 ## power], as `damage` keeps them.
 static func _build(kind: String, side: int, dmg: Array) -> Mesh:
-	_prims()
+	shapes()
 	_mats()
 	var am := ArrayMesh.new()
 	for bone in [true, false]:
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		var any := false
+		var st := Lot.new()
 		for o in Organs.of_joint(kind):
 			if bool(o[Organs.IS_BONE]) != bone:
 				continue
@@ -96,15 +118,13 @@ static func _build(kind: String, side: int, dmg: Array) -> Mesh:
 					if int(d[0]) == int(o[Organs.INDEX]) and is_equal_approx(float(d[1]), float(sx)):
 						hits.append(d)
 				_part(st, o, side, sx, hits)
-				any = true
-		if any:
-			st.commit(am)
-			am.surface_set_material(am.get_surface_count() - 1, _mat_bone if bone else _mat_wet)
+		if not st.what.is_empty():
+			st.into(am, _mat_bone if bone else _mat_wet)
 	return am
 
 ## One thing inside him, as it is: whole, or with what the rounds through it
 ## did to it.
-static func _part(st: SurfaceTool, o: Array, side: int, sx: float, hits: Array) -> void:
+static func _part(st: Lot, o: Array, side: int, sx: float, hits: Array) -> void:
 	var pq: Array = Organs.placed(o, side, sx)
 	var p: Vector3 = pq[0]
 	var q: Vector3 = pq[1]
@@ -150,7 +170,7 @@ static func _part(st: SurfaceTool, o: Array, side: int, sx: float, hits: Array) 
 					rng.randf_range(-1, 1)) * 0.7).normalized() * rng.randf_range(r, r * (2.0 + 5.0 * sev))
 				var sz := Vector3(rng.randf_range(0.3, 0.7), rng.randf_range(0.8, 1.8), rng.randf_range(0.2, 0.5)) * r
 				var b := Basis.from_euler(Vector3(rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU))
-				_add(st, _ball_a, Transform3D(b * Basis.from_scale(sz), hb + off), col.darkened(rng.randf_range(0.0, 0.25)))
+				st.add(BALL, Transform3D(b * Basis.from_scale(sz), hb + off), col.darkened(rng.randf_range(0.0, 0.25)))
 			_ball(st, hb, r * 0.9, WOUND)
 			# the rest of it knocked out of line
 			kink += (perp.rotated(dirn, rng.randf() * TAU)) * r * (0.6 + 2.0 * sev)
@@ -159,7 +179,7 @@ static func _part(st: SurfaceTool, o: Array, side: int, sx: float, hits: Array) 
 			_tube(st, p + along * t0 + kink, q + kink, r, col)
 		return
 	# an ellipsoid
-	_add(st, _ball_a, Transform3D(Basis.from_scale(q * (1.0 if bone else 0.92)), p), col)
+	st.add(BALL, Transform3D(Basis.from_scale(q * (1.0 if bone else 0.92)), p), col)
 	for h in hits:
 		var a: Vector3 = h[2]
 		var b2: Vector3 = h[3]
@@ -198,19 +218,19 @@ static func _part(st: SurfaceTool, o: Array, side: int, sx: float, hits: Array) 
 				for i in 3:
 					_ball(st, ai.lerp(bi, rng.randf_range(0.2, 0.8)), rw * rng.randf_range(1.2, 1.7), WOUND)
 
-static func _ball(st: SurfaceTool, at: Vector3, r: float, col: Color) -> void:
-	_add(st, _ball_a, Transform3D(Basis.from_scale(Vector3.ONE * r), at), col)
+static func _ball(st: Lot, at: Vector3, r: float, col: Color) -> void:
+	st.add(BALL, Transform3D(Basis.from_scale(Vector3.ONE * r), at), col)
 
-static func _tube(st: SurfaceTool, p: Vector3, q: Vector3, r: float, col: Color) -> void:
+static func _tube(st: Lot, p: Vector3, q: Vector3, r: float, col: Color) -> void:
 	var d: Vector3 = q - p
 	if d.length() < 1e-5:
 		_ball(st, p, r, col)
 		return
 	var up: Vector3 = d.normalized()
 	var sd: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
-	_add(st, _tube_a, Transform3D(Basis(sd * r, up * d.length(), sd.cross(up) * r), (p + q) * 0.5), col)
+	st.add(TUBE, Transform3D(Basis(sd * r, up * d.length(), sd.cross(up) * r), (p + q) * 0.5), col)
 	for e in [p, q]:
-		_ball(st, e, r, col)
+		st.add(END, Transform3D(Basis(sd * r, up * r, sd.cross(up) * r), e), col)
 
 # ---------------------------------------------------------------- damage
 ## What a round did inside `who` (`Pilot` or `Ragdoll`), going through `path`
@@ -252,13 +272,50 @@ static func find(root: Node, key: String) -> MeshInstance3D:
 			return n
 	return null
 
-## Drawn again for what has been done to them since.
+## How far off they are drawn at all, metres: through a hole the size of a fist,
+## from across a street, they are a dark spot.
+const SEEN_R := 30.0
+
+## Those to be drawn again for what has been done to them since, [insides, what
+## has been done].
+static var _due: Array = []
+
+## Drawn again for what has been done to them since: as soon as there is
+## somebody near enough to see them, and one a frame. In the thick of it a man is
+## hit a dozen times in a second and most men further off than this, and every
+## time all the shapes in the joint were put together again, there and then.
 static func redraw(mi: MeshInstance3D, dmg: Array) -> void:
-	if not is_instance_valid(mi):
+	if not is_instance_valid(mi) or mi.has_meta(&"inside_due"):
+		return                                # (it has `dmg` itself, not a copy)
+	mi.set_meta(&"inside_due", true)
+	_due.append([mi, dmg])
+	if _due.size() == 1:
+		(Engine.get_main_loop() as SceneTree).process_frame.connect(_draw_due, CONNECT_ONE_SHOT)
+
+static func _draw_due() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var eye: Camera3D = tree.root.get_camera_3d()
+	_due = _due.filter(func(d: Array) -> bool: return is_instance_valid(d[0]))
+	var best: Array = []
+	var best_d: float = SEEN_R * 1.1
+	for d in _due:
+		var off: float = (d[0] as Node3D).global_position.distance_to(eye.global_position) \
+			if eye != null and (d[0] as Node3D).is_inside_tree() else INF
+		if off < best_d:
+			best = d
+			best_d = off
+	if not best.is_empty():
+		var mi: MeshInstance3D = best[0]
+		_due.erase(best)
+		mi.remove_meta(&"inside_due")
+		mi.mesh = _build(mi.get_meta(&"inside_kind", ""), int(mi.get_meta(&"inside_side", 0)), best[1])
+	if _due.is_empty():
 		return
-	var kind: String = mi.get_meta(&"inside_kind", "")
-	var side: int = int(mi.get_meta(&"inside_side", 0))
-	mi.mesh = mesh_for(kind, side) if dmg.is_empty() else _build(kind, side, dmg)
+	if best.is_empty():
+		# nobody near any of them: looked at again in a while
+		tree.create_timer(0.1, true, false, true).timeout.connect(_draw_due)
+	else:
+		tree.process_frame.connect(_draw_due, CONNECT_ONE_SHOT)
 
 ## Put in, once.
 static func give(fig: Pilot) -> void:
@@ -280,12 +337,12 @@ static func put(j: Node3D, kind: String, side: int, ts: Vector3, dmg: Array = []
 	mi.set_meta(&"inside_key", "%s%d" % [kind, side])
 	mi.set_meta(&"inside_kind", kind)
 	mi.set_meta(&"inside_side", side)
-	mi.mesh = mesh_for(kind, side) if dmg.is_empty() else _build(kind, side, dmg)
+	mi.mesh = mesh_for(kind, side)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# only near: through a hole the size of a fist, from across a street, it
-	# is a dark spot
-	mi.visibility_range_end = 30.0
+	mi.visibility_range_end = SEEN_R
 	if kind in ["torso", "hips"]:
 		mi.scale = ts
 	j.add_child(mi)
+	if not dmg.is_empty():
+		redraw(mi, dmg)
 	return mi

@@ -551,7 +551,9 @@ func net_objectives(labels: PackedStringArray, owners: PackedInt32Array,
 		if idx < 0:
 			continue
 		z.owner_team = lt(owners[idx])
-		z.progress = progress[idx]
+		# (which way it is going is a side as well: the bar of a point ran backwards
+		# for whoever was not on the host's)
+		z.progress = progress[idx] if lt(0) == 0 else -progress[idx]
 		# Whatever the host says has been destroyed is destroyed here too, so
 		# nobody is left shooting at a hangar that fell over minutes ago.
 		var mask: int = alive_mask[idx]
@@ -672,11 +674,20 @@ func net_state(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, thr: float,
 	g.remote_firing = (flags & 256) != 0 and (flags & 16) == 0
 	if bool(g.spec.get("gunship", false)):
 		g.selected = (flags >> 9) & 15
+	if (flags & NET_LEFT) != 0 and g.alive and not g.abandoned:
+		# he has gone out of it: the canopy, and the seat after him
+		var seat: Node3D = g.abandon()
+		if seat != null:
+			AirframeDebris.throw(world, seat, g.global_transform, g.global_position,
+				vel + g.global_basis.y * Crew.RAILS, Vector3(1.0, 0.0, 0.6), 2.0, false)
+	# nobody alive in it, but it has not come down yet
+	g.crew_dead = g.abandoned or (flags & NET_DEAD) != 0
 	if (flags & 16) != 0:
 		if g.alive:
 			g.alive = false
 			g.wrecked = true
 			g.wreck_visuals()
+			g.power = thr
 	# both dispensers, so a remote aeroplane defending itself looks like one
 	if (flags & 32) != 0:
 		g.drop_flare()
@@ -878,20 +889,27 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 		g = g.duplicate()
 		Firearm.fit_load(g, kit.get_slice("/", 1))
 	var muzzle: Vector3 = from
+	var on: Node3D = null
 	var gh: Variant = foot_ghosts.get(id)
 	if is_instance_valid(gh) and (gh as Pilot).has_gun():
 		muzzle = (gh as Pilot).muzzle_pos()
+		on = (gh as Pilot).muzzle
 		(gh as Pilot).kick(float(g.get("kick", 0.01)) * 30.0)
 	if g.get("flame", false):
 		# the jet, seen; what it burns is his machine's business
 		Flame.spray(world, gh as Node if is_instance_valid(gh) else null, peer_team(id), muzzle, dir,
-			float(g["cd"]), false)
+			float(g["cd"]), false, on)
 		return
-	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, Firearm.flash_of(g, quiet))
+	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, Firearm.flash_of(g, quiet), on)
 	if not quiet:
 		if g.get("brake", false):
-			Effects.brake_vent(world, muzzle - dir * 0.04, dir)
+			Effects.brake_vent(world, muzzle - dir * 0.04, dir, on)
 		Firearm.report(world, g, muzzle)
+	# The round goes where his went, which is not always from the barrel (see
+	# `WalkerArms`): sent from there, it stopped in the wall he was shooting
+	# over. If he is drawn well away from where he fired -- the wire is late --
+	# it goes from the barrel after all.
+	var set_out: Vector3 = from if from.distance_squared_to(muzzle) < 4.0 else muzzle
 	# harmless, and stopped by the same hulls the real one is
 	# On his side: a copy with no side struck everyone, his friends and the
 	# man at this keyboard included -- no damage, but the hit and the blood.
@@ -906,9 +924,11 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 		var a: float = randf() * TAU
 		var r: float = sqrt(randf()) * spread
 		var d: Vector3 = (bs * Vector3(cos(a) * r, sin(a) * r, -1.0)).normalized() if n > 1 else dir
-		var cp: Tracer = Effects.bullet(world, muzzle, d * float(g["muzzle"]) + carrier_vel,
+		var cp: Tracer = Effects.bullet(world, set_out, d * float(g["muzzle"]) + carrier_vel,
 			null, 0.0, t_side, 1.0 if k == 0 else 0.0, 3.5, Firearm.drag_of(g), 0.0,
 			String(g.get("id", "")))
+		if cp != null and set_out.distance_squared_to(muzzle) > 0.0025:
+			cp.out_of(muzzle)
 		# fired aboard the starship, it goes with the ship (`Tracer._ride`)
 		if cp != null and ship_hold != null:
 			cp.carried_in(ship_hold, starship.ship())
@@ -962,7 +982,7 @@ func _tick_cars(delta: float) -> void:
 			rpc_id(1, "net_cars", my_id, ev)
 	_car_look_t -= delta
 	var tk = world.get("tank") if world != null else null
-	if not (tk is Tank) or not is_instance_valid(tk):
+	if not is_instance_valid(tk) or not (tk is Tank):
 		return
 	var t: Tank = tk
 	if t.get_instance_id() == _car_look_of and _car_look_t > 0.0:
@@ -1066,12 +1086,15 @@ func net_ai_state(idx: PackedInt32Array, pos: PackedVector3Array,
 			g.add_to_group("hittable")
 		g.set_meta("target_pos", pos[i])
 		g.set_meta("t_rx", Time.get_ticks_msec())
-		g.set_meta("target_rot", Quaternion(Vector3.UP, rot[i * 2]) \
-			* Quaternion(Vector3.RIGHT, rot[i * 2 + 1]))
+		g.set_meta("target_rot", Quaternion(Vector3.UP, rot[i * 3]) \
+			* Quaternion(Vector3.RIGHT, rot[i * 3 + 1]) * Quaternion(Vector3.BACK, rot[i * 3 + 2]))
 		g.set_meta("net_vel", vel[i])
 		g.linear_velocity = vel[i]
 		g.gun_aim = aim[i] if i < aim.size() else Vector3.INF
 		g.remote_firing = (alive[i] & 2) != 0
+		g.crew_dead = (alive[i] & 4) != 0
+		g.throttle = float(alive[i] >> 3) / 31.0
+		g.power = g.throttle
 
 @rpc("authority", "call_remote", "reliable")
 func net_ai_gone(idx: PackedInt32Array, shot := PackedByteArray()) -> void:
@@ -1126,6 +1149,30 @@ func net_chat(who: String, text: String, team: int) -> void:
 	var box = world.get("chat")
 	if box != null and is_instance_valid(box):
 		box.post(who, text.substr(0, 140), lt(team ^ host_abs()))
+
+## Something a player has pointed at (`Marks`), for the others on his side: what
+## kind of thing and where. An order is the host's to give, who has the men: it
+## goes to him, and comes back to everybody, whoever gave it included, once there
+## is somebody to carry it out.
+@rpc("any_peer", "call_remote", "reliable")
+func net_mark(id: int, kind: int, at: Vector3) -> void:
+	if is_host:
+		if id == my_id or not kind in [Marks.PLACE, Marks.FOE, Marks.ORDER] or is_nan(at.x + at.y + at.z):
+			return
+		if Marks.take(kind, at, id, peer_team(id)):
+			rpc("net_mark", id, kind, at)
+		elif kind == Marks.ORDER:
+			rpc_id(id, "net_mark", id, Marks.NOBODY, at)
+	elif kind == Marks.NOBODY:
+		Marks.nobody(my_id)
+	elif (id == my_id and kind == Marks.ORDER) or (id != my_id and peer_team(id) == 0):
+		Marks.take(kind, at, id, 0)
+
+func send_mark(kind: int, at: Vector3) -> void:
+	if is_host:
+		rpc("net_mark", my_id, kind, at)
+	else:
+		rpc_id(1, "net_mark", my_id, kind, at)
 
 func say(text: String) -> void:
 	if not active:
@@ -1560,10 +1607,53 @@ func _send(_delta: float) -> void:
 			rpc("net_foot", my_id, w.position, w.yaw, w.crouching, host_id,
 				String(w.gun_spec().get("id", "")), w.pitch, w._ads, bool(w.dead))
 			_send_look()
+		# and what he has thrown himself out of, or died in, until it has come down
+		var left: Variant = world.get("player")
+		if is_instance_valid(left):
+			var falling: bool = (left as Aircraft).abandoned or (left as Aircraft).crew_dead
+			if falling:
+				_send_jet(left as Aircraft)
+			_left_say = LEFT_SAY if falling else 0
+		else:
+			_say_down()
 		return
-	var p = world.get("player")
-	if p == null or not is_instance_valid(p):
+	var p: Variant = world.get("player")
+	if is_instance_valid(p):
+		_send_jet(p as Aircraft)
+	else:
+		_say_down()
+
+## Nobody in it: `Aircraft.abandon`.
+const NET_LEFT := 1 << 15
+## Nobody alive in it (`LastFlight`).
+const NET_DEAD := 1 << 16
+## Where the one he left, or was shot down in, came down; how many more times to say so;
+## and which that is.
+var _left_at := Transform3D.IDENTITY
+var _left_say := 0
+var _left_id := 0
+var _left_flag := 0
+const LEFT_SAY := 25
+
+## It is down and gone. Said for a while: these can be lost, and one lost would leave it
+## hanging in the air whole on somebody's screen. (One flown into the ground did: it was
+## gone here within a tick, before there was anything to send.)
+func _say_down() -> void:
+	if _left_say <= 0:
 		return
+	_left_say -= 1
+	tx += 1
+	rpc("net_state", my_id, _left_at.origin, _left_at.basis.get_rotation_quaternion(),
+		Vector3.ZERO, 0.0, _left_flag | 16)
+
+func _send_jet(p: Aircraft) -> void:
+	if p.get_instance_id() != _left_id:
+		_left_id = p.get_instance_id()
+		_left_say = 0
+		# (taken away whole, there is nothing to say: only `died` is lost)
+		p.died.connect(func(_who: Node) -> void: _left_say = LEFT_SAY)
+	_left_at = p.global_transform
+	_left_flag = NET_LEFT if p.abandoned else 0
 	var flags := 0
 	if p.gear_down:
 		flags |= 1
@@ -1573,7 +1663,11 @@ func _send(_delta: float) -> void:
 		flags |= 4
 	if p.any_bay_open():
 		flags |= 8
-	if not p.is_alive():
+	if p.abandoned:
+		flags |= NET_LEFT
+	if p.crew_dead and not p.abandoned:
+		flags |= NET_DEAD
+	if not p.alive:
 		flags |= 16
 	if p.flare_active():
 		flags |= 32
@@ -1593,7 +1687,7 @@ func _send(_delta: float) -> void:
 	tx += 1
 	rpc("net_state", my_id, p.global_position,
 		p.global_transform.basis.get_rotation_quaternion(), p.linear_velocity,
-		p.throttle, flags, p.gun_mark())
+		p.power, flags, p.gun_mark())
 
 ## Who he is: every few seconds, for whoever has joined since.
 func _send_look() -> void:
@@ -1641,7 +1735,7 @@ func _stale(n: Node3D) -> bool:
 func _publish_ai() -> void:
 	var now := {}
 	for n in world.get_tree().get_nodes_in_group("bandits"):
-		if is_instance_valid(n) and not n.is_in_group("remote") and n.is_alive():
+		if is_instance_valid(n) and not n.is_in_group("remote") and _still_flies(n):
 			now[ai_key(n)] = n
 	# anything that has left the live set is dead or despawned; say so once,
 	# reliably, or the clients keep a frozen ghost of it for ever
@@ -1649,7 +1743,7 @@ func _publish_ai() -> void:
 	var shot := PackedByteArray()       # 1: shot down, and falling; 0: taken away
 	var falling := {}
 	for n in world.get_tree().get_nodes_in_group("bandits"):
-		if is_instance_valid(n) and not n.is_in_group("remote") and not n.is_alive():
+		if is_instance_valid(n) and not n.is_in_group("remote") and not _still_flies(n):
 			falling[ai_key(n)] = true
 	for key in _ai_seen.keys():
 		if not now.has(key):
@@ -1679,17 +1773,32 @@ func _publish_ai() -> void:
 			new_teams.append(int(n.team))
 		idx.append(key)
 		pos.append(n.global_position)
-		var b: Basis = n.global_transform.basis
-		rot.append(atan2(-b.z.x, b.z.z))
-		rot.append(asin(clampf(-b.z.y, -1.0, 1.0)))
+		# (turned about the upright, then up, then over: `Basis.get_euler` as it comes)
+		var e: Vector3 = n.global_transform.basis.orthonormalized().get_euler()
+		rot.append(e.y)
+		rot.append(e.x)
+		rot.append(e.z)
 		vel.append(n.linear_velocity)
-		# 2: the gun is going (`Aircraft._ghost_gun`)
-		alive.append(1 | (2 if n is Aircraft and (n as Aircraft).gun_firing() else 0))
+		# 2: the gun is going (`Aircraft._ghost_gun`). 4: nobody alive in it. And over
+		# those the power it is on, in thirty-firsts: the AI's jets had no flame on anybody
+		# else's screen, and its helicopters stood in the air on a rotor barely turning.
+		var how: int = 1
+		if n is Aircraft:
+			var ac: Aircraft = n
+			how |= (2 if ac.gun_firing() else 0) | (4 if ac.crew_dead else 0) \
+				| (clampi(roundi(ac.power * 31.0), 0, 31) << 3)
+		alive.append(how)
 		aim.append((n as Aircraft).gun_mark() if n is Aircraft else Vector3.INF)
 	if new_idx.size() > 0:
 		rpc("net_ai_roster", new_idx, new_kinds, new_teams)
 	if idx.size() > 0:
 		rpc("net_ai_state", idx, pos, rot, vel, alive, aim)
+
+## Not in pieces yet, whether or not there is anybody alive in it: with its crew dead an
+## aeroplane goes on flying for a while (`LastFlight`), and it blew up on every other
+## screen the moment they were hit.
+static func _still_flies(n: Node) -> bool:
+	return (n as Aircraft).alive if n is Aircraft else bool(n.call("is_alive"))
 
 func _kind_of(n: Node) -> String:
 	for id in JetSpec.ids():
@@ -1863,7 +1972,10 @@ func _flip_frame() -> void:
 		rpc_id(1, "net_resync")
 	ships.side_fleet()
 	for z in world.get_tree().get_nodes_in_group("zones"):
-		if is_instance_valid(z) and int(z.owner_team) in [0, 1]:
+		if not is_instance_valid(z):
+			continue
+		z.progress = -z.progress
+		if int(z.owner_team) in [0, 1]:
 			z.owner_team = 1 - int(z.owner_team)
 	var m = world.get("mode")
 	if m != null and is_instance_valid(m):
@@ -1895,7 +2007,7 @@ func announce_match(mission: String) -> void:
 ## town the street fight is in, how many a side and the kill goal.
 func match_settings() -> Dictionary:
 	return {"town": CqbMatch.town, "us": CqbMatch.size_us, "them": CqbMatch.size_them,
-		"goal": CqbMatch.kill_goal}
+		"goal": CqbMatch.kill_goal, "points": CqbMatch.by_points, "to": CqbMatch.point_goal}
 
 @rpc("authority", "call_remote", "reliable")
 func net_match(mission: String, gen: int, cfg: Dictionary) -> void:
@@ -1909,6 +2021,8 @@ func net_match(mission: String, gen: int, cfg: Dictionary) -> void:
 	CqbMatch.size_us = int(cfg.get("us", CqbMatch.size_us))
 	CqbMatch.size_them = int(cfg.get("them", CqbMatch.size_them))
 	CqbMatch.kill_goal = int(cfg.get("goal", CqbMatch.kill_goal))
+	CqbMatch.by_points = bool(cfg.get("points", false))
+	CqbMatch.point_goal = int(cfg.get("to", CqbMatch.point_goal))
 	Sim.report("host started %s" % mission, Sim.Ev.INFO)
 	world.session.start_from_host.call_deferred(mission)
 

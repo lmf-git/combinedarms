@@ -30,7 +30,6 @@ var _leak := PackedFloat32Array()      # air lost a second
 var _shred := PackedFloat32Array()     # metres driven flat
 var _sparks: Array = []                # an emitter a wheel, when on the rim
 var _rest_r := PackedFloat32Array()
-var _rim_mat: StandardMaterial3D = null
 var touching := PackedByteArray()      # on the ground this step (from Tank)
 
 func _init(t: Tank) -> void:
@@ -166,12 +165,7 @@ func _look(i: int) -> void:
 	# the wheel is built across x, and its radius in y and z
 	wm.scale = Vector3(1.0, k, k) if state[i] != RIM else Vector3(0.8, k, k)
 	if state[i] == RIM:
-		if _rim_mat == null:
-			_rim_mat = StandardMaterial3D.new()
-			_rim_mat.albedo_color = Color(0.62, 0.63, 0.65)
-			_rim_mat.metallic = 0.85
-			_rim_mat.roughness = 0.35
-		wm.material_override = _rim_mat
+		wm.material_override = MeshKit.shared(Color(0.62, 0.63, 0.65), 0.35, 0.85)
 
 func _to_rim(i: int) -> void:
 	state[i] = RIM
@@ -186,7 +180,7 @@ func _to_rim(i: int) -> void:
 			Color(0.06, 0.06, 0.06))
 
 func _spark(i: int, on: bool) -> void:
-	var p: GPUParticles3D = _sparks[i]
+	var p: Puffs = _sparks[i]
 	if on and p == null:
 		p = Effects.ember_particles(Color(1.0, 0.78, 0.35), 0.10, 40)
 		tank.add_child(p)
@@ -214,6 +208,7 @@ func throw_off(push: Vector3) -> void:
 		var keep: Transform3D = wn.global_transform
 		var d := Effects.Debris.new()
 		d.name = "%s wheel" % tank.name
+		FarModel.part(wn)
 		for c in wn.get_children():
 			wn.remove_child(c)
 			d.add_child(c)

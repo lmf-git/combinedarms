@@ -225,6 +225,8 @@ func cqb_fire_mission(mark: Vector3) -> bool:
 
 func tick_cqb_support(delta: float) -> void:
 	_tick_air()
+	if is_instance_valid(world.deploy_ui) and world.deploy_ui.visible:
+		_look_ahead()
 	if _gun_inbound:
 		var g: Aircraft = world.called_gunship
 		if not is_instance_valid(g) or not g.is_alive() or not is_instance_valid(world.cqb):
@@ -742,6 +744,7 @@ const SCARRED_KEPT := 5
 ## Stand a town's set up as you come to it and take it down once it is well
 ## behind you. Never more than one in a tick: it is a couple of hundred meshes.
 func tick_town_sets(delta: float) -> void:
+	Door.look_round(delta)
 	_open_tick -= delta
 	if _open_tick <= 0.0 and world.running:
 		_open_tick = 0.25
@@ -1140,6 +1143,31 @@ const AIR_EVERY := 12
 const AIR_MAX := 2
 var _air_earned := {0: 0, 1: 0}
 var _air_up := {0: [], 1: []}
+
+## What the aircraft below were last asked for ahead of time for: the streaks
+## he carries, and whether the sides have aircraft of their own.
+var _ahead_for := 0
+
+## Every aircraft that may turn up over this fight, put together one a frame
+## while he is at the deploy screen, where a long frame goes unseen. In a
+## session anybody may call for anything.
+func _look_ahead() -> void:
+	var fight: CqbMatch = world.cqb
+	var online: bool = world.net != null and world.net.active
+	var now: int = [Killstreaks.streak_pick, fight.air, online, Sim.home_faction].hash()
+	if now == _ahead_for:
+		JetFactory.get_ahead()
+		return
+	_ahead_for = now
+	JetFactory.bespeak_none()
+	for k: Dictionary in Killstreaks.STREAK_POOL if online else Killstreaks.chosen_streaks():
+		var of: Dictionary = Killstreaks.airframe_of(String(k["id"]))
+		if not of.is_empty():
+			JetFactory.bespeak(of)
+	if fight.air:
+		for id: String in World.NATO_HELIS + World.OPFOR_HELIS + World.NATO_JETS + World.OPFOR_JETS:
+			JetFactory.bespeak(Aircraft.street_load(JetSpec.get_spec(id)))
+
 
 func _tick_air() -> void:
 	var fight: CqbMatch = world.cqb

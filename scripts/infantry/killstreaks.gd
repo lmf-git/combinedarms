@@ -209,15 +209,40 @@ static func chosen_streaks() -> Array:
 		out[i]["key"] = 4 + i
 	return out
 
+## What flies a strike, and a run of smoke or phosphorus: our own bloc's.
+static func _striker() -> String:
+	return "a10" if ["usa", "uk", "france"].has(Sim.home_faction) else "su35"
+
+## What `id` would bring into the sky, as it would be put together for it
+## (`JetFactory.bespeak`), or nothing.
+static func airframe_of(id: String) -> Dictionary:
+	match id:
+		"strike", "smoke", "wp":
+			return CarpetRun.loaded(_striker(), "gbu32")
+		"carpet":
+			return CarpetRun.loaded("b2", "cbu97")
+		"swarm":
+			return CarpetRun.loaded("c130", "cbu97")
+		"strafe":
+			return JetSpec.get_spec("a10")
+		"heli":
+			return JetSpec.get_spec("ah64" if _striker() == "a10" else "mi28")
+		"gunship":
+			return JetSpec.get_spec("ac130")
+		"chopper":
+			return JetSpec.get_spec("ah64g")
+		"uav":
+			return JetSpec.get_spec("mq9")
+	return {}
+
 ## A low pass down a line letting canisters go every `step` metres: smoke or
 ## white phosphorus, instead of bombs. The run is a `CarpetRun`, so the map
 ## has the aircraft coming in and the canisters falling.
 func _payload_run(what: String, a: Vector3, b: Vector3, label: String, step: float) -> CarpetRun:
-	var nato: bool = ["usa", "uk", "france"].has(Sim.home_faction)
 	var r := CarpetRun.new()
 	r.arena = fight
 	r.payload = what
-	r.spec_id = "a10" if nato else "su35"
+	r.spec_id = _striker()
 	r.label = label
 	r.speed = 140.0
 	r.height = 90.0
@@ -273,7 +298,7 @@ func support(delta: float) -> void:
 	var still: Array = []
 	for nk in nukes:
 		nk[0] = float(nk[0]) - delta
-		var rv: Node3D = nk[6] if nk.size() > 6 else null
+		var rv: Node3D = nk[6] if nk.size() > 6 and is_instance_valid(nk[6]) else null
 		if float(nk[0]) > 0.0:
 			still.append(nk)
 			if is_instance_valid(rv):
@@ -917,10 +942,10 @@ func call_in(id: String) -> bool:
 			# was on the map until the bombs were.
 			var run := Vector3(at.x - caller().global_position.x, 0.0, at.z - caller().global_position.z)
 			run = run.normalized() if run.length() > 1.0 else Vector3(-sin(_who_yaw()), 0.0, -cos(_who_yaw()))
-			var nato: bool = ["usa", "uk", "france"].has(Sim.home_faction)
+			var by: String = _striker()
 			var sr := CarpetRun.new()
 			sr.arena = fight
-			sr.spec_id = "a10" if nato else "su35"
+			sr.spec_id = by
 			sr.label = "AIRSTRIKE"
 			sr.speed = 210.0
 			sr.height = 320.0
@@ -939,7 +964,7 @@ func call_in(id: String) -> bool:
 			fight.world.add_child(sr)
 			_pick_node = sr
 			Sim.report("airstrike inbound — a pair of %s down your line, bombs in about %d seconds, get down" % [
-				"A-10s" if nato else "Su-35s", int(sr.eta)], Sim.Ev.GOOD)
+				"A-10s" if by == "a10" else "Su-35s", int(sr.eta)], Sim.Ev.GOOD)
 			return true
 		"mortar":
 			if fight.world.get("map") != null and is_instance_valid(fight.world.map) and not _picking:
@@ -1265,25 +1290,29 @@ func _warhead_at(nk: Array) -> Vector3:
 	var f: float = clampf(1.0 - float(nk[0]) / total, 0.0, 1.0)
 	return (nk[4] as Vector3).lerp(nk[1] as Vector3, f)
 
+static func warhead(strategic: bool) -> Mesh:
+	return MeshKit.once(&"strategic warhead" if strategic else &"warhead", func() -> Mesh:
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.0
+		cone.bottom_radius = 0.5 if strategic else 0.4
+		cone.height = 2.2 if strategic else 1.8
+		cone.radial_segments = 10
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.2, 0.15, 0.12)
+		m.emission_enabled = true
+		m.emission = Color(1.0, 0.55, 0.25)
+		m.emission_energy_multiplier = 6.0
+		cone.material = m
+		return cone)
+
 ## A hot re-entry body with a trail: seen as a streak coming down, and the
 ## glow is what you would actually see of one.
 func _warhead_body(strategic: bool) -> Node3D:
 	var n := Node3D.new()
 	n.name = "Warhead"
 	var mi := MeshInstance3D.new()
-	var cone := CylinderMesh.new()
-	cone.top_radius = 0.0
-	cone.bottom_radius = 0.5 if strategic else 0.4
-	cone.height = 2.2 if strategic else 1.8
-	cone.radial_segments = 10
-	mi.mesh = cone
+	mi.mesh = warhead(strategic)
 	mi.rotation_degrees = Vector3(-90, 0, 0)
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.2, 0.15, 0.12)
-	m.emission_enabled = true
-	m.emission = Color(1.0, 0.55, 0.25)
-	m.emission_energy_multiplier = 6.0
-	mi.material_override = m
 	n.add_child(mi)
 	var trail := Effects.trail_particles(Color(1.0, 0.75, 0.45), 6.0 if strategic else 4.0, 60)
 	trail.emitting = true

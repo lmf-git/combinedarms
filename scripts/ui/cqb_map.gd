@@ -17,6 +17,9 @@ extends Control
 const SPAN := 300.0               # metres across the box
 const BLUE := Color(0.35, 0.72, 1.0)
 const RED := Color(1.0, 0.2, 0.15)
+const HIGH := Color(0.62, 0.68, 0.74, 0.88)
+const LOW := Color(0.52, 0.47, 0.38, 0.88)
+const MOVED := 12.0
 var state: Dictionary = {}
 var fed_at := -10
 var _mesh: ArrayMesh = null
@@ -41,40 +44,14 @@ func _process(delta: float) -> void:
 		state = {}
 		queue_redraw()
 
-## Every footprint within reach, as triangles in metres from where he was.
-## Rebuilt every couple of seconds as well, because buildings come down.
+## Every footprint in the box, and as far past it as he goes before it is made
+## again (`MOVED`), in metres from where he is. Made again every couple of
+## seconds as well, because buildings come down.
 func _rebuild(me: Vector2) -> void:
 	_mesh_at = me
 	_mesh_t = 2.0
-	_mesh = null
-	var reach: float = SPAN * 0.75 + 30.0
-	var verts := PackedVector2Array()
-	var cols := PackedColorArray()
-	for f in BuildingShell.map_footprints(me - Vector2(reach, reach), me + Vector2(reach, reach), 3000):
-		var fh: Vector2 = f[1]
-		if minf(fh.x, fh.y) < 0.15:
-			continue
-		var fc: Vector2 = (f[0] as Vector2) - me
-		var fy: float = f[2]
-		var ax := Vector2(cos(fy), -sin(fy)) * fh.x
-		var az := Vector2(sin(fy), cos(fy)) * fh.y
-		var col := Color(0.62, 0.68, 0.74, 0.88) if float(f[3]) > 4.0 \
-			else Color(0.52, 0.47, 0.38, 0.88)
-		var p0: Vector2 = fc - ax - az
-		var p1: Vector2 = fc + ax - az
-		var p2: Vector2 = fc + ax + az
-		var p3: Vector2 = fc - ax + az
-		verts.append_array(PackedVector2Array([p0, p1, p2, p0, p2, p3]))
-		for k in 6:
-			cols.append(col)
-	if verts.is_empty():
-		return
-	var arr := []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_COLOR] = cols
-	_mesh = ArrayMesh.new()
-	_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var reach := Vector2.ONE * (SPAN * 0.5 + MOVED)
+	_mesh = BuildingShell.map_mesh(me - reach, me + reach, me, 3000, 0.15, HIGH, LOW)
 
 func _draw() -> void:
 	if state.is_empty():
@@ -84,9 +61,9 @@ func _draw() -> void:
 	var mid: Vector2 = size * 0.5
 	var frame := Rect2(Vector2.ZERO, size)
 	draw_rect(frame, Color(0.03, 0.06, 0.09, 0.62))
-	if _mesh == null or _mesh_at.distance_to(me) > 12.0 or _mesh_t <= 0.0:
+	if _mesh == null or _mesh_at.distance_to(me) > MOVED or _mesh_t <= 0.0:
 		_rebuild(me)
-	if _mesh != null:
+	if _mesh.get_surface_count() > 0:
 		draw_set_transform(mid + (_mesh_at - me) * ppm, 0.0, Vector2(ppm, ppm))
 		draw_mesh(_mesh, null)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -95,6 +72,17 @@ func _draw() -> void:
 	if area.size.x > 0.0:
 		draw_rect(Rect2(mid + (area.position - me) * ppm, area.size * ppm),
 			Color(1.0, 0.8, 0.3, 0.5), false, 1.2)
+	# what it is over: one off the edge of the map, at the edge it is off
+	for zv: Variant in state.get("points", []):
+		if not is_instance_valid(zv):
+			continue
+		var z: CaptureZone = zv
+		var zp: Vector2 = mid + (Vector2(z.global_position.x, z.global_position.z) - me) * ppm
+		var zc: Color = HUD.zone_colour(z.owner_team, z.contested)
+		draw_arc(zp, z.radius * ppm, 0.0, TAU, 20, zc, 1.4)
+		var lp: Vector2 = zp.clamp(Vector2(9.0, 9.0), size - Vector2(9.0, 9.0))
+		draw_string(ThemeDB.fallback_font, lp + Vector2(-5.0, 5.0), z.label,
+			HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, zc)
 	if float(state.get("uav", 0.0)) > 0.0:
 		# the sweep, so it is obvious why there is red on the map
 		var sw: float = fmod(Time.get_ticks_msec() * 0.001, 2.0) / 2.0
@@ -114,6 +102,9 @@ func _draw() -> void:
 			var p: Vector2 = mid + ((d[0] as Vector2) - me) * ppm
 			if frame.has_point(p):
 				draw_circle(p, 3.2, BLUE if int(d[1]) == 0 else RED)
+	MarksHud.on_map(self, func(at: Vector3) -> Vector2:
+		var mp: Vector2 = mid + (Vector2(at.x, at.z) - me) * ppm
+		return mp if frame.has_point(mp) else Vector2.INF)
 	var yaw: float = state.get("yaw", 0.0)
 	var fw := Vector2(-sin(yaw), -cos(yaw))
 	var rt := Vector2(-fw.y, fw.x)

@@ -54,7 +54,7 @@ func _process(delta: float) -> void:
 func _puff(i: int, k: float, paved: bool) -> void:
 	if _puffs.size() <= i:
 		_puffs.resize(i + 1)
-	var p: GPUParticles3D = _puffs[i]
+	var p: Puffs = _puffs[i]
 	if k < 0.12:
 		if p != null:
 			p.emitting = false
@@ -64,8 +64,7 @@ func _puff(i: int, k: float, paved: bool) -> void:
 		p.lifetime = 1.3
 		tank.add_child(p)
 		_puffs[i] = p
-	var pm := p.process_material as ParticleProcessMaterial
-	pm.color = Color(0.92, 0.92, 0.94, 0.55) if paved else Color(0.56, 0.47, 0.34, 0.6)
+	p.tint = Color(0.92, 0.92, 0.94, 0.55) if paved else Color(0.56, 0.47, 0.34, 0.6)
 	p.amount_ratio = clampf(k, 0.2, 1.0)
 	p.position = tank._w_lp[i] - Vector3(0.0, tank._w_r[i] * 0.85, 0.0)
 	p.emitting = true

@@ -732,8 +732,13 @@ const RADAR_RANGES := [10000.0, 20000.0, 40000.0, 80000.0]
 var radar_range_idx := 2
 var panel_left := 0               # 0 off, 1 sensor, 2 radar, 3 minimap
 var panel_right := 2
-## The map in the corner in a driver's seat and on foot (`HUD._draw_ground_map`).
+## The map in the corner on foot (`HUD._draw_ground_map`); and what stands in the two of
+## them in a driver's seat, for each sort of vehicle (`DriverPanels`).
 var ground_map := true
+var driver_panels := {}
+## How closely a vehicle's radar is looked at: each step is half of the last.
+var scope_step := 1
+const SCOPE_STEPS := 5
 
 func radar_range() -> float:
 	return RADAR_RANGES[clampi(radar_range_idx, 0, RADAR_RANGES.size() - 1)]
@@ -755,9 +760,15 @@ func save_settings() -> void:
 		cf.set_value("audio", String(b), float(volumes[b]))
 	cf.set_value("display", "fullscreen", fullscreen)
 	cf.set_value("display", "vsync", vsync)
+	cf.set_value("display", "shadows", shadows)
+	cf.set_value("display", "render_scale", render_scale)
+	cf.set_value("display", "frame_rate", show_rate)
 	cf.set_value("camera", "slow_world", slow_world)
 	cf.set_value("camera", "slow_bullet", slow_bullet)
-	cf.set_value("camera", "shot_cam", shot_cam)
+	# (EVERY ROUND is the Y key's, and goes off with the game. Kept, it was still on in
+	# the next match, where nothing said so, and an autocannon's sight went off after
+	# one of its own rounds every couple of seconds)
+	cf.set_value("camera", "shot_cam", 0 if shot_cam == 1 else shot_cam)
 	cf.set_value("camera", "shot_cam_range", shot_cam_range)
 	var err := cf.save(SETTINGS_PATH)
 	if err != OK:
@@ -776,9 +787,14 @@ func load_settings() -> void:
 		volumes[b] = clampf(float(cf.get_value("audio", String(b), volumes[b])), 0.0, 1.0)
 	fullscreen = bool(cf.get_value("display", "fullscreen", fullscreen))
 	vsync = bool(cf.get_value("display", "vsync", vsync))
+	shadows = clampi(int(cf.get_value("display", "shadows", shadows)), 0, SHADOWS.size() - 1)
+	render_scale = clampf(float(cf.get_value("display", "render_scale", render_scale)), 0.25, 1.0)
+	show_rate = bool(cf.get_value("display", "frame_rate", show_rate))
 	slow_world = float(cf.get_value("camera", "slow_world", slow_world))
 	slow_bullet = float(cf.get_value("camera", "slow_bullet", slow_bullet))
 	shot_cam = clampi(int(cf.get_value("camera", "shot_cam", shot_cam)), 0, SHOT_CAM_MODES.size() - 1)
+	if shot_cam == 1:
+		shot_cam = 0        # left on by an older copy
 	shot_cam_range = float(cf.get_value("camera", "shot_cam_range", shot_cam_range))
 
 ## Slow motion and the bullet camera, set from the TAB menu's camera page
@@ -815,6 +831,10 @@ func mouse_rel(e: InputEventMouseMotion) -> Vector2:
 ## the tones and ticks that are there to tell you something.
 const BUSES := [&"Master", &"Effects", &"Engines", &"Interface"]
 var volumes := {&"Master": 1.0, &"Effects": 1.0, &"Engines": 1.0, &"Interface": 1.0}
+## A test makes no sound, whatever the sliders say (`TestHarness`): it runs on somebody's
+## own machine while they are at something else, and one that keeps its settings apart
+## from theirs does not know how low they have it.
+var hushed := false
 
 func _make_buses() -> void:
 	for b in BUSES:
@@ -831,7 +851,7 @@ func apply_audio() -> void:
 		if i < 0:
 			continue
 		var v: float = float(volumes[b])
-		AudioServer.set_bus_mute(i, v <= 0.001)
+		AudioServer.set_bus_mute(i, v <= 0.001 or (hushed and b == &"Master"))
 		AudioServer.set_bus_volume_db(i, linear_to_db(maxf(v, 0.001)))
 
 # ----------------------------------------------------------------- display
@@ -852,6 +872,52 @@ func apply_display(now := false) -> void:
 	if fs != fullscreen:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen
 			else DisplayServer.WINDOW_MODE_WINDOWED)
+
+## The sun's shadows, the dearest first: how big the picture they are drawn into is, how
+## far out the first three of its four parts reach (of `World.SHADOW_NEAR`), how soft
+## their edges are, and how far a thing stands off its own, which has to be more the
+## coarser the picture.
+##
+## Waiting for the card is most of what a frame is, and the first of these was two fifths
+## of that: a picture eight thousand across has to be wiped and filled, whatever is in it.
+## Half as wide, with the finest part of it kept to what is close by, a man's shadow has
+## the sharper edge of the two, and a street fight is a quarter quicker.
+const SHADOWS := [
+	{"name": "HIGHEST", "size": 8192, "to": Vector3(0.025, 0.08, 0.28), "soft": 1.0, "off": 0.6},
+	{"name": "HIGH", "size": 4096, "to": Vector3(0.014, 0.05, 0.20), "soft": 0.7, "off": 1.0},
+	{"name": "LOW", "size": 2048, "to": Vector3(0.012, 0.045, 0.18), "soft": 0.7, "off": 1.4},
+	{"name": "NONE", "size": 0},
+]
+var shadows := 1
+## The one the renderer is set up for. (`shadows` is what he has chosen, which a harness
+## does not follow: see `apply_display`.)
+var shadows_on := 1
+## How much of the window's width and height the world is drawn at, before it is blown up
+## to fill it. What is written over it is not.
+const SCALES := [1.0, 0.85, 0.75, 0.67, 0.5]
+var render_scale := 1.0
+## How many frames a second, in the corner of the screen.
+var show_rate := false
+
+## The shadows and the scale he has chosen, put to work. For a harness as `apply_display`.
+func apply_graphics(now := false) -> void:
+	if DisplayServer.get_name() == "headless" \
+			or (not now and not OS.get_cmdline_user_args().is_empty()):
+		return
+	shadows_on = shadows
+	var across: int = SHADOWS[shadows]["size"]
+	if across > 0:
+		RenderingServer.directional_shadow_atlas_set_size(across, true)
+	var view: Window = get_tree().root
+	view.scaling_3d_scale = render_scale
+	var sharp: bool = RenderingServer.get_rendering_device() != null \
+		and RenderingServer.get_rendering_device().has_feature(RenderingDevice.SUPPORTS_METALFX_SPATIAL)
+	# (drawn at its full size there is nothing to blow up, and no pass spent on it)
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if render_scale >= 1.0 \
+		else Viewport.SCALING_3D_MODE_METALFX_SPATIAL if sharp else Viewport.SCALING_3D_MODE_FSR
+	var world: Node = get_tree().current_scene
+	if is_instance_valid(world) and world.has_method("dress_sun"):
+		world.call("dress_sun")
 
 # --------------------------------------------------------------------- IFF
 ## Who a contact is, as far as the observer can actually tell.
@@ -975,6 +1041,8 @@ var hit_pos := PackedVector3Array()
 var hit_rad := PackedFloat32Array()
 ## The side each belongs to, or -1 for something with none.
 var hit_team := PackedInt32Array()
+## How far off its middle a round can go by and have nothing to do with it.
+var hit_reach := PackedFloat32Array()
 ## Men on foot, who are kept off the radar picture and so are not "hittable".
 var man_nodes: Array = []
 var man_pos := PackedVector3Array()
@@ -993,6 +1061,7 @@ func hit_scan() -> void:
 		hit_pos.resize(0)
 		hit_rad.resize(0)
 		hit_team.resize(0)
+		hit_reach.resize(0)
 		man_pos.resize(0)
 		man_team.resize(0)
 		return
@@ -1000,6 +1069,7 @@ func hit_scan() -> void:
 	hit_pos.resize(all.size())
 	hit_rad.resize(all.size())
 	hit_team.resize(all.size())
+	hit_reach.resize(all.size())
 	var k := 0
 	for n in all:
 		if not is_instance_valid(n) or not (n is Node3D):
@@ -1012,13 +1082,23 @@ func hit_scan() -> void:
 		hit_team[k] = int(n.team) if "team" in n else (int(n.side) if "side" in n else -1)
 		# somebody's car with nobody in it is on no side: come off the street
 		# as one of yours, it could not be shot by you at all
-		if n is Tank and (n as Tank).is_civil() and not (n as Tank).manned():
-			hit_team[k] = -1
+		hit_reach[k] = Effects.REACH_HIT
+		if n is Tank:
+			hit_reach[k] = Tank.REACH
+			if (n as Tank).is_civil() and not (n as Tank).manned():
+				hit_team[k] = -1
+		elif n is Walker or n is Pilot:
+			hit_reach[k] = 4.0
+		elif n is ExplosiveBarrel:
+			hit_reach[k] = hit_rad[k] + 1.0
 		k += 1
 	hit_pos.resize(k)
 	hit_rad.resize(k)
 	hit_team.resize(k)
+	hit_reach.resize(k)
+	# men, and what is put down that fights as they do: sentry guns, manned guns, dogs
 	var men: Array = tree.get_nodes_in_group("infantry")
+	men.append_array(tree.get_nodes_in_group("sentries"))
 	man_pos.resize(men.size())
 	man_team.resize(men.size())
 	k = 0
@@ -1144,6 +1224,7 @@ func _ready() -> void:
 	load_settings()
 	_make_buses()
 	apply_display()
+	apply_graphics()
 	# Before the noise fields, so nothing can sample the GDScript ones first and
 	# then be answered by the native field later in the same run.
 	if ClassDB.class_exists("Terra"):
@@ -1163,7 +1244,9 @@ func _ready() -> void:
 		roads.road_grade_hairpin = lim[2]
 		roads.road_cut_hard = lim[5]
 		roads.road_fill_hard = lim[6]
-	if ClassDB.class_exists("DiscordPresence"):
+	# Nobody is playing a dedicated server or a test run, and neither has
+	# anything to tell the player's friends.
+	if ClassDB.class_exists("DiscordPresence") and DisplayServer.get_name() != "headless":
 		discord_presence = ClassDB.instantiate("DiscordPresence")
 	_setup_noise()
 	keys.install()
@@ -1458,10 +1541,8 @@ func height_at(x: float, z: float) -> float:
 		# With the flags, like the flat world. Asked without them, a surveyor
 		# siting an aerodrome read the ground with that aerodrome already
 		# levelled into it and got back the elevation it was trying to choose.
-		var fl: int = _ground_flags()
-		if fl == G_ALL:
-			return _deck_top(native.ground_globe(x, z) + Craters.dip(x, z), x, z)
-		return _deck_top(native.ground_globe_flags(x, z, fl) + Craters.dip(x, z), x, z)
+		var h: float = native.land(x, z, _ground_flags() if _siting or roads.in_survey else G_ALL)
+		return h if decks.is_empty() else _deck_top(h, x, z)
 	return _deck_top(native.ground(x, z, _ground_flags()) + Craters.dip(x, z), x, z) - planet_drop(x, z)
 
 ## The ground as the terrain mesh draws it, which is now `height_at` everywhere:
@@ -1469,8 +1550,40 @@ func height_at(x: float, z: float) -> float:
 ## something drawn down to the ground -- an abutment, a wall -- has to reach.
 func drawn_height_at(x: float, z: float) -> float:
 	if globe:
-		return native.ground_globe_flags(x, z, G_ALL | G_DRAWN) + Craters.dip(x, z)
+		return native.land(x, z, G_ALL | G_DRAWN)
 	return native.ground(x, z, G_ALL | G_DRAWN) + Craters.dip(x, z) - planet_drop(x, z)
+
+## How far along a line the ground is met, as a fraction of it, or 2 if it is
+## not.
+##
+## A round asked about the ground once a step, at its end -- seven metres on for
+## a rifle's. One that skimmed a hump in the middle went through it, and one that
+## went into the road was put into it at the end of the step, metres past where
+## it struck: lying down, where every line of sight grazes the road, the strike
+## landed well beyond the mark. Looked for every metre or so along it, then
+## pinned down by halving (native/src/dips.rs).
+func ground_line(from: Vector3, to: Vector3) -> float:
+	if globe and decks.is_empty():
+		return native.land_line(from, to, _ground_flags())
+	# with a flight deck about, or on the flat world, a height at a time
+	if from.y - height_at(from.x, from.z) > 3.0 and to.y - height_at(to.x, to.z) > 3.0:
+		return 2.0
+	var n: int = clampi(ceili(from.distance_to(to) / 1.25), 1, 16)
+	var lo := 0.0
+	for i in range(1, n + 1):
+		var hi: float = float(i) / float(n)
+		var p: Vector3 = from.lerp(to, hi)
+		if p.y < height_at(p.x, p.z):
+			for k in 6:
+				var m: float = (lo + hi) * 0.5
+				p = from.lerp(to, m)
+				if p.y < height_at(p.x, p.z):
+					hi = m
+				else:
+					lo = m
+			return hi
+		lo = hi
+	return 2.0
 
 ## Ground height in the flat frame -- the height a surveyor works in, taken from
 ## the local horizontal rather than from world level. On a sphere the two part
@@ -1650,6 +1763,15 @@ func push_decks() -> void:
 		at += 7
 	native.set_decks(flat)
 
+## Is there a deck -- a ship's, or a road bridge's -- near enough to something
+## that reaches `r` from (x, z) for any of it to be on it or over it?
+func deck_near(x: float, z: float, r: float) -> bool:
+	for d in decks:
+		var o: Vector3 = d["origin"]
+		if Vector2(o.x - x, o.z - z).length() < (d["half"] as Vector2).length() + r:
+			return true
+	return roads.deck_near(x, z, r)
+
 ## Deck-local coordinates of a world point, or INF when it is not over the deck.
 func deck_local(d: Dictionary, x: float, z: float) -> Vector2:
 	var dx: float = x - d["origin"].x
@@ -1702,9 +1824,8 @@ func buildable(x: float, z: float, flat := 0.86, clearance := 4.0,
 func clear_of_roads(x: float, z: float, half: float) -> bool:
 	if roads.segments_indexed == 0:
 		return true
-	if roads.road_distance(x, z) < 13.0 + half:            # carriageway plus kerbs
-		return false
-	return true
+	var room: float = 13.0 + half                          # carriageway plus kerbs
+	return roads.road_distance(x, z, room + 1.0) >= room
 
 ## Clear of what the road network built that its centrelines do not show: a
 ## bridge and the legs onto it, which are not in the road index at all, and the
@@ -1940,6 +2061,28 @@ func masking_depth(from: Vector3, to: Vector3) -> float:
 		worst = minf(worst, q.y - height_at(q.x, q.z))
 	return worst if worst < 1e8 else 0.0
 
+## Where the way from `from` along `dir` first meets the ground or the water,
+## within `reach`; INF if it does not. The march starts `first` metres out and
+## goes `least` at a time, and further the further off it is (`grow` of the way
+## there); what it has stepped over it goes back for.
+func ground_along(from: Vector3, dir: Vector3, reach: float, first := 2.0, least := 1.0,
+		grow := 0.02) -> Vector3:
+	var above: Vector3 = from
+	var t: float = first
+	while t < reach:
+		var p: Vector3 = from + dir * t
+		if p.y <= maxf(height_at(p.x, p.z), sea_at(p.x, p.z)):
+			for i in 12:
+				var mid: Vector3 = (above + p) * 0.5
+				if mid.y <= maxf(height_at(mid.x, mid.z), sea_at(mid.x, mid.z)):
+					p = mid
+				else:
+					above = mid
+			return p
+		above = p
+		t += maxf(t * grow, least)
+	return Vector3.INF
+
 ## What to call a thing on screen. A node's `name` is not it: set before the
 ## node joins the tree, a name that collides with a sibling is replaced by Godot
 ## with a generated one, so the second Type 45 and the second patrol boat showed
@@ -2046,8 +2189,11 @@ func _physics_process(delta: float) -> void:
 	sea_time += delta
 	# whoever is flying on time warp adds the rest: see `LaunchVehicle`
 	space_time += delta
+	Effects.clear_up()
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	FarModel.tick()
+	Puffs.tick(delta)
 	if discord_presence != null:
 		discord_presence.update_presence(
 			"1575674183667556432",
@@ -2074,6 +2220,9 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE or what == NOTIFICATION_EXIT_TREE:
 		if discord_presence != null:
 			discord_presence.shutdown_native()
+	if what == NOTIFICATION_EXIT_TREE:
+		JetFactory.forget()
+		Errand.finish()
 
 func _input(e: InputEvent) -> void:
 	if typing or not (e is InputEventKey or e is InputEventMouseButton):

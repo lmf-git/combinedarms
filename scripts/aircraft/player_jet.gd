@@ -340,7 +340,10 @@ func say(t: String) -> void:
 
 func explode(with_pilot := true) -> void:
 	if alive:
-		Sim.report("AIRCRAFT DESTROYED", Sim.Ev.BAD)
+		if abandoned:
+			Sim.report("your aircraft has come down", Sim.Ev.INFO)
+		else:
+			Sim.report("AIRCRAFT DESTROYED", Sim.Ev.BAD)
 	super.explode(with_pilot)
 
 

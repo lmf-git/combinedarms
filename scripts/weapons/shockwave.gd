@@ -102,7 +102,7 @@ func _process(delta: float) -> void:
 	_t += delta
 	var r: float = _t * speed
 	if r > reach * 1.15:
-		queue_free()
+		Effects.over(self)
 		return
 	_place(r)
 	# dust thrown up along the front as it goes, a ring at a time

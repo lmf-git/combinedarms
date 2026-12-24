@@ -73,6 +73,8 @@ func _die(killer: Node) -> void:
 	var from_dir := Vector3.ZERO
 	if is_instance_valid(killer) and killer is Node3D:
 		from_dir = (global_position - (killer as Node3D).global_position).normalized()
+	if is_instance_valid(body):
+		body.leaving = true
 	Ragdoll.fall(get_parent(), global_transform, Vector3.ZERO, SUIT, CAP, _last_amount,
 		_last_head, _last_low, from_dir, 16.0, body, true)
 	died.emit(self)

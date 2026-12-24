@@ -897,8 +897,8 @@ static func build_airstairs(root: Node3D, top: Vector3, foot: Vector3) -> Node3D
 	# the platform at the door, the rails, and the truck under it all
 	MeshKit.box(st, Vector3(1.0, 0.08, 1.3), top + Vector3(-0.45, -0.04, 0.0))
 	for sz in [-0.6, 0.6]:
-		FlightDeck._tube(st, foot + Vector3(0, 0.95, sz), top + Vector3(0, 0.95, sz), 0.03, 0.03, 6)
-		FlightDeck._tube(st, top + Vector3(-0.95, 0.95, sz), top + Vector3(0.05, 0.95, sz), 0.03, 0.03, 6)
+		MeshKit.rod(st, foot + Vector3(0, 0.95, sz), top + Vector3(0, 0.95, sz), 0.03, 0.03, 6)
+		MeshKit.rod(st, top + Vector3(-0.95, 0.95, sz), top + Vector3(0.05, 0.95, sz), 0.03, 0.03, 6)
 	var mid: Vector3 = (top + foot) * 0.5
 	# The truck under the upper flight only, so the bottom steps come right
 	# down to the ground in front of it. Run the whole length, it hid the
@@ -941,11 +941,11 @@ static func treads_at(xf: Transform3D, treads: Array, p: Vector3) -> float:
 	return (xf * Vector3(lp.x, best, lp.z)).y
 
 # ------------------------------------------------------------------- crew
-## A seated crewman, built as a handful of meshes rather than the walking
-## rig: there is one or two in every aeroplane in the sky. The origin is his
-## hips; he faces -Z. `kind` "airline" is shirt sleeves and a headset,
-## "aircrew" a flying suit and a helmet. `outboard` is the side his
-## stick is on (-1 left), for where the hands go.
+## A seated crewman, hung together out of a handful of meshes rather than being the
+## walking rig: there is one or two in every aeroplane in the sky, and two in every car
+## on the road, seen or not. The origin is his hips; he faces -Z. `kind` "airline" is
+## shirt sleeves and a headset, "aircrew" a flying suit and a helmet. `outboard` is the
+## side his stick is on (-1 left), for where the hands go.
 ## `ik_arms`: no arms of his own -- they are drawn by whatever puts his hands
 ## where they go (`CarArms`), which finds where they rest at meta "hand_rest"
 ## and what they are in at "sleeve" and "glove".
@@ -963,8 +963,59 @@ static func crew_figure(kind: String, outboard: float, seed_v: int, ik_arms := f
 		legs = Color(0.07, 0.08, 0.12)
 	var skin: Color = [Color(0.86, 0.68, 0.56), Color(0.70, 0.52, 0.40),
 		Color(0.48, 0.33, 0.24), Color(0.80, 0.62, 0.50)][rng.randi() % 4]
+	var cut: Dictionary = _crew_cut(airline, outboard)
+	var sleeve := MeshKit.shared(top, 0.85, 0.0)
+	var glove := MeshKit.shared(skin if airline else Pilot.GLOVE, 0.8, 0.0)
 	var fig := Node3D.new()
 	fig.name = "Crew"
+	_wear(fig, cut, "Body", sleeve)
+	_wear(fig, cut, "Legs", MeshKit.shared(legs, 0.85, 0.0))
+	if ik_arms:
+		fig.set_meta("hand_rest", cut["hand_rest"])
+		fig.set_meta("sleeve", sleeve)
+		fig.set_meta("glove", glove)
+	else:
+		_wear(fig, cut, "Hands", glove)
+		_wear(fig, cut, "Arms", sleeve)
+	# the head on a pivot of its own, so it can drop when he is hit
+	var hp := Node3D.new()
+	hp.name = "HeadPivot"
+	hp.position = Vector3(0, 0.56, 0.06)
+	fig.add_child(hp)
+	_wear(hp, cut, "Neck", MeshKit.shared(skin, 0.8, 0.0))
+	_wear(hp, cut, "Head", MeshKit.shared(skin, 0.75, 0.0))
+	if airline:
+		_wear(hp, cut, "Hair", MeshKit.shared(
+			[Color(0.08, 0.06, 0.05), Color(0.30, 0.22, 0.12), Color(0.55, 0.55, 0.55)][rng.randi() % 3], 0.9, 0.0))
+	if police:
+		_wear(hp, cut, "Cap", MeshKit.shared(Color(0.06, 0.07, 0.10), 0.7, 0.0))
+		_wear(hp, cut, "Badge", MeshKit.shared(Color(0.85, 0.75, 0.35), 0.3, 0.8))
+	elif airline:
+		_wear(hp, cut, "Headset", MeshKit.shared(Color(0.08, 0.08, 0.09), 0.6, 0.2))
+	else:
+		_wear(hp, cut, "Helmet", MeshKit.shared(Pilot.HELMET, 0.5, 0.1))
+		_wear(hp, cut, "Visor", MeshKit.shared(Pilot.VISOR, 0.15, 0.6))
+	fig.set_meta("head", hp)
+	return fig
+
+## One of the shapes in `cut`, in `paint`, on a crewman or on his head.
+static func _wear(on: Node3D, cut: Dictionary, what: String, paint: Material) -> void:
+	var p: Array = cut[what]
+	var m := MeshKit.mi(p[0], what)
+	m.material_override = paint
+	m.position = p[1]
+	m.scale = p[2]
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	on.add_child(m)
+
+## The shapes a crewman is hung together from, by how he sits, as [mesh, place, scale]:
+## made for the first who sits like that, and everybody's after that.
+static var _cuts := {}
+
+static func _crew_cut(airline: bool, outboard: float) -> Dictionary:
+	var key := [airline, outboard]
+	if _cuts.has(key):
+		return _cuts[key]
 	var body := MeshKit.begin()
 	var lower := MeshKit.begin()
 	var hands := MeshKit.begin()
@@ -991,8 +1042,8 @@ static func crew_figure(kind: String, outboard: float, seed_v: int, ik_arms := f
 		var hip := Vector3(s * 0.10, -0.02, 0.0)
 		var knee := Vector3(s * 0.12, knee_y, -0.45)
 		var ank := Vector3(s * 0.12, ankle.y, ankle.z)
-		_tube(lower, hip, knee, 0.085, 0.065)
-		_tube(lower, knee, ank, 0.06, 0.045)
+		MeshKit.rod(lower, hip, knee, 0.085, 0.065, 7)
+		MeshKit.rod(lower, knee, ank, 0.06, 0.045, 7)
 		MeshKit.box(lower, Vector3(0.10, 0.08, 0.25), ank + Vector3(0, -0.03, -0.08))
 		# arms: the outboard hand on the stick or throttle, the other on his knee
 		var sh := Vector3(s * 0.20, 0.47, 0.06)
@@ -1003,68 +1054,35 @@ static func crew_figure(kind: String, outboard: float, seed_v: int, ik_arms := f
 			hand = Vector3(0.02, 0.08, -0.38) if s > 0.0 else Vector3(-0.28, 0.20, -0.22)
 		var elbow: Vector3 = (sh + hand) * 0.5 + Vector3(s * 0.07, -0.12, 0.06)
 		hand_rest.append(hand)
-		if ik_arms:
-			continue
-		_tube(arms, sh, elbow, 0.055, 0.048)
-		_tube(arms, elbow, hand, 0.046, 0.038)
+		MeshKit.rod(arms, sh, elbow, 0.055, 0.048, 7)
+		MeshKit.rod(arms, elbow, hand, 0.046, 0.038, 7)
 		MeshKit.box(hands, Vector3(0.075, 0.05, 0.10), hand + Vector3(0, 0, -0.03))
-	var mb := MeshKit.mi(MeshKit.finish(body, MeshKit.mat(top, 0.85, 0.0)), "Body")
-	var ml := MeshKit.mi(MeshKit.finish(lower, MeshKit.mat(legs, 0.85, 0.0)), "Legs")
-	var glove_m := MeshKit.mat(skin if airline else Pilot.GLOVE, 0.8, 0.0)
-	var sleeve_m := MeshKit.mat(top, 0.85, 0.0)
-	var parts: Array = [mb, ml]
-	if ik_arms:
-		fig.set_meta("hand_rest", hand_rest)
-		fig.set_meta("sleeve", sleeve_m)
-		fig.set_meta("glove", glove_m)
-	else:
-		parts.append(MeshKit.mi(MeshKit.finish(hands, glove_m), "Hands"))
-		parts.append(MeshKit.mi(MeshKit.finish(arms, sleeve_m), "Arms"))
-	for m in parts:
-		(m as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		fig.add_child(m)
-	# the head on a pivot of its own, so it can drop when he is hit
-	var hp := Node3D.new()
-	hp.name = "HeadPivot"
-	hp.position = Vector3(0, 0.56, 0.06)
-	fig.add_child(hp)
 	var neck := MeshKit.begin()
-	_tube(neck, Vector3(0, -0.02, 0), Vector3(0, 0.10, -0.01), 0.05, 0.048)
-	hp.add_child(MeshKit.mi(MeshKit.finish(neck, MeshKit.mat(skin, 0.8, 0.0)), "Neck"))
-	var head := _sphere(0.105, Vector3(0, 0.17, -0.02), MeshKit.mat(skin, 0.75, 0.0), Vector3(0.92, 1.08, 1.0))
-	head.name = "Head"
-	hp.add_child(head)
-	if airline:
-		var hair := _sphere(0.112, Vector3(0, 0.19, 0.0),
-			MeshKit.mat([Color(0.08, 0.06, 0.05), Color(0.30, 0.22, 0.12), Color(0.55, 0.55, 0.55)][rng.randi() % 3], 0.9, 0.0),
-			Vector3(0.95, 0.9, 1.0), true)
-		hp.add_child(hair)
-	if police:
-		var cap := MeshKit.begin()
-		MeshKit.box(cap, Vector3(0.24, 0.09, 0.25), Vector3(0, 0.29, 0.0))
-		MeshKit.box(cap, Vector3(0.20, 0.015, 0.09), Vector3(0, 0.25, -0.15))
-		hp.add_child(MeshKit.mi(MeshKit.finish(cap, MeshKit.mat(Color(0.06, 0.07, 0.10), 0.7, 0.0)), "Cap"))
-		var badge := MeshKit.begin()
-		MeshKit.box(badge, Vector3(0.05, 0.04, 0.01), Vector3(0, 0.29, -0.128))
-		hp.add_child(MeshKit.mi(MeshKit.finish(badge, MeshKit.mat(Color(0.85, 0.75, 0.35), 0.3, 0.8)), "Badge"))
-	elif airline:
-		var set_st := MeshKit.begin()
-		MeshKit.box(set_st, Vector3(0.025, 0.06, 0.08), Vector3(-0.11, 0.16, -0.01))
-		MeshKit.box(set_st, Vector3(0.025, 0.06, 0.08), Vector3(0.11, 0.16, -0.01))
-		MeshKit.box(set_st, Vector3(0.24, 0.02, 0.03), Vector3(0, 0.285, 0.0))
-		MeshKit.box(set_st, Vector3(0.012, 0.012, 0.09), Vector3(-0.09, 0.12, -0.08))
-		hp.add_child(MeshKit.mi(MeshKit.finish(set_st, MeshKit.mat(Color(0.08, 0.08, 0.09), 0.6, 0.2)), "Headset"))
-	else:
-		hp.add_child(_sphere(0.138, Vector3(0, 0.19, -0.005), MeshKit.mat(Pilot.HELMET, 0.5, 0.1),
-			Vector3(1.0, 0.95, 1.06)))
-		var vis := MeshKit.begin()
-		MeshKit.box(vis, Vector3(0.20, 0.07, 0.04), Vector3(0, 0.17, -0.13))
-		MeshKit.box(vis, Vector3(0.09, 0.07, 0.07), Vector3(0, 0.08, -0.11))
-		hp.add_child(MeshKit.mi(MeshKit.finish(vis, MeshKit.mat(Pilot.VISOR, 0.15, 0.6)), "Visor"))
-	for c in hp.get_children():
-		(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	fig.set_meta("head", hp)
-	return fig
+	MeshKit.rod(neck, Vector3(0, -0.02, 0), Vector3(0, 0.10, -0.01), 0.05, 0.048, 7)
+	var cap := MeshKit.begin()
+	MeshKit.box(cap, Vector3(0.24, 0.09, 0.25), Vector3(0, 0.29, 0.0))
+	MeshKit.box(cap, Vector3(0.20, 0.015, 0.09), Vector3(0, 0.25, -0.15))
+	var badge := MeshKit.begin()
+	MeshKit.box(badge, Vector3(0.05, 0.04, 0.01), Vector3(0, 0.29, -0.128))
+	var set_st := MeshKit.begin()
+	MeshKit.box(set_st, Vector3(0.025, 0.06, 0.08), Vector3(-0.11, 0.16, -0.01))
+	MeshKit.box(set_st, Vector3(0.025, 0.06, 0.08), Vector3(0.11, 0.16, -0.01))
+	MeshKit.box(set_st, Vector3(0.24, 0.02, 0.03), Vector3(0, 0.285, 0.0))
+	MeshKit.box(set_st, Vector3(0.012, 0.012, 0.09), Vector3(-0.09, 0.12, -0.08))
+	var vis := MeshKit.begin()
+	MeshKit.box(vis, Vector3(0.20, 0.07, 0.04), Vector3(0, 0.17, -0.13))
+	MeshKit.box(vis, Vector3(0.09, 0.07, 0.07), Vector3(0, 0.08, -0.11))
+	var cut := {"hand_rest": hand_rest,
+		"Head": [_ball(0.105), Vector3(0, 0.17, -0.02), Vector3(0.92, 1.08, 1.0)],
+		"Hair": [_ball(0.112, true), Vector3(0, 0.19, 0.0), Vector3(0.95, 0.9, 1.0)],
+		"Helmet": [_ball(0.138), Vector3(0, 0.19, -0.005), Vector3(1.0, 0.95, 1.06)]}
+	var made := {"Body": body, "Legs": lower, "Hands": hands, "Arms": arms, "Neck": neck, "Cap": cap,
+		"Badge": badge, "Headset": set_st, "Visor": vis}
+	for what: String in made:
+		# (kept with its corners: an aeroplane's far self has its crew in it)
+		cut[what] = [MeshKit.finish_kept(made[what]), Vector3.ZERO, Vector3.ONE]
+	_cuts[key] = cut
+	return cut
 
 ## Where a crewman can be hit, in his own frame: a ball round the head and
 ## a capsule up the trunk.
@@ -1109,48 +1127,35 @@ static func crew_cross(owner: Node3D, crew: Array, from: Vector3, to: Vector3, e
 			best = Vector2(t, float(i))
 	return best
 
-## A crewman hit: slumped forward and to one side, head down.
-static func slump(n: Node3D) -> void:
+## A crewman hit: slumped forward and to one side, head down. `held` is what he has the
+## controls at (`LastFlight`: pitch, roll): off the stick he hangs back in his straps, and
+## over to the side it is held to.
+static func slump(n: Node3D, held := Vector3(-0.5, 0.0, 0.0)) -> void:
 	if not is_instance_valid(n):
 		return
-	n.rotation = Vector3(-0.42, 0.0, randf_range(-0.3, 0.3))
+	var on: float = clampf(-held.x * 2.0, -0.4, 1.0)
+	var side: float = clampf(-held.y * 0.45 + randf_range(-0.2, 0.2), -0.45, 0.45)
+	n.rotation = Vector3(-0.42 * on, 0.0, side)
 	var hp: Variant = n.get_meta("head", null)
-	if hp is Node3D and is_instance_valid(hp):
-		(hp as Node3D).rotation = Vector3(-0.7, 0.0, randf_range(-0.5, 0.5))
+	if is_instance_valid(hp) and hp is Node3D:
+		(hp as Node3D).rotation = Vector3(-0.7 if on > 0.0 else 0.45, 0.0, side + randf_range(-0.3, 0.3))
 
-static func _sphere(r: float, at: Vector3, m: Material, scl := Vector3.ONE, dome := false) -> MeshInstance3D:
+static func _ball(r: float, dome := false) -> SphereMesh:
 	var sm := SphereMesh.new()
 	sm.radius = r
 	sm.height = r * (1.0 if dome else 2.0)
 	sm.is_hemisphere = dome
 	sm.radial_segments = 12
 	sm.rings = 6
+	return sm
+
+static func _sphere(r: float, at: Vector3, m: Material, scl := Vector3.ONE, dome := false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	mi.mesh = sm
+	mi.mesh = _ball(r, dome)
 	mi.material_override = m
 	mi.position = at
 	mi.scale = scl
 	return mi
-
-## A tapered tube from `a` to `b`, capped.
-static func _tube(st: SurfaceTool, a: Vector3, b: Vector3, r0: float, r1: float, seg := 7) -> void:
-	var ax := (b - a).normalized()
-	var u := ax.cross(Vector3.UP if absf(ax.y) < 0.9 else Vector3.RIGHT).normalized()
-	var v := ax.cross(u)
-	var ra := PackedVector3Array()
-	var rb := PackedVector3Array()
-	for i in seg:
-		var t := TAU * float(i) / float(seg)
-		var d := u * cos(t) + v * sin(t)
-		ra.append(a + d * r0)
-		rb.append(b + d * r1)
-	for i in seg:
-		var j := (i + 1) % seg
-		var t := TAU * (float(i) + 0.5) / float(seg)
-		MeshKit.quad_n(st, ra[i], ra[j], rb[j], rb[i], u * cos(t) + v * sin(t))
-	for i in range(1, seg - 1):
-		MeshKit.tri_n(st, ra[0], ra[i], ra[i + 1], -ax)
-		MeshKit.tri_n(st, rb[0], rb[i], rb[i + 1], ax)
 
 # ------------------------------------------------------------ cabin door
 ## The airliner's door: the skin panels cut out for it (`zones`), painted

@@ -30,6 +30,11 @@ const KILL_GOAL := 60
 const NO_LIMIT := 0
 const GOALS := [20, 30, 40, 60, 80, 100, 150, 200, NO_LIMIT]
 static var kill_goal := KILL_GOAL
+## Played for the three points in the town (`_points`) and not for men put down; and
+## to how many (`GameMode.PAYS`).
+static var by_points := false
+const POINT_GOALS := [50, 100, 150, 200, 300, 400, NO_LIMIT]
+static var point_goal := 200
 const KITS := ["carbine", "smg", "carbine", "shotgun", "dmr", "carbine", "smg"]
 
 ## Chosen in the hangar before the match: which town.
@@ -98,7 +103,12 @@ var world: Node = null
 var streaks := Killstreaks.new(self)
 var mode: GameMode = null
 var centre := Vector2.ZERO
-var player: Walker = null
+## The player's man in it, while there is one: he is cleared away when he gets
+## into a vehicle or an aircraft, and an air strike of his that landed while he
+## was driving stopped at the first man it hit, credited to nobody there.
+var player: Walker = null:
+	get:
+		return player if is_instance_valid(player) else null
 var soldiers: Array = []
 var over := false
 var kills := 0
@@ -110,6 +120,11 @@ var _nav := AStarGrid2D.new()
 var _vnav := AStarGrid2D.new()
 var _vn := 0
 const VCELL := 6.0
+## Which cells of each are open, 1 or 0, as they are marked: what the pieces of
+## it and the map are made from (native/src/pieces.rs), and quicker to look at
+## than to ask the grids. In the men's, 2 is open with something shut beside it.
+var _open := PackedByteArray()
+var _vopen := PackedByteArray()
 var _drive_t := 0.0
 var _n := 0
 var _corner := Vector2.ZERO
@@ -153,10 +168,15 @@ func setup(at: Vector2, game: GameMode, owner_world: Node, town_set: TownSet) ->
 		var p: Vector3 = _free_near(Vector3(centre.x + o.x, 0, centre.y + o.y))
 		if p != Vector3.INF:
 			_spots.append(p)
-	Sfx.warm(Firearm.SOUNDS)
-	Sfx.warm(GunVoices.all_clips())
+	Sfx.have_all()
 	if range_mode:
 		return
+	# What a man has besides his rifle, put together now and not when the first of them
+	# reaches for it: several milliseconds each, and in the middle of a fight.
+	for id: String in ["pistol", "makarov", "law", "rpg", "stinger", "javelin"]:
+		GunModel.build(Firearm.spec(id)).free()
+	if mode != null and mode.by_points:
+		mode.lay_points(_points())
 	# In a session the host runs both squads; this end is sent pictures of
 	# them (see `adopt_ghost`).
 	if NetLink.mirroring():
@@ -168,6 +188,48 @@ func setup(at: Vector2, game: GameMode, owner_world: Node, town_set: TownSet) ->
 			if t == 0 and i == 0:
 				continue                    # that one is you
 			_spawn(t, i)
+
+## Where the three points are: one before each side's own end of the town and one
+## between them, off to the sides of one another so that no street looks down all
+## three. Each is moved to the most open ground there is about there -- the same on
+## every machine, which is only ever told whose they are.
+const POINTS_AT := [Vector2(-46.0, 60.0), Vector2(0.0, 0.0), Vector2(46.0, -60.0)]
+const POINT_SEEK := 20.0
+func _points() -> Array:
+	var out: Array = []
+	for o: Vector2 in POINTS_AT:
+		var mid: Vector2 = centre + o
+		var best := Vector3.INF
+		var most := -INF
+		for dj in range(-5, 6):
+			for di in range(-5, 6):
+				var off := Vector2(di, dj) * (POINT_SEEK / 5.0)
+				var id: Vector2i = _cell(Vector3(mid.x + off.x, 0.0, mid.y + off.y))
+				if _open[id.y * _n + id.x] == 0:
+					continue
+				var room: float = _room(id) - off.length() * 0.008
+				if room > most:
+					most = room
+					best = _cell_pos(id)
+		out.append(best if best != Vector3.INF else _free_near(Vector3(mid.x, 0.0, mid.y)))
+	return out.filter(func(p: Vector3) -> bool: return p != Vector3.INF)
+
+## How much of the ground within a point's reach of cell `id` can be walked on, and
+## walked to from there.
+func _room(id: Vector2i) -> float:
+	var r: int = int(GameMode.POINT_SIZE / CELL)
+	var piece: int = _comp[id.y * _n + id.x]
+	var had := 0
+	var all := 0
+	for dj in range(-r, r + 1):
+		for di in range(-r, r + 1):
+			if di * di + dj * dj > r * r:
+				continue
+			all += 1
+			var q := Vector2i(id.x + di, id.y + dj)
+			if q.x >= 0 and q.y >= 0 and q.x < _n and q.y < _n and _comp[q.y * _n + q.x] == piece:
+				had += 1
+	return float(had) / float(all)
 
 ## The route survey of a town, made while the hangar sat over it: a tenth of
 ## a second of grid marking that was the biggest part of the frame LAUNCH
@@ -202,6 +264,8 @@ func _adopt_presurvey(ts: TownSet) -> bool:
 	_nav = _pre._nav
 	_vnav = _pre._vnav
 	_vn = _pre._vn
+	_open = _pre._open
+	_vopen = _pre._vopen
 	_comp = _pre._comp
 	_vcomp = _pre._vcomp
 	_edit_seen = _pre._edit_seen
@@ -214,6 +278,7 @@ func _adopt_presurvey(ts: TownSet) -> bool:
 	return true
 
 func _exit_tree() -> void:
+	Marks.all.clear()
 	Effects.credit = null
 	Effects.spare_team = -1
 	streaks.drop_warheads()
@@ -251,11 +316,21 @@ func _survey() -> void:
 	_vnav.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 	_vnav.update()
 	_edit_seen = Obstacles.edit_count()
+	# all of it shut to begin with, and what is not marked so
+	_nav.fill_solid_region(_nav.region, true)
+	_open.resize(_n * _n)
+	_open.fill(0)
+	_vopen.resize(_vn * _vn)
 	_mark_men(Vector2i.ZERO, Vector2i(_n - 1, _n - 1))
 	_mark_vehicles(Vector2i.ZERO, Vector2i(_vn - 1, _vn - 1))
-	_count_open()
-	_comp = _components(_nav, _n)
-	_vcomp = _components(_vnav, _vn)
+	_marked()
+
+## The grids marked: what is open, in what pieces, and the map of it.
+func _marked() -> void:
+	stats["free_cells"] = _open.size() - _open.count(0)
+	stats["vehicle_cells"] = _vopen.count(1)
+	_comp = Sim.native.grid_pieces(_open, _n)
+	_vcomp = Sim.native.grid_pieces(_vopen, _vn)
 	_paint_map()
 
 ## How far through `Obstacles.edits` the grids have been brought up to date.
@@ -286,17 +361,17 @@ func _refresh_routes(delta: float) -> void:
 		else:
 			_mark_vehicles((job[1] as Rect2i).position, (job[1] as Rect2i).end)
 	if _route_q.is_empty():
-		_count_open()
-		_comp = _components(_nav, _n)
-		_vcomp = _components(_vnav, _vn)
-		_paint_map()
+		_marked()
 	Sim.prof_end(&"cqb.routes", _pr)
 
 ## The patches of the route grids still to be marked again: [men?, cells].
 var _route_q: Array = []
-const ROUTE_BUDGET_USEC := 4000
-## The most cells either way one patch of the men's grid is marked in at a time.
-const ROUTE_TILE := 24
+const ROUTE_BUDGET_USEC := 2000
+## The most cells either way that are marked at a time, of the men's grid and of the
+## vehicles': half a millisecond or so of either, so one big patch is not one long
+## frame.
+const MEN_TILE := 48
+const VEHICLE_TILE := 12
 
 func _queue_routes() -> void:
 	var arena := Rect2(_corner, Vector2(HALF, HALF) * 2.0)
@@ -325,19 +400,17 @@ func _queue_routes() -> void:
 		var rv: Rect2 = (r as Rect2).grow(VCELL)
 		cars.append(Rect2i(_cell_of(rv.position, VCELL, _vn), Vector2i.ZERO).expand(_cell_of(rv.end, VCELL, _vn)))
 	_route_q = []
-	for c in _merged(men):
-		# in tiles, so one big patch is not one long frame
-		var cr: Rect2i = c
-		var y := cr.position.y
-		while y <= cr.end.y:
-			var x := cr.position.x
-			while x <= cr.end.x:
-				_route_q.append([true, Rect2i(x, y, 0, 0).expand(Vector2i(mini(x + ROUTE_TILE - 1, cr.end.x),
-					mini(y + ROUTE_TILE - 1, cr.end.y)))])
-				x += ROUTE_TILE
-			y += ROUTE_TILE
-	for c in _merged(cars):
-		_route_q.append([false, c])
+	for c: Rect2i in _merged(men):
+		_queue_patch(true, c, MEN_TILE)
+	for c: Rect2i in _merged(cars):
+		_queue_patch(false, c, VEHICLE_TILE)
+
+## Cells `patch` (inclusive corners) to be marked again, `tile` of them a side at a time.
+func _queue_patch(men: bool, patch: Rect2i, tile: int) -> void:
+	for y in range(patch.position.y, patch.end.y + 1, tile):
+		for x in range(patch.position.x, patch.end.x + 1, tile):
+			_route_q.append([men, Rect2i(x, y, 0, 0).expand(Vector2i(mini(x + tile - 1, patch.end.x),
+				mini(y + tile - 1, patch.end.y)))])
 
 ## Cell rectangles (inclusive corners, as `_mark_men` takes them) run together
 ## wherever they overlap or touch, until none do.
@@ -358,138 +431,25 @@ static func _merged(rects: Array) -> Array:
 		out.append(cur)
 	return out
 
-## How many cells are open on each grid, for the tests.
-func _count_open() -> void:
-	var free := 0
-	for j in _n:
-		for i in _n:
-			if not _nav.is_point_solid(Vector2i(i, j)):
-				free += 1
-	stats["free_cells"] = free
-	var open_v := 0
-	for j in _vn:
-		for i in _vn:
-			if not _vnav.is_point_solid(Vector2i(i, j)):
-				open_v += 1
-	stats["vehicle_cells"] = open_v
-
 func _cell_of(p: Vector2, size: float, n: int) -> Vector2i:
 	return Vector2i(clampi(int(floor((p.x - _corner.x) / size)), 0, n - 1),
 		clampi(int(floor((p.y - _corner.y) / size)), 0, n - 1))
 
 ## How wide a man is, as far as the routes are concerned: `Soldier.BODY_R`.
 const BODY_PAD := 0.36
-## How far either way from the middle of a cell its cross reaches. With the
-## pad, a wall anywhere on the line between two cells' middles is under one
-## cross or the other.
-const ARM := CELL * 0.5 - BODY_PAD
-
 ## The men's grid over cells `lo` to `hi`, from the footprints of what stands
-## there. Each cell was asked about its middle only, so a garden wall or a
-## fence -- forty centimetres through, lying between two middles two metres
-## apart -- was on neither, and the route went straight through it: the men
-## walked into it and stood there. Now a cell is shut if any structure that
-## would stop a man there, padded by his width, crosses the cross through its
-## middle: the two lines along which a route leaves it.
+## there: worked out by the extension (native/src/pieces.rs), and what is not as
+## it was put on the grid.
 func _mark_men(lo: Vector2i, hi: Vector2i) -> void:
-	for j in range(lo.y, hi.y + 1):
-		for i in range(lo.x, hi.x + 1):
-			_nav.set_point_solid(Vector2i(i, j), false)
-	var w0: Vector2 = _corner + Vector2(lo) * CELL - Vector2.ONE * (BODY_PAD + CELL)
-	var w1: Vector2 = _corner + Vector2(hi + Vector2i.ONE) * CELL + Vector2.ONE * (BODY_PAD + CELL)
-	for oid in Obstacles.ids_in(w0, w1):
-		_stamp(oid, lo, hi)
-	# Under a bridge's deck where it is too low to walk under and too high to
-	# step onto -- where it comes down to the bank at its ends. The deck is
-	# not in the obstacle field, so men were routed into the girder there.
-	if Sim.roads.near_bridges(w0, w1, 0.0):
-		for j in range(lo.y, hi.y + 1):
-			for i in range(lo.x, hi.x + 1):
-				var x: float = _corner.x + (i + 0.5) * CELL
-				var z: float = _corner.y + (j + 0.5) * CELL
-				if Sim.roads.deck_overlaps(Vector3(x, _ground(x, z), z), BODY_PAD + ARM,
-						Sim.roads.BRIDGE_STEP + 0.1, 1.75):
-					_nav.set_point_solid(Vector2i(i, j), true)
-	# Hugging a wall is how a man gets hung up on its corner, so the open
-	# middle of an alley is cheaper to walk than its edges.
-	for j in range(maxi(lo.y - 1, 0), mini(hi.y + 1, _n - 1) + 1):
-		for i in range(maxi(lo.x - 1, 0), mini(hi.x + 1, _n - 1) + 1):
-			var id := Vector2i(i, j)
-			if _nav.is_point_solid(id):
-				continue
-			var tight := false
-			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var q: Vector2i = id + d
-				if _nav.is_in_boundsv(q) and _nav.is_point_solid(q):
-					tight = true
-			_nav.set_point_weight_scale(id, 1.6 if tight else 1.0)
-
-## One structure onto the men's grid, within cells `lo` to `hi`.
-func _stamp(oid: int, lo: Vector2i, hi: Vector2i) -> void:
-	# a shut door is the way in: he opens it when he comes to it
-	if Door.by_box.has(oid):
-		return
-	var half: Vector2 = Obstacles.half_of(oid)
-	var at: Vector3 = Obstacles.centre_of(oid)
-	var top: float = Obstacles.top_of(oid)
-	# the storeys of a building over the street: nothing a man walks into,
-	# and a block knocked about has hundreds of them over the one footprint.
-	# Asked of each cell below; ruled out at once here, with room for the
-	# ground falling away under one end of it.
-	if at.y - _ground(at.x, at.z) > 1.85 + 2.0:
-		return
-	var yaw: float = Obstacles.yaw_of(oid)
-	var c: float = cos(yaw)
-	var s: float = -sin(yaw)                 # as `Obstacles` keeps it
-	var ex: float = half.x + BODY_PAD
-	var ez: float = half.y + BODY_PAD
-	var reach: float = sqrt(half.x * half.x + half.y * half.y) + BODY_PAD + ARM
-	var a: Vector2i = _cell_of(Vector2(at.x - reach, at.z - reach), CELL, _n)
-	var b: Vector2i = _cell_of(Vector2(at.x + reach, at.z + reach), CELL, _n)
-	for j in range(maxi(a.y, lo.y), mini(b.y, hi.y) + 1):
-		for i in range(maxi(a.x, lo.x), mini(b.x, hi.x) + 1):
-			var id := Vector2i(i, j)
-			if _nav.is_point_solid(id):
-				continue
-			var x: float = _corner.x + (i + 0.5) * CELL
-			var z: float = _corner.y + (j + 0.5) * CELL
-			# what stops a man standing here, as `Obstacles.blocks` has it:
-			# not a deck he walks under, not a kerb under his boots
-			var dy: float = _ground(x, z) - at.y
-			if dy < -1.85 or dy >= top - at.y - 0.02:
-				continue
-			var dx: float = x - at.x
-			var dz: float = z - at.z
-			var lx: float = dx * c + dz * s
-			var lz: float = -dx * s + dz * c
-			# the cross: world x is (c, -s) in the box's frame, world z (s, c)
-			if _seg_in_box(lx, lz, c, -s, ex, ez) or _seg_in_box(lx, lz, s, c, ex, ez):
-				_nav.set_point_solid(id, true)
-
-## Does the segment from p - d ARM to p + d ARM touch the box of half size
-## (ex, ez) about the origin?
-static func _seg_in_box(px: float, pz: float, dx: float, dz: float, ex: float, ez: float) -> bool:
-	var t0 := -ARM
-	var t1 := ARM
-	for k in 2:
-		var p: float = px if k == 0 else pz
-		var d: float = dx if k == 0 else dz
-		var e: float = ex if k == 0 else ez
-		if absf(d) < 1e-6:
-			if absf(p) > e:
-				return false
-			continue
-		var ta: float = (-e - p) / d
-		var tb: float = (e - p) / d
-		if ta > tb:
-			var sw := ta
-			ta = tb
-			tb = sw
-		t0 = maxf(t0, ta)
-		t1 = minf(t1, tb)
-		if t0 > t1:
-			return false
-	return true
+	Obstacles.tell()
+	var now: PackedInt32Array = Sim.native.grid_men(_corner, CELL, _n, lo, hi, _open,
+		PackedInt32Array(Door.by_box.keys()))
+	for k in range(0, now.size(), 2):
+		var c: int = now[k]
+		var at := Vector2i(c % _n, floori(float(c) / float(_n)))
+		_open[c] = now[k + 1]
+		_nav.set_point_solid(at, now[k + 1] == 0)
+		_nav.set_point_weight_scale(at, 1.6 if now[k + 1] == 2 else 1.0)
 
 ## The vehicles' grid over cells `lo` to `hi`. Its cells are wider than the
 ## pad it asks with is short of, so a wall between two middles is caught.
@@ -498,25 +458,24 @@ func _mark_vehicles(lo: Vector2i, hi: Vector2i) -> void:
 		for i in range(lo.x, hi.x + 1):
 			var vx: float = _corner.x + (i + 0.5) * VCELL
 			var vz: float = _corner.y + (j + 0.5) * VCELL
-			var hit_id: int = Obstacles.hit(Vector3(vx, _ground(vx, vz) + 1.5, vz), 4.2)
+			var here := Vector3(vx, _ground(vx, vz), vz)
+			var hit_id: int = Obstacles.hit(here + Vector3(0, 1.5, 0), 4.2, false)
 			var soft: bool = hit_id >= 0 and is_instance_valid(dressing) \
 				and dressing._breaks.has(hit_id)
 			var vid := Vector2i(i, j)
 			# and a deck too low to drive under (see `_mark_men`)
-			var low: bool = Sim.roads.deck_overlaps(Vector3(vx, _ground(vx, vz), vz), 2.0,
-				Sim.roads.BRIDGE_STEP + 0.1, 3.8)
-			_vnav.set_point_solid(vid, (hit_id >= 0 and not soft) or low)
+			var low: bool = Sim.roads.deck_overlaps(here, 2.0, Sim.roads.BRIDGE_STEP + 0.1, 3.8)
+			var shut: bool = (hit_id >= 0 and not soft) or low
+			_vnav.set_point_solid(vid, shut)
+			_vopen[j * _vn + i] = 0 if shut else 1
 			# passable, but the open road is preferred to somebody's wall
 			_vnav.set_point_weight_scale(vid, 2.5 if soft else 1.0)
 
 ## The survey as a picture: what is solid and what is street. This is the
 ## map in the corner of the screen.
 func _paint_map() -> void:
-	var img := Image.create(_n, _n, false, Image.FORMAT_RGBA8)
-	for j in _n:
-		for i in _n:
-			img.set_pixel(i, j, Color(0.62, 0.68, 0.74, 0.78)
-				if _nav.is_point_solid(Vector2i(i, j)) else Color(0.03, 0.06, 0.09, 0.62))
+	var img := Image.create_from_data(_n, _n, false, Image.FORMAT_RGBA8, Sim.native.grid_picture(_open,
+		Color(0.62, 0.68, 0.74, 0.78), Color(0.03, 0.06, 0.09, 0.62)))
 	if map_tex == null:
 		map_tex = ImageTexture.create_from_image(img)
 	else:
@@ -583,43 +542,6 @@ func free_near(p: Vector3) -> Vector3:
 ## straight steps would not.
 var _comp := PackedInt32Array()
 var _vcomp := PackedInt32Array()
-
-static func _components(grid: AStarGrid2D, n: int) -> PackedInt32Array:
-	var comp := PackedInt32Array()
-	comp.resize(n * n)
-	comp.fill(-1)
-	# solid or not, read once: the fill below looks at every cell four times
-	var open := PackedByteArray()
-	open.resize(n * n)
-	for j in n:
-		for i in n:
-			open[j * n + i] = 0 if grid.is_point_solid(Vector2i(i, j)) else 1
-	var label := 0
-	var stack := PackedInt32Array()
-	for start in n * n:
-		if comp[start] >= 0 or open[start] == 0:
-			continue
-		comp[start] = label
-		stack.append(start)
-		while not stack.is_empty():
-			var c: int = stack[stack.size() - 1]
-			stack.resize(stack.size() - 1)
-			var ci: int = c % n
-			# the four neighbours, those that are in the grid
-			if ci + 1 < n and comp[c + 1] < 0 and open[c + 1] == 1:
-				comp[c + 1] = label
-				stack.append(c + 1)
-			if ci > 0 and comp[c - 1] < 0 and open[c - 1] == 1:
-				comp[c - 1] = label
-				stack.append(c - 1)
-			if c + n < n * n and comp[c + n] < 0 and open[c + n] == 1:
-				comp[c + n] = label
-				stack.append(c + n)
-			if c - n >= 0 and comp[c - n] < 0 and open[c - n] == 1:
-				comp[c - n] = label
-				stack.append(c - n)
-		label += 1
-	return comp
 
 ## The nearest cell to `id` in piece `want`, a ring at a time, or (-1, -1).
 static func _in_piece(comp: PackedInt32Array, n: int, id: Vector2i, want: int,
@@ -712,38 +634,93 @@ static func _walk_clear(a: Vector3, b: Vector3) -> bool:
 func find_cover(from: Vector3, threat: Vector3, others: Array = []) -> Vector3:
 	if decks != null:
 		return decks.find_cover(from, threat, others)
-	var home := _cell(from)
-	for r in range(1, 8):
-		var ring: Array = []
-		for dj in range(-r, r + 1):
-			for di in range(-r, r + 1):
-				if maxi(absi(di), absi(dj)) != r:
-					continue
-				var q := Vector2i(home.x + di, home.y + dj)
-				if not _nav.is_in_boundsv(q) or _nav.is_point_solid(q):
-					continue
-				var p := _cell_pos(q)
-				if p.distance_to(threat) < 7.0:
-					continue
-				# the cheap question first: the middle, from the threat
-				if Firearm.can_see(p + Vector3(0, 1.1, 0), threat):
-					continue
-				ring.append([p.distance_to(from) + p.distance_to(threat) * 0.05, p])
-		if ring.is_empty():
-			continue
-		ring.sort_custom(func(x, y) -> bool: return float(x[0]) < float(y[0]))
-		for c in ring:
-			var p: Vector3 = c[1]
-			if not covered_from(p, threat):
-				continue
-			var ok := true
-			for o in others:
-				if (o as Vector3).distance_to(p) < 5.0 or not covered_from(p, o):
-					ok = false
-					break
-			if ok:
-				return p
+	for p in _places(from, Vector2i(1, 7), from, threat, true, PackedVector3Array(others),
+			Vector2(7.0, 1.0e9), 8):
+		if covered_from(p, threat) and not Firearm.can_see(p + Vector3(0, 1.1, 0), threat):
+			return p
 	return Vector3.INF
+
+## Places a man at `from` could walk to, `rings` of cells round `about`: where what
+## stands about stops anything from `mark` and `others` (`hidden`), or where there is a
+## clear way to `mark`. As near the mark and as far from it as `apart` says, the nearest
+## of them first, `most` at the most.
+##
+## Looked for in the extension (`places`, native/src/pieces.rs). A search that finds
+## nothing asks after a couple of hundred cells, five lines to each of them for cover:
+## in script that was up to three milliseconds, and in a fight there was one most frames.
+func _places(about: Vector3, rings: Vector2i, from: Vector3, mark: Vector3, hidden: bool,
+		others: PackedVector3Array, apart: Vector2, most: int) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var mine := _free_cell(_cell(from))
+	if mine.x < 0 or _comp.size() != _n * _n:
+		return out
+	Obstacles.tell()
+	for c in Sim.native.grid_places(_corner, CELL, _n, _comp, _cell(about), rings, from, mark, hidden,
+			others, apart, _comp[mine.y * _n + mine.x], most):
+		out.append(_cell_pos(Vector2i(c % _n, floori(float(c) / float(_n)))))
+	return out
+
+## Somewhere close that a man standing there has a clear way to `mark` from, no further
+## from it than `reach`: a step out from the corner, the other side of the street, the
+## next window along. Not where another of his side is, or is on his way to.
+func find_shot(who: Soldier, mark: Vector3, reach: float) -> Vector3:
+	var from: Vector3 = who.global_position
+	var found := PackedVector3Array()
+	if decks != null:
+		found = decks.shots_at(from, mark, reach)
+	elif from.y - _ground(from.x, from.z) > 1.8:
+		# upstairs: from one of that floor's windows, not down in the street
+		var sh: BuildingShell = TownSet.shell_at(from)
+		if sh != null and sh.level_at(from) > 0:
+			found = sh.windows_onto(sh.level_at(from), from, mark)
+	else:
+		found = _places(from, Vector2i(1, 7), from, mark, false, PackedVector3Array(), Vector2(3.0, reach), 6)
+	for p in found:
+		var free := true
+		for o in friends_of(who.team):
+			if o == who or not is_instance_valid(o):
+				continue
+			if (o as Node3D).global_position.distance_to(p) < 1.4 or (o is Soldier and (o as Soldier).going_to(p)):
+				free = false
+				break
+		if free and Firearm.can_see(p + Vector3(0, 1.5, 0), mark):
+			return p
+	return Vector3.INF
+
+## Where to come at `at` from the side of it, for a man at `from` who knows that there is
+## somebody there and cannot see him: `side` 1 for the right as he looks at it, -1 for the
+## left. A place it can be seen from, off to that side and not round behind it.
+func find_round(from: Vector3, at: Vector3, side: float) -> Vector3:
+	var ahead := Vector3(at.x - from.x, 0.0, at.z - from.z)
+	if decks != null or ahead.length() < 10.0:
+		return Vector3.INF
+	ahead = ahead.normalized()
+	var best := Vector3.INF
+	var best_s := INF
+	for p in _places(at, Vector2i(3, 9), from, at + Vector3(0, 1.3, 0), false, PackedVector3Array(),
+			Vector2(6.0, 22.0), 160):
+		var off := Vector3(p.x - at.x, 0.0, p.z - at.z)
+		var way: Vector3 = off.normalized()
+		var beside: float = way.dot(Vector3(-ahead.z, 0.0, ahead.x)) * side
+		if beside < 0.35 or way.dot(ahead) > 0.5:
+			continue
+		var s: float = p.distance_to(from) * 0.6 + absf(off.length() - 13.0) - beside * 8.0
+		if s < best_s:
+			best_s = s
+			best = p
+	return best
+
+## Whether anybody may look for a place this frame: two a frame, all told. A fight has a
+## few such questions a second, and a man who is not let ask now asks at his next look.
+var _asked_on := -1
+var _asked := 0
+
+func may_search() -> bool:
+	if Engine.get_process_frames() != _asked_on:
+		_asked_on = Engine.get_process_frames()
+		_asked = 0
+	_asked += 1
+	return _asked <= 2
 
 ## Would a round from `from` stop before it reached a man kneeling at `p`:
 ## stopped by something hard -- a wall, a block, rubble, not a hedge or a
@@ -756,6 +733,19 @@ static func covered_from(p: Vector3, from: Vector3) -> bool:
 	return true
 
 # -------------------------------------------------------------------- the men
+## How long before anybody on a side throws another of a kind: they take turns, or a
+## street would be nothing but grenades.
+const THROW_EVERY := {"frag": Vector2(8.0, 15.0), "smoke": Vector2(16.0, 28.0)}
+var _next_throw: Array[Dictionary] = [{}, {}]
+var _clock := 0.0
+
+func may_throw(team: int, what: String) -> bool:
+	return not scripted and not range_mode and _clock >= float(_next_throw[team].get(what, 6.0))
+
+func threw(team: int, what: String) -> void:
+	var span: Vector2 = THROW_EVERY[what]
+	_next_throw[team][what] = _clock + _rng.randf_range(span.x, span.y)
+
 func enemies_of(team: int) -> Array:
 	return _teams[1 - team]
 
@@ -765,7 +755,8 @@ func enemies_of(team: int) -> Array:
 func targets_of(team: int) -> Array:
 	var out: Array = (_teams[1 - team] as Array).duplicate()
 	for n in get_tree().get_nodes_in_group("sentries"):
-		if is_instance_valid(n) and int(n.get("team")) != team and n.is_alive():
+		# (a machine gun is nothing without the man on it, and he is on the list himself)
+		if is_instance_valid(n) and int(n.get("team")) != team and n.is_alive() and not (n is GunPost):
 			out.append(n)
 	return out
 
@@ -855,6 +846,12 @@ func _spawn(team: int, slot: int) -> void:
 	if armour and slot == 2:
 		s.launcher = "law" if team == 0 else "rpg"
 		s.callsign += " (AT)"
+	elif armour and slot == 7:
+		# and in a big enough side one with a missile, that does it from the other end of
+		# the town: one round, and he is not given another
+		s.launcher = "javelin"
+		s.rounds_heavy = 1
+		s.callsign += " (ATGM)"
 	elif slot == 4 or (slot == 1 and side_size(team) < 5):
 		# always one, air or no air: the other side can put a drone up, and a
 		# drone is a thing a man with a missile can do something about
@@ -882,6 +879,10 @@ func _on_died(who: Soldier, killer: Node, head: bool) -> void:
 		Sim.net.units.credit_kill(int(Sim.net.units.crediting), who.callsign, head)
 	elif by_player:
 		credit_kill(who.callsign, head)
+	elif who.team == 1 and Marks.mine_on(who):
+		# somebody else's shot, at a man this player had pointed out
+		Sim.score += 25
+		Sim.report("%s down on your mark" % who.callsign, Sim.Ev.GOOD)
 	# the rest is the kill feed's: see `_feed`
 	if is_instance_valid(mode) and mode.running:
 		mode.register_kill(who.team)
@@ -959,11 +960,13 @@ func feed_player(by: Node, weapon: String) -> void:
 
 ## A vehicle was knocked out. It counts the same as a man.
 func vehicle_down(team: int, what: String, who: Node = null) -> void:
-	var by: Node = who.get("last_by") if is_instance_valid(who) and "last_by" in who else null
+	# (whoever fired may have gone since: `_feed`)
+	var last: Variant = who.get("last_by") if is_instance_valid(who) and "last_by" in who else null
+	var by: Node = last if is_instance_valid(last) else null
 	var cause: String = String(who.get("last_cause")) \
 		if is_instance_valid(who) and "last_cause" in who else "explosion"
 	_feed(by, what, team, cause if cause != "" else "explosion")
-	if team == 1 and by != null and is_instance_valid(by) and by == streaks.caller():
+	if team == 1 and by != null and by == streaks.caller():
 		streaks.points += 300
 		credit_kill(what, false)
 	Sim.report("%s %s knocked out" % ["our" if team == 0 else "their", what],
@@ -1061,7 +1064,10 @@ func _drive_armour(delta: float) -> void:
 				continue
 			# arrived, or never sent: another street corner, anywhere in town
 			var pick: Vector3 = _spots[_rng.randi() % _spots.size()]
-			if _rng.randf() < 0.5:
+			var point: CaptureZone = _point_for(t.team, -1, here) if mode.by_points and _rng.randf() < 0.7 else null
+			if point != null:
+				pick = point.global_position
+			elif _rng.randf() < 0.5:
 				pick = Vector3(centre.x + [-128.0, 0.0, 128.0][_rng.randi() % 3], 0.0,
 					centre.y + _rng.randf_range(-118.0, 118.0))
 			goal = _vcell_pos(_vcell(pick))
@@ -1208,6 +1214,7 @@ func _process(delta: float) -> void:
 				(s as Soldier).set_process(false)
 	if over:
 		return
+	_clock += delta
 	var _pc := Sim.prof_at()
 	_refresh_routes(delta)
 	streaks.support(delta)
@@ -1267,6 +1274,10 @@ func objective_for(s: Soldier) -> Vector3:
 		var sp: Vector3 = _scripted_goal(s)
 		if sp != Vector3.INF:
 			return sp
+	# where whoever leads him has sent him
+	var told: Vector3 = _told(s)
+	if told != Vector3.INF:
+		return told
 	# with the sky against them, indoors before anything else
 	if under_air(s.team):
 		var inside: Vector3 = indoor_spot(s.global_position)
@@ -1281,14 +1292,94 @@ func objective_for(s: Soldier) -> Vector3:
 		if near != Vector3.INF:
 			return near
 	var goal: Vector3 = _team_goal(s.team, ft)
-	# some of a side up at the windows over where it is fighting
-	if _rng.randf() < PERCH_SHARE:
+	# some of a side up at the windows over where it is fighting (fewer when it is
+	# to be stood on)
+	if _rng.randf() < (PERCH_SHARE * 0.4 if mode.by_points else PERCH_SHARE):
 		var perch: Vector3 = perch_near(goal)
 		if perch != Vector3.INF:
 			return perch
 	var spot: Vector3 = _free_near(goal
 		+ Vector3(_rng.randf_range(-6, 6), 0, _rng.randf_range(-6, 6)))
 	return spot if spot != Vector3.INF else goal
+
+## The fire teams that whoever leads them has sent somewhere (`Marks`): by side,
+## {fire team -> [where, who by, whether they have said that they are there]}. INF
+## is "to me". And whose each fire team is: {fire team -> who}.
+var sent := {0: {}, 1: {}}
+var _leads := {0: {}, 1: {}}
+const THERE := 9.0
+
+## Player `by` of the session sends the men he leads to `at`, or back to himself.
+## How many of them are up to go; -1 if he has none. The player on this machine
+## leads the fire team he is in, and in a session whoever asks first the next.
+func order(team: int, at: Vector3, by: int) -> int:
+	if scripted or range_mode:
+		return -1
+	var ft: int = _led_by(team, by)
+	if ft < 0:
+		return -1
+	if at == Vector3.INF and team == 0 and ft == 0:
+		# which is what it does unless it is told otherwise
+		(sent[0] as Dictionary).erase(0)
+	else:
+		sent[team][ft] = [at, by, false]
+	var going := 0
+	for m in _teams[team]:
+		if is_instance_valid(m) and m is Soldier and fireteam_of(m) == ft and (m as Soldier).is_alive():
+			(m as Soldier).new_orders()
+			going += 1
+	return going
+
+func _led_by(team: int, by: int) -> int:
+	var lead: Dictionary = _leads[team]
+	for ft in ceili(float(side_size(team)) / float(FIRETEAM)):
+		if team == 0 and ft == 0:
+			if by == Marks.me():
+				return 0
+			continue
+		# (one whose leader has left the session is anybody's)
+		if int(lead.get(ft, by)) == by or not Sim.net.roster.has(int(lead[ft])):
+			lead[ft] = by
+			return ft
+	return -1
+
+## Where a man goes who has been told where to go; INF for the usual plan.
+func _told(s: Soldier) -> Vector3:
+	var o: Array = (sent[s.team] as Dictionary).get(fireteam_of(s), [])
+	if o.is_empty():
+		return Vector3.INF
+	var to: Vector3 = o[0]
+	var loose := 3.5
+	if to == Vector3.INF:
+		to = Sim.net.peer_pos(int(o[1])) if Sim.net != null and Sim.net.active else Vector3.INF
+		loose = 7.0
+		if to == Vector3.INF:
+			return Vector3.INF
+	else:
+		# up on a floor over the street, that floor: the way is by the stairs
+		var sh: BuildingShell = TownSet.shell_at(to)
+		if sh != null and sh.level_at(to) > 0:
+			return to
+	var spot: Vector3 = _free_near(to
+		+ Vector3(_rng.randf_range(-loose, loose), 0.0, _rng.randf_range(-loose, loose)))
+	return spot if spot != Vector3.INF else to
+
+## The men of this player's fire team are where he sent them: said once.
+func _say_there() -> void:
+	var o: Array = (sent[0] as Dictionary).get(0, [])
+	if o.is_empty() or bool(o[2]):
+		return
+	var up := 0
+	for m in _teams[0]:
+		if not is_instance_valid(m) or not (m is Soldier) or fireteam_of(m) != 0:
+			continue
+		var off: Vector3 = (m as Soldier).global_position - (o[0] as Vector3)
+		if Vector2(off.x, off.z).length() > THERE or absf(off.y) > 2.5:
+			return
+		up += 1
+	if up > 0:
+		o[2] = true
+		Sim.report("fire team in position", Sim.Ev.GOOD)
 
 ## In a scripted fight: a man given a post holds it, a side given somewhere
 ## to go goes there, and our side with nowhere to go stays with the player.
@@ -1359,8 +1450,9 @@ const AIR_HOLD := 45.0
 var _air_kills := {0: [], 1: []}
 var _air_until := {0: -1.0, 1: -1.0}
 
+## (the game's clock, not the Mac's: in slow motion the window closed before the raid did)
 func _now() -> float:
-	return float(Time.get_ticks_msec()) * 0.001
+	return Sim.sea_time
 
 func _note_air_kill(team: int) -> void:
 	var now: float = _now()
@@ -1374,7 +1466,7 @@ func _note_air_kill(team: int) -> void:
 		if fresh:
 			# everybody walking somewhere is told again, and the answer is in
 			for s in _teams[team]:
-				if s is Soldier and is_instance_valid(s):
+				if is_instance_valid(s) and s is Soldier:
 					(s as Soldier).new_orders()
 			if team == 0:
 				Sim.report("losing men to the air — into the buildings", Sim.Ev.BAD)
@@ -1490,6 +1582,7 @@ func _alive_on(team: int) -> int:
 	return n
 
 func _plan_tick(delta: float) -> void:
+	_say_there()
 	for t in [0, 1]:
 		for ft in (_ft_goal[t] as Dictionary):
 			_ft_goal[t][ft][1] = float(_ft_goal[t][ft][1]) - delta
@@ -1514,6 +1607,9 @@ func _replan(t: int) -> void:
 		now = "hold"
 	elif focus != Vector3.INF:
 		now = "assault"
+	if mode.by_points:
+		# the points are the plan (`_point_for`)
+		now = "sweep"
 	plan[t] = now
 	_plan_at[t] = focus
 	_ft_goal[t] = {}
@@ -1531,6 +1627,12 @@ func _team_goal(t: int, ft: int) -> Vector3:
 	var have: Dictionary = _ft_goal[t]
 	if have.has(ft) and float(have[ft][1]) > 0.0:
 		return have[ft][0]
+	if mode.by_points:
+		var z: CaptureZone = _point_for(t, ft, _middle_of(t, ft))
+		if z != null:
+			_point_of[t][ft] = z
+			have[ft] = [z.global_position, _rng.randf_range(5.0, 9.0)]
+			return z.global_position
 	# towards the other side's end is -z for us and +z for them
 	var fwd: float = -1.0 if t == 0 else 1.0
 	var teams_n: int = maxi(ceili(float(side_size(t)) / float(FIRETEAM)), 1)
@@ -1567,6 +1669,45 @@ func _team_goal(t: int, ft: int) -> Vector3:
 	return p
 
 
+## The point each fire team of a side is after, when the match is for them.
+var _point_of := {0: {}, 1: {}}
+
+## Which of the points fire team `ft` of side `t`, now about `from`, should go to: the
+## nearest that is not theirs, with the teams spread over them; one of their own that
+## is being taken off them before that; and with nothing to take, one of theirs to
+## stand on. (-1: whoever drives something, and goes by himself.)
+func _point_for(t: int, ft: int, from: Vector3) -> CaptureZone:
+	var best: CaptureZone = null
+	var least := INF
+	var ours: float = 1.0 if t == 0 else -1.0
+	for z in mode.zones:
+		if not is_instance_valid(z):
+			continue
+		var cost: float = Vector2(z.global_position.x - from.x, z.global_position.z - from.z).length()
+		if z.owner_team == t:
+			cost += -40.0 if z.contested or z.taking * ours < 0.0 else 90.0
+		for other in (_point_of[t] as Dictionary):
+			if int(other) != ft and _point_of[t][other] == z:
+				cost += 45.0
+		if ft >= 0 and (_point_of[t] as Dictionary).get(ft) == z:
+			cost -= 25.0
+		if cost < least:
+			least = cost
+			best = z
+	return best
+
+## Where the men of a fire team are, or where they will come in.
+func _middle_of(t: int, ft: int) -> Vector3:
+	var at := Vector3.ZERO
+	var n := 0
+	for m in _teams[t]:
+		if is_instance_valid(m) and m is Soldier and fireteam_of(m) == ft and (m as Soldier).is_alive():
+			at += (m as Soldier).global_position
+			n += 1
+	if n > 0:
+		return at / float(n)
+	return Vector3(centre.x, 0.0, centre.y + (110.0 if NetLink.local_team(t) == 0 else -110.0))
+
 func hud_state() -> Dictionary:
 	# who shows on the map: your own side always, theirs when a UAV is up or
 	# when they have just given themselves away by firing
@@ -1591,6 +1732,7 @@ func hud_state() -> Dictionary:
 		"jammed": float(Killstreaks.jammed[0]),
 		"emp": float(Killstreaks.emp_t[0]),
 		"map": map_tex, "dots": dots, "dots_w": dots_w,
+		"points": mode.zones if mode != null and mode.by_points else [],
 		"area": Rect2(_corner, Vector2(HALF * 2.0, HALF * 2.0)),
 		"me_w": Vector2(player.global_position.x, player.global_position.z)
 			if is_instance_valid(player) else centre,
