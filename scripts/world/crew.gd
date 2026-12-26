@@ -534,6 +534,7 @@ func leave_tank() -> void:
 func on_walker_died(where: Vector3) -> void:
 	# ZOMBIE SURVIVAL has its own way back: somewhere else, with a car
 	if is_instance_valid(world.zombie_land):
+		ServiceRecord.died()
 		world.zombie_land.player_died()
 		return
 	var fight := world.cqb
@@ -565,23 +566,29 @@ func on_walker_died(where: Vector3) -> void:
 		# its name came over with the damage.
 		var net_by: String = String(world.walker.get_meta("net_by", "")) \
 			if is_instance_valid(world.walker) else ""
-		var by_name := "your own grenade"
-		if is_instance_valid(by) and by is Soldier:
-			by_name = String(by.get("callsign"))
-		elif net_by != "":
+		# (nobody, if it was his own doing)
+		var by_name := ""
+		var by_id := 0
+		if is_instance_valid(by) and not fight.streaks.is_his(by):
+			by_name = KillFeed.name_of(Killstreaks.whose(by))
+		elif net_by != "" and by != world.walker:
 			by_name = net_by
-		Sim.report("you were dropped by %s" % by_name, Sim.Ev.BAD)
+			by_id = int(world.walker.get_meta("net_by_id", 0))
 		var cause := String(world.walker.last_cause) if is_instance_valid(world.walker) else "explosion"
-		fight.feed_player(by if by != world.walker else null, cause)
+		Sim.report("you were dropped by %s" % by_name if by_name != "" else KillFeed.own_doing(cause), Sim.Ev.BAD)
+		ServiceRecord.died(by_name)
+		fight.feed_player(by if by != world.walker else null, cause, net_by if by == null else "")
 		fight.player_down()
 		if is_instance_valid(world.campaign):
 			world.campaign.player_died()
 		if world.net != null and world.net.active:
 			world.net.report_down(world.net.name_of(world.net.my_id),
-				by_name if by_name != "your own grenade" else "", cause,
-				bool(world.walker._last_head) if is_instance_valid(world.walker) else false)
+				by_name, cause,
+				bool(world.walker._last_head) if is_instance_valid(world.walker) else false, by_id)
 	else:
 		Sim.report("pilot down", Sim.Ev.BAD)
+		var who: Variant = world.walker.last_attacker if is_instance_valid(world.walker) else null
+		ServiceRecord.died(KillFeed.name_of(who) if is_instance_valid(who) and who != world.walker else "")
 		# outside a street fight: choose what to go back in as
 		world.session.offer_redeploy()
 		return
@@ -750,6 +757,7 @@ func stand_car(kind: String, paint: Color, faction: String, xf: Transform3D) -> 
 func on_player_died(w: Node) -> void:
 	if not (w as Aircraft).abandoned:
 		Sim.report("you were shot down", Sim.Ev.BAD)
+		ServiceRecord.died(KillFeed.had_by(w))
 
 ## Leave the jet: only with the wheels stopped and the throttle closed.
 ## From inside the aircraft, at its helm: round into the seat and down, with no

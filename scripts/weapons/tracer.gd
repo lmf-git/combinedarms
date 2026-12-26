@@ -5,6 +5,8 @@ extends Node3D
 
 var vel := Vector3.ZERO
 var shooter: Node = null
+## Thrown out by something he had put down, a claymore: he is as much in its way as anybody.
+var loose := false
 var dmg := 30.0
 var team := 0
 var life := 2.2
@@ -516,7 +518,8 @@ func _fly(delta: float) -> void:
 	if not harmless:
 		Effects.TANKER_LOAD.fuel_shot(from, end, shooter if is_instance_valid(shooter) else null)
 	Grenade.struck(get_tree(), from, end)
-	Charge.struck(get_tree(), from, end)
+	if not harmless:
+		Charge.struck(get_tree(), from, end)
 	global_position = end
 	if vel.length_squared() > 1.0:
 		look_at(end + vel, Vector3.UP)
@@ -565,7 +568,7 @@ func _fly(delta: float) -> void:
 			var n: Variant = nodes[i]
 			if not is_instance_valid(n) or n == shooter:
 				continue
-			if n.has_method("is_alive") and not n.is_alive():
+			if not Sim.still_there(n):
 				continue
 			if men:
 				r = n.hit_radius() if n.has_method("hit_radius") else 6.0
@@ -591,12 +594,12 @@ func _fly(delta: float) -> void:
 				queue_free()
 				return
 	# the dead in its way are thrown by it; a heavy round goes on through
-	if not harmless and not Ragdoll.live.is_empty():
+	if not Ragdoll.live.is_empty():
 		var rh: Array = Ragdoll.ray(from, end)
 		if not rh.is_empty() and not _struck.has(rh[1]):
 			_struck.append(rh[1])
 			var rat: Vector3 = from.lerp(end, float(rh[0]))
-			(rh[1] as Ragdoll).struck(String(rh[2]), rat, end - from, dmg * 2.0)
+			(rh[1] as Ragdoll).struck(String(rh[2]), rat, end - from, _weight() * 2.0)
 			Effects.blood(get_tree().current_scene, rat, vel.normalized())
 			_rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, end - from, dmg)
 	if wall_t < 1.0 and wall_t <= dirt_t:
@@ -754,7 +757,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		Effects.TANKER_LOAD.fuel_shot(from, stop, shooter if is_instance_valid(shooter) else null)
 	# a grenade in the air, or on the ground, in the round's way
 	Grenade.struck(get_tree(), from, stop)
-	Charge.struck(get_tree(), from, stop)
+	if not harmless:
+		Charge.struck(get_tree(), from, stop)
 	var best: Node = null
 	var best_t := 2.0
 	var best_k := 0.0
@@ -777,7 +781,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		# are right there in front of him, can be shot
 		for i in Sim.native.within(pos, whose, team, step_mid,
 				half_len + (Effects.REACH_MAN if men else Effects.REACH_HIT),
-				-1 if men or aboard == null else nodes.find(aboard)):
+				nodes.find(shooter) if loose and is_instance_valid(shooter)
+				else (-1 if men or aboard == null else nodes.find(aboard))):
 			var n: Variant = nodes[i]
 			if not men and not harmless and is_instance_valid(n) and n != shooter \
 					and n.has_method("crew_cross") and n.is_alive():
@@ -794,12 +799,12 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			# the rest of the one he is in is not his to shoot
 			if aboard != null and n == aboard:
 				continue
-			if not is_instance_valid(n) or n == shooter or _struck.has(n) \
+			if not is_instance_valid(n) or (n == shooter and not loose) or _struck.has(n) \
 					or (n is Aircraft and (n as Node).is_in_group("holds")):
 				# an aircraft with a hold is hollow: it is asked below, by
 				# its shape, rather than as a ball round its middle
 				continue
-			if n.has_method("is_alive") and not n.is_alive():
+			if not Sim.still_there(n):
 				continue
 			var k := 0.0
 			var at := 0.0
@@ -812,6 +817,11 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				if not hc.is_empty():
 					k = 1.0
 					at = hc[0]
+			elif n is ExplosiveBarrel:
+				var ec: float = (n as ExplosiveBarrel).crossed(from, stop)
+				if ec >= 0.0:
+					k = 1.0
+					at = ec
 			elif not men:
 				var rad: float = Sim.hit_rad[i]
 				var c: Vector3 = Geometry3D.get_closest_point_to_segment(
@@ -868,13 +878,14 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		best_k = 1.0
 		best_rotor = -1
 	# The dead in the way: moved by it, and the round goes on through.
-	if not harmless and not Ragdoll.live.is_empty():
+	# (Everybody has his own of them. Another machine's round moves mine as mine does.)
+	if not Ragdoll.live.is_empty():
 		var rag_to: Vector3 = from.lerp(stop, clampf(best_t, 0.0, 1.0)) if best != null else stop
 		var rh: Array = Ragdoll.ray(from, rag_to)
 		if not rh.is_empty() and not _struck.has(rh[1]):
 			_struck.append(rh[1])
 			var rat: Vector3 = from.lerp(rag_to, float(rh[0]))
-			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, dmg)
+			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, _weight())
 			Effects.blood(world, rat, vel.normalized())
 			if _rag_wound(rh[1] as Ragdoll, String(rh[2]), rat, stop - from, dmg):
 				# ridden: it waits here while the camera goes through him,
@@ -968,9 +979,9 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		elif heavy and best is Tank:
 			# half an inch of steel core does not stop on a scout car
 			best.take_hit(dmg * 0.3, shooter if is_instance_valid(shooter) else null)
-		# a range board is paper on a post, not a man
+		# a range board is paper on a post, not a man; and a gun on its legs or a drone is not either
 		var flesh: bool = best.has_method("bullet_hit") and not best.is_in_group("range_target") \
-			and not best is SentryTurret
+			and not (best is SentryTurret or best is Quadcopter)
 		if flesh:
 			Effects.blood(world, where, vel.normalized())
 			# ridden on the bullet camera: what it went through in him
@@ -988,10 +999,12 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 					if po != Vector3.ZERO:
 						_ricochet(hf[0], po, hf[1])
 						return 3
-		if is_instance_valid(shooter) and shooter.has_method("hit_confirm"):
+		if is_instance_valid(shooter) and best != shooter and shooter.has_method("hit_confirm"):
 			var dead_now: bool = was_alive and best.has_method("is_alive") \
 				and not best.is_alive()
 			shooter.hit_confirm(best_k > 1.5, dead_now)
+			if shooter is Walker:
+				ServiceRecord.hit(best, kit.get_slice("/", 0), (shooter as Node3D).global_position.distance_to(where))
 		# Into an aircraft with an inside to it, from outside: the skin is a
 		# couple of millimetres of aluminium and a lining, and a round with
 		# the calibre for it goes on through into the hold -- and whoever is
@@ -1300,11 +1313,13 @@ static func _hull_face(node: Node3D, a: Vector3, b: Vector3) -> Array:
 ## An explosive round's burst: the real thing, or only the look of it.
 func _he(at: Vector3, size: float, d: float) -> void:
 	var was: bool = Effects.mute_blast
+	var was_by: Array = Effects.burst_by(shooter, team)
 	if harmless:
 		Effects.mute_blast = true
 	Effects.he_impact(get_tree().current_scene, at, size, 0.0 if harmless else d,
-		shooter, team)
+		shooter if is_instance_valid(shooter) else null, team)
 	Effects.mute_blast = was
+	Effects.burst_over(was_by)
 
 ## What a round does to box `id` besides the mark it leaves on it: a wall is worn away by
 ## it, and a door, a crate, a stall or a bench comes apart in the end.
@@ -1322,6 +1337,10 @@ func _chew(id: int, at: Vector3, dir: Vector3) -> void:
 			and Scenery.current != null and is_instance_valid(Scenery.current):
 		Scenery.current.furniture_shot(id, at, dir, hard)
 
+## What it would do to somebody, though it is only the picture of one (`harmless`).
+func _weight() -> float:
+	return dmg if wound_power < 0.0 else maxf(dmg, wound_power)
+
 ## Into one of the dead, lying: wounded as a live man is (`Ragdoll.wound`),
 ## and if this is the round being ridden, the camera on through him. True if it
 ## is: the round is held for it.
@@ -1337,8 +1356,8 @@ func _rag_wound(rd: Ragdoll, k: String, at: Vector3, dir: Vector3, power: float)
 	var cam: ChaseCamera = world.get("cam") as ChaseCamera
 	if cam == null or cam.weapon_cam != self:
 		return false
-	var part: String = String((Ragdoll.SEG.get(k, ["", 0, "", "torso"]) as Array)[3])
-	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(), Organs.harm(part, path), rd)
+	var v: WoundView = WoundView.show_path(world, path, at, dir.normalized(), rd.frames(),
+		Organs.harm(Ragdoll.part_of(k), path), rd)
 	if v == null:
 		return false
 	v.ride_on(cam, self)

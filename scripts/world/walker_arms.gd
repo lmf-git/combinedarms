@@ -51,6 +51,13 @@ func go_on(delta: float) -> void:
 func _settle(delta: float) -> void:
 	w._shot_cd = maxf(w._shot_cd - delta, 0.0)
 	_queued = maxf(_queued - delta, 0.0)
+	w.watched = maxf(w.watched - delta, 0.0)
+	# a drone in his pack fills up again: a third of a minute from nothing
+	if w.equip == "quad" and w.equip_n > 0 and w.equip_n < 100:
+		_gas += delta * 5.0
+		if _gas >= 1.0:
+			_gas -= 1.0
+			w.equip_n += 1
 	# It settles in a fraction of a second, as the weapon does. At a flat
 	# 0.035 rad/s a full bloom on a weapon with a loose hip figure (the LMG,
 	# the DMR: 0.054 rad) took a second and a half to go, so every aimed
@@ -341,6 +348,7 @@ func _fight(delta: float) -> void:
 			carrier_vel = w.frame_owner.get_meta("net_vel") if w.frame_owner.has_meta("net_vel") \
 				else (w.frame_owner.get("linear_velocity") if "linear_velocity" in w.frame_owner else Vector3.ZERO)
 		Firearm.fire(world, w, w.side, g, from, aim, s, 1.0, quiet, carrier_vel, w.body.muzzle, mouth)
+		ServiceRecord.shot(String(g["id"]))
 		if w.cover.blind_now():
 			w.cover.blind_shots += 1
 		# and on everyone else's screen: the flash, the report and the round
@@ -589,7 +597,7 @@ func _work_reload(delta: float, g: Dictionary, trigger_edge: bool) -> void:
 	if drum_stage != "":
 		_work_drum(p, g, trigger_edge, at)
 		return
-	if g.has("clip") or g.get("bow", false) or g.get("break", false):
+	if g.has("clip") or g.get("bow", false) or g.get("break", false) or g.get("revolver", false):
 		_work_by_hand(p, g, at)
 		return
 	if g.get("shells", false):
@@ -642,11 +650,15 @@ const BY_HAND := {
 	# the M79 broken open (the empty out with it), a grenade in, snapped shut
 	"break": [[0.08, "mag_out", -7.0, 0.62], [0.22, "clink", -14.0, 0.7], [0.58, "shell", -7.0, 0.62],
 		[0.90, "bolt", -5.0, 0.58]],
+	# a revolver's cylinder pushed out, the rod pressed, a loader's rounds in, shut
+	"cylinder": [[0.05, "clink", -12.0, 0.75], [0.21, "mag_out", -10.0, 1.3], [0.60, "mag_in", -9.0, 1.3],
+		[0.88, "bolt", -8.0, 1.3]],
 }
 
 func _work_by_hand(p: float, g: Dictionary, at: Vector3) -> void:
 	var world := w.get_tree().current_scene
-	var kind: String = "clip" if g.has("clip") else ("bow" if g.get("bow", false) else "break")
+	var kind: String = "clip" if g.has("clip") else ("bow" if g.get("bow", false) \
+		else ("cylinder" if g.get("revolver", false) else "break"))
 	var marks: Array = BY_HAND[kind]
 	while _reload_mark < marks.size() and p >= float(marks[_reload_mark][0]):
 		var m: Array = marks[_reload_mark]
@@ -738,6 +750,11 @@ func _throw() -> void:
 		Grenade.throw(world, w, w.side, _throwing, start, inv * (look * 9.0) + Vector3(0, 2.0, 0) + on,
 			w.frame, w.frame_owner)
 		return
+	if _throwing == "flare":
+		# up, and a little on ahead of him
+		var ahead := Vector3(look.x, 0.0, look.z).normalized() * 9.0
+		Grenade.throw(world, w, w.side, _throwing, start, ahead + Vector3(0.0, Grenade.FLARE_UP, 0.0) + on)
+		return
 	# A good overarm throw: eighteen metres a second with some loft on it --
 	# about twenty metres thrown level, thirty-odd at a slight lob, and a little
 	# over forty at best, which is what a strong arm manages. It fell sixteen
@@ -760,6 +777,17 @@ const DETONATE_HOLD := 0.35
 ## The equipment key: a tap sets one down (a claymore, a mine) or throws it
 ## (C4); held, it sets off the C4 he has out.
 func _equipment_key(delta: float) -> void:
+	# (with ALT it is the weapon camera: `WorldControls._equipment_first`)
+	if Sim.held(&"freelook"):
+		at_work = null
+		_equip_held = -1.0
+		return
+	if w.equip == "repair":
+		_weld(delta, Sim.held(&"equipment"))
+		return
+	if w.equip == "quad":
+		_drone(delta, Sim.held(&"equipment"))
+		return
 	if Sim.held(&"equipment"):
 		if _equip_held < 0.0:
 			_equip_held = 0.0
@@ -775,6 +803,95 @@ func _equipment_key(delta: float) -> void:
 		_set_down()
 	_equip_held = -1.0
 
+## The drone (`Quadcopter`): a tap puts it up and gives him its eyes, or gives him them again if it
+## is up already; held, it comes back to him.
+func _drone(delta: float, on: bool) -> void:
+	if on:
+		var was: float = maxf(_equip_held, 0.0)
+		_equip_held = was + delta
+		if was < DETONATE_HOLD and _equip_held >= DETONATE_HOLD and w.quad != null:
+			w.quad.call_home()
+		return
+	var tap: bool = _equip_held >= 0.0 and _equip_held < DETONATE_HOLD
+	_equip_held = -1.0
+	if not tap or not w.is_alive() or w._throw_t >= 0.0 or w._melee_t >= 0.0:
+		return
+	if w.quad == null:
+		# (his from before he was killed, or got into something: it is still his)
+		w.quad = Quadcopter.of_mine(w.get_tree())
+		if w.quad != null:
+			w.quad.owner_node = w
+	if w.quad == null and w.equip_n > 0:
+		if float(Killstreaks.emp_t[0]) > 0.0:
+			Sim.report("the drone is dead: nothing electronic works", Sim.Ev.BAD)
+		elif not w.on_floor or w.swimming or w.frame != null:
+			Sim.report("not from here", Sim.Ev.INFO)
+		else:
+			w.quad = Quadcopter.send(w.get_tree().current_scene, w, w.side, w.global_position, w.yaw,
+				Quadcopter.BATTERY * float(w.equip_n) / 100.0)
+			w.equip_n = 0
+	if w.quad != null:
+		w.quad.look_through()
+
+## The repair tool, held to the side of a vehicle that he is facing and near enough to: so much
+## of its strength back in a second, or out of one of theirs. What is left in the bottle is
+## `w.equip_n`, in hundredths, and it goes at so many a second.
+const MEND := 16.0
+const BURN := 26.0
+const GAS := 4.0
+const ARM := 2.4
+var at_work: Tank = null:
+	get:
+		return at_work if is_instance_valid(at_work) else null
+var _gas := 0.0
+var _weld_t := 0.0
+
+func _weld(delta: float, on: bool) -> void:
+	at_work = null
+	var hull: Tank = null
+	var at := Vector3.ZERO
+	var from: Vector3 = w._aim_xf.origin
+	var to: Vector3 = from - w._aim_xf.basis.z * ARM
+	if w.is_alive() and w.equip_n > 0 and w._throw_t < 0.0:
+		var near := 1.01
+		for n in w.get_tree().get_nodes_in_group("vehicles"):
+			var t := n as Tank
+			if t == null or not t.alive or t.global_position.distance_to(from) > t.hull_radius() + ARM:
+				continue
+			var met: Array = t.hull_cross(from, to)
+			if not met.is_empty() and float(met[0]) < near:
+				near = met[0]
+				hull = t
+				at = from.lerp(to, near)
+	at_work = hull
+	var theirs: bool = hull != null and hull.crewed() and hull.team != w.side
+	var busy: bool = on and hull != null and (theirs or hull.health < hull.full_health())
+	if not busy:
+		return
+	_gas += GAS * delta
+	if _gas >= 1.0:
+		_gas -= 1.0
+		w.equip_n -= 1
+	# (four times a second: on another machine's it is a message each time)
+	_weld_t += delta
+	if _weld_t < 0.25:
+		return
+	var world: Node = w.get_tree().current_scene
+	Sfx.play_at(world, "hiss", at, -14.0, randf_range(1.7, 2.0), 45.0)
+	# (a shower at a time, each of them gone by itself: he may be killed at it)
+	var sparks: Puffs = Effects.ember_particles(Color(1.0, 0.86, 0.55), 0.035, 12)
+	sparks.lifetime = 0.35
+	sparks.speed = Vector2(0.6, 3.2)
+	sparks.one_shot = true
+	Effects._one_shot(world, sparks, 0.6)
+	sparks.global_position = at
+	sparks.emitting = true
+	if theirs:
+		hull.take_hit(BURN * _weld_t, w)
+	else:
+		hull.mend(MEND * _weld_t)
+	_weld_t = 0.0
+
 ## One of his equipment, out of his hands: in front of his feet facing the
 ## way he looks, or thrown.
 func _set_down() -> void:
@@ -782,36 +899,23 @@ func _set_down() -> void:
 		return
 	var world := w.get_tree().current_scene
 	var look: Vector3 = -w._aim_xf.basis.z
-	var c := Charge.new()
-	c.kind = w.equip
-	c.team = w.side
-	c.placer = w
-	var yaw := Vector3(look.x, 0, look.z)
-	yaw = yaw.normalized() if yaw.length() > 0.05 else Vector3.FORWARD
-	if c.kind == "c4":
+	if w.equip == "c4":
 		# a short underarm throw, lighter than a grenade's
-		c.flying = true
-		c.vel = look * 11.0 + Vector3(0, 2.5, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6
 		var hand: Vector3 = w.body.fore_l.global_transform * Vector3(0, -Pilot.ARM_2, 0)
-		var start: Vector3 = hand if hand.distance_to(w.body.eye_pos()) < 1.2 else w.body.eye_pos() + look * 0.5
-		world.add_child(c)
-		c.global_position = start
+		Charge.toss(world, w, w.side,
+			hand if hand.distance_to(w.body.eye_pos()) < 1.2 else w.body.eye_pos() + look * 0.5,
+			look * 11.0 + Vector3(0, 2.5, 0) + Vector3(w.vel.x, 0, w.vel.z) * 0.6)
 	else:
-		# at his feet, a little in front, on whatever is under it there
-		var at: Vector3 = w.global_position + yaw * 0.7
-		if Obstacles.segment(w.global_position + Vector3(0, 0.3, 0), at + Vector3(0, 0.3, 0)) < 1.0:
-			at = w.global_position + yaw * 0.25
-		at.y = Firearm.floor_for(at + Vector3(0, 0.4, 0))
-		world.add_child(c)
-		c.global_transform = Transform3D(Basis.looking_at(yaw, Vector3.UP), at)
+		Charge.lay(world, w, w.side, w.equip, w.global_position, look)
 	w.equip_n -= 1
-	# no more than so many of his out: the oldest goes (quietly)
+	# no more than so many of his out, and one of a bag, a box or a beacon: the oldest goes (quietly)
 	var out: Array = Charge.out_of(w.get_tree(), w)
-	if out.size() > Charge.OUT_MAX:
-		(out[0] as Node).queue_free()
-	if Sim.net != null:
-		Sim.net.launches.share_charge(c)
-	Sfx.play_at(world, "cloth", c.global_position, -8.0, 0.9, 25.0)
+	if w.equip in Charge.KITS:
+		# (his by what he is, not by who: he may have been killed since)
+		out = w.get_tree().get_nodes_in_group(&"charges").filter(
+			func(c: Charge) -> bool: return c.mine and c.kind == w.equip and c.is_alive())
+	if out.size() > (1 if w.equip in Charge.KITS else Charge.OUT_MAX):
+		(out[0] as Charge).take_away()
 
 ## A round of yours landed.
 func hit_confirm(head: bool, killed: bool) -> void:

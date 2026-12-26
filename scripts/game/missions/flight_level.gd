@@ -25,6 +25,9 @@ func run() -> void:
 	# He is not in the fight: nobody's target, and nobody he goes for. Left
 	# standing a moment to take his pose, then still.
 	(fight.friends_of(0) as Array).erase(minister)
+	# Nor is the man behind him anybody's but the player's: the squad shot him over the seats
+	# before the story had got to him, and it stopped there.
+	(fight.friends_of(1) as Array).erase(holder)
 	var him: Array = [minister]
 	c.fail_when(func() -> bool: return alive(him) == 0, "The minister was killed.")
 	# nobody up front knows we are at the door until it opens
@@ -59,10 +62,11 @@ func run() -> void:
 	done()
 	# the pilots, told to by whoever is in the cockpit with them, throw it about
 	plane.jolt(1.8)
-	say("Hijacker", "Stay back! Stay back or he dies!", ENEMY)
-	say("Sgt. Marsh", "Reyes... you've got the angle. Your shot.")
-	objective("Kill the hijacker holding the minister", holder.global_position)
 	var mark: Array = [holder]
+	if alive(mark) > 0:
+		say("Hijacker", "Stay back! Stay back or he dies!", ENEMY)
+		say("Sgt. Marsh", "Reyes... you've got the angle. Your shot.")
+		objective("Kill the hijacker holding the minister", holder.global_position)
 	var t0: float = c.elapsed
 	while alive(mark) > 0:
 		if auto:
@@ -71,7 +75,8 @@ func run() -> void:
 		# he will not wait for ever
 		if c.elapsed - t0 > 12.0:
 			say("Hijacker", "You think I'm bluffing?", ENEMY)
-			minister.take_hit(1e6, holder)
+			if alive(him) > 0:
+				minister.take_hit(1e6, holder)
 			return
 		c.hud.countdown = "%.0f" % maxf(12.0 - (c.elapsed - t0), 0.0)
 		marker(holder.global_position)

@@ -1,5 +1,5 @@
 class_name GunRun
-extends Node3D
+extends CalledIn
 ## A pair of A-10s down a line drawn on the map, guns firing.
 ##
 ## They come in from well out, diving shallow toward the start of the line; at a
@@ -10,9 +10,6 @@ extends Node3D
 ## after they are fired, which is the thing a gun run sounds like from the
 ## ground: the strikes first, the gun after.
 
-## A picture of a strike called on another machine: flies and goes off
-## here, and hurts nobody. See `Killstreaks.call_picture`.
-var picture := false
 const SPEED := 190.0
 const RUN_IN := 3600.0
 ## The dive, and the climb out after.
@@ -29,7 +26,8 @@ const SPREAD := 6.0
 const SHELL_SPEED := 1000.0
 const WING := Vector3(16.0, 0.0, 0.0)
 const TRAIL := 1.5
-var arena: CqbMatch = null
+## What flies it (`Killstreaks.gunner`).
+var spec_id := "a10"
 var from := Vector3.ZERO
 var to := Vector3.ZERO
 var eta := 0.0
@@ -58,7 +56,7 @@ func _enter_tree() -> void:
 	eta = _fire0 + SLANT / SHELL_SPEED
 	_gone = (RUN_IN + _len + RUN_IN) / SPEED + TRAIL
 	for k in 2:
-		var spec: Dictionary = JetSpec.get_spec("a10").duplicate(true)
+		var spec: Dictionary = JetSpec.get_spec(spec_id).duplicate(true)
 		var m: Dictionary = JetFactory.build(spec)
 		for g in m["gear"]:
 			(g as Node3D).visible = false
@@ -142,7 +140,7 @@ func _physics_process(delta: float) -> void:
 	for l in _landing:
 		if _t >= float(l[0]):
 			if is_instance_valid(arena):
-				arena.streaks.cannon(l[1], picture)
+				arena.streaks.cannon(l[1], self)
 		else:
 			keep.append(l)
 	_landing = keep

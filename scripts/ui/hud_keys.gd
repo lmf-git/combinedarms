@@ -154,7 +154,8 @@ func _foot_keys() -> Array:
 		["U", "board what you are standing at"],
 	]
 	if w != null and w.chute:
-		move = [["under canopy", "A D turn, W run on and sink, S brake and hold up"]]
+		move = [["under canopy", "A D turn, W run on and sink, S brake and hold up"],
+			["", "a wall at full tilt kills: brake before you meet one"]]
 	elif in_hold and w.frame.has_meta("exit"):
 		# an airliner's cabin
 		move = [
@@ -186,8 +187,9 @@ func _foot_keys() -> Array:
 			["R", "reload"],
 			["G", "grenade"],
 			["X", "flashbang, smoke or incendiary: whichever the class carries"],
-			["Y", "equipment: set down a claymore or a mine, throw C4"],
-			["Y (hold)", "set off your C4"],
+			["Y", "equipment: set it down, throw C4, or fly your drone and stop flying it"],
+			["Y (hold)", "set off your C4, work the repair tool, or call the drone home"],
+			["ALT + Y", "weapon camera  ( Y alone, once the equipment is gone )"],
 			["L", "IR laser on / off  ( seen only through night vision )"],
 		]],
 	]

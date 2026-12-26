@@ -209,7 +209,7 @@ func met(from: Vector3, to: Vector3) -> bool:
 		var n: Variant = Sim.hit_nodes[i]
 		if not is_instance_valid(n) or n == ms.shooter or (Sim.hit_team[i] == ms.team and n != ms.target):
 			continue
-		if n.has_method("is_alive") and not n.is_alive():
+		if not Sim.still_there(n):
 			continue
 		var at := 2.0
 		if n is Tank:

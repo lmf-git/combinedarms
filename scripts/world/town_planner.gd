@@ -73,7 +73,7 @@ static func _town_ok(q: Vector2, r: float, sea_margin: float) -> bool:
 
 func site_towns() -> void:
 	sc.sites.clear()
-	Sim.keep_out = [[Vector2(-1500.0, -6600.0), 350.0]]     # the depot: see `_military`
+	Sim.keep_out = [[Scenery.DEPOT, 350.0]]     # see `Scenery._military`
 	var _t_lm := Time.get_ticks_msec()
 	# Which ground is reachable ground. A town across a strait is a town the
 	# trunk network has to swim to.
@@ -253,7 +253,7 @@ func site_towns() -> void:
 	var links: Array = [[0, 1]]        # the bypass itself
 	for t in sc.sites:
 		nodes.append(t["c"] as Vector2)
-	nodes.append(Vector2(-1500.0, -6600.0))       # the depot
+	nodes.append(Scenery.DEPOT)
 	nodes.append(Vector2(4200.0, 11000.0))        # and two legs out of the valley
 	nodes.append(Vector2(-5200.0, -13000.0))
 	var first_town := 2

@@ -368,13 +368,13 @@ static func sidearm_of(c: Dictionary) -> String:
 ## on the deploy screen changes any of it, and what it is changed to is what
 ## he carries for the rest of the session.
 const CLASSES := [
-	{"id": "assault", "lob": "flash", "equip": "claymore", "name": "ASSAULT", "primary": "carbine", "second": "smg",
+	{"id": "assault", "lob": "flash", "equip": "medic", "name": "ASSAULT", "primary": "carbine", "second": "smg",
 		"sight": "dot", "quiet": false, "grip": true, "mag": false,
 		"note": "Carbine and a submachine gun. The one that does everything."},
 	{"id": "at", "lob": "smoke", "equip": "mine", "name": "ANTI-ARMOUR", "primary": "carbine", "second": "law",
 		"sight": "dot", "quiet": false, "grip": false, "mag": false,
 		"note": "A carbine and three rockets. Two will stop a tank, one anything lighter."},
-	{"id": "aa", "lob": "smoke", "equip": "claymore", "name": "AIR DEFENCE", "primary": "smg", "second": "stinger",
+	{"id": "aa", "lob": "smoke", "equip": "repair", "name": "AIR DEFENCE", "primary": "smg", "second": "stinger",
 		"sight": "dot", "quiet": false, "grip": false, "mag": false,
 		"note": "A shoulder-launched missile. Hold the sights on an aircraft until it locks."},
 	{"id": "marksman", "lob": "smoke", "equip": "claymore", "name": "MARKSMAN", "primary": "dmr", "second": "smg",
@@ -389,7 +389,7 @@ const CLASSES := [
 	{"id": "grenadier", "lob": "fire", "equip": "c4", "name": "GRENADIER", "primary": "carbine", "second": "gl",
 		"sight": "2x", "quiet": false, "grip": false, "mag": false,
 		"note": "Six rounds of 40 mm in a drum: over the wall, through the window, into the yard."},
-	{"id": "support", "lob": "smoke", "equip": "claymore", "name": "SUPPORT", "primary": "lmg", "second": "glock",
+	{"id": "support", "lob": "smoke", "equip": "ammo", "name": "SUPPORT", "primary": "lmg", "second": "glock",
 		"sight": "acog", "quiet": false, "grip": true, "mag": false,
 		"note": "A hundred rounds before you change the box. Keeps their heads down."},
 	{"id": "sniper", "lob": "smoke", "equip": "claymore", "name": "SNIPER", "primary": "sniper", "second": "vector",
@@ -408,7 +408,7 @@ const CLASSES := [
 	{"id": "coldwar", "lob": "flash", "equip": "mine", "name": "COLD WAR", "primary": "fal", "second": "uzi",
 		"sight": "irons", "quiet": false, "grip": false, "mag": false,
 		"note": "Twenty rounds of 7.62 NATO in an FN FAL, and an Uzi for inside."},
-	{"id": "hunter", "lob": "smoke", "equip": "claymore", "name": "HUNTER", "primary": "bow", "second": "uzi",
+	{"id": "hunter", "lob": "smoke", "equip": "quad", "name": "HUNTER", "primary": "bow", "second": "uzi",
 		"sight": "irons", "quiet": true, "grip": false, "mag": false,
 		"note": "A recurve bow: silent, slow, and the arrow drops. Aim high past fifty metres."},
 	{"id": "amr", "lob": "smoke", "name": "ANTI-MATERIEL", "primary": "fifty", "second": "smg",
@@ -949,7 +949,7 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 ## heard from there, as somebody else's rifle a long way off.
 static func report(world: Node, g: Dictionary, at: Vector3, own := false) -> void:
 	var ear := world.get_viewport().get_camera_3d()
-	var far: float = 0.0 if (ear == null or own) else ear.global_position.distance_to(at)
+	var far: float = 0.0 if (ear == null or own) else Quadcopter.heard_from(ear).distance_to(at)
 	var db: float = g["db"]
 	# One report a shot: the crack up close, the thump and the walls' answer
 	# further off. Between sixty and a hundred and ten metres it played both,
@@ -1269,6 +1269,7 @@ class Rocket extends Node3D:
 			gm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 			gm.albedo_texture = Effects.glow_texture()
 			gm.albedo_color = Color(1.6, 1.0, 0.5, 0.9)
+			gm.render_priority = Puffs.OVER
 			qm.material = gm
 			return qm)
 
@@ -1359,7 +1360,7 @@ class Rocket extends Node3D:
 				var n: Variant = nodes[i]
 				if n == shooter or not is_instance_valid(n):
 					continue
-				if n.has_method("is_alive") and not n.is_alive():
+				if not Sim.still_there(n):
 					continue
 				var r: float = 0.6 if n.has_method("bullet_hit") else \
 					(n.hit_radius() if n.has_method("hit_radius") else 4.0)
@@ -1418,10 +1419,7 @@ class Rocket extends Node3D:
 			queue_free()
 			return
 		# the blast belongs to whoever fired it, for as long as it takes
-		var was_credit: Node = Effects.credit
-		var was_spare: int = Effects.spare_team
-		Effects.credit = shooter if is_instance_valid(shooter) else null
-		Effects.spare_team = team
+		var was_by: Array = Effects.burst_by(shooter, team, true)
 		Effects.explosion(world, at, blast, false)
 		Effects.he_impact(world, at, blast * 0.56)
 		if small:
@@ -1429,8 +1427,7 @@ class Rocket extends Node3D:
 			# Left to the two above it was lethal at three, and a round put
 			# through a window did nothing to the man beside it.
 			Effects._blast_infantry(world, at, 9.0)
-		Effects.credit = was_credit
-		Effects.spare_team = was_spare
+		Effects.burst_over(was_by)
 		KillFeed.cause = was_cause
 		if is_instance_valid(shooter) and shooter.has_method("hit_confirm") and struck != null:
 			shooter.hit_confirm(false, struck.has_method("is_alive") and not struck.is_alive())

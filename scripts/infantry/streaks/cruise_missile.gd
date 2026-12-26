@@ -1,13 +1,10 @@
 class_name CruiseMissile
-extends Node3D
+extends CalledIn
 ## A cruise missile sent at a mark on the map. It flies itself most of the way,
 ## level and high; a kilometre and a half out and as far up, the picture is the
 ## view from its nose and the mouse steers it the rest of the way down, with
 ## every hostile man and vehicle boxed. Left alone it goes where it was sent.
 
-## A picture of a strike called on another machine: flies and goes off
-## here, and hurts nobody. See `Killstreaks.call_picture`.
-var picture := false
 const SPEED := 240.0
 const RANGE := 5200.0
 ## How far out, over the ground, the player is given it.
@@ -46,7 +43,6 @@ var _bank := 0.0
 var _cmd := Vector3.ZERO       # pitch, yaw, roll demand, -1..1, for the fins
 var _defl: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 var vel := Vector3.ZERO
-var arena: CqbMatch = null
 var target := Vector3.ZERO
 var from_dir := Vector3.BACK
 var eta := 0.0
@@ -154,8 +150,9 @@ func _turn_aim(yaw: float, pitch: float) -> void:
 
 func _take() -> void:
 	guided = true
-	# already on the line to the mark, and trimmed: doing nothing hits it
-	var p: Walker = arena.player if is_instance_valid(arena) else null
+	# already on the line to the mark, and trimmed: doing nothing hits it. (And it is handed to
+	# whoever sent it: one of the men's, or one from another machine, flies itself in.)
+	var p: Walker = arena.player if is_instance_valid(arena) and arena.streaks.is_his(owner_node) else null
 	if p == null or not is_instance_valid(p) or p.dead or not p.cam.current:
 		return                      # nobody to give it to: it flies itself in
 	_held = true
@@ -287,9 +284,9 @@ func _go_off(at: Vector3) -> void:
 	if is_instance_valid(_view):
 		_view.queue_free()
 	if is_instance_valid(arena):
-		arena.streaks.bomb(at, BLAST, false, "cruise", picture)
+		arena.streaks.bomb(at, BLAST, false, "cruise", self)
 		arena.streaks.bomb(at + Vector3(randf_range(-6, 6), 0, randf_range(-6, 6)), BLAST * 0.6,
-			false, "cruise", picture)
+			false, "cruise", self)
 	# stand off and watch it for a moment before going back to the street
 	var back: Vector3 = at - dir * 70.0 + Vector3(0, 25.0, 0)
 	global_position = back

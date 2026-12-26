@@ -39,17 +39,19 @@ var _mmi: MultiMeshInstance3D = null
 ## A cloud for a building of `half` (x, z) in the frame `xf`, from storey
 ## height `lo` to `hi` above the frame's origin, `strength` 0..1. `push`, the
 ## air something big coming down drives out ahead of it: the dust goes with it.
+## `big`: how much bigger its puffs are than a house's, and how much further they roll: a tower
+## throws fewer of them for it.
 static func burst(world: Node, xf: Transform3D, half: Vector2, lo: float, hi: float,
-		strength := 1.0, push := Vector3.ZERO) -> void:
+		strength := 1.0, push := Vector3.ZERO, big := 1.0) -> void:
 	if world == null:
 		return
 	var want: int = int((18.0 + 46.0 * clampf(strength, 0.2, 1.0))
-		* clampf((half.x + half.y) / 24.0, 0.6, 2.2))
+		* clampf((half.x + half.y) / 24.0, 0.6, 2.2) / sqrt(big))
 	# fewer the fuller the sky is of it, never none
 	var room: int = int(want * clampf(1.0 - float(_alive) / float(BUDGET), 0.15, 1.0))
 	var d := CollapseDust.new()
 	world.add_child(d)
-	d._make(xf, half, lo, hi, clampf(strength, 0.2, 1.0), maxi(room, 8), push)
+	d._make(xf, half, lo, hi, clampf(strength, 0.2, 1.0), maxi(room, 8), push, big)
 
 static func _setup() -> void:
 	if _shader != null:
@@ -139,6 +141,7 @@ void fragment() {
 """
 	_mat = ShaderMaterial.new()
 	_mat.shader = _shader
+	_mat.render_priority = Puffs.OVER
 	_mat.set_shader_parameter("wind", WIND)
 	# soft lumps of puff: round, broken at the edge, darker and lighter in it
 	var n := FastNoiseLite.new()
@@ -162,7 +165,7 @@ void fragment() {
 	_mesh.size = Vector2(1.0, 1.0)
 
 func _make(xf: Transform3D, half: Vector2, lo: float, hi: float, strength: float,
-		room: int, push: Vector3) -> void:
+		room: int, push: Vector3, big: float) -> void:
 	_setup()
 	var b: Basis = xf.basis.orthonormalized()
 	var ground: float = Sim.height_at(xf.origin.x, xf.origin.z)
@@ -190,13 +193,17 @@ func _make(xf: Transform3D, half: Vector2, lo: float, hi: float, strength: float
 			var sx2: float = half.x if i % 2 == 0 else -half.x
 			lp = Vector3(sx2, 0, v)
 			out = Vector3(signf(sx2), 0, 0)
+		if big > 1.2 and i % 4 == 1:
+			# (some of it out of the middle: with the building gone from there it stood as a
+			# ring round nothing)
+			lp = Vector3(randf_range(-0.8, 0.8) * half.x, 0.0, randf_range(-0.8, 0.8) * half.y)
 		# a third of it along the street at the foot of the building: the
 		# dust falls and rolls out under what is still coming down
 		var low: bool = i % 3 == 0
 		lp.y = (ground - xf.origin.y + 1.5) if low else randf_range(lo, hi)
 		var at: Vector3 = xf.origin + b * lp
-		var size: float = randf_range(2.6, 5.0) * (0.7 + 0.5 * strength) * (1.35 if low else 1.0)
-		var vel: Vector3 = (b * out) * randf_range(2.5, 7.0) * (1.6 if low else 1.0) \
+		var size: float = randf_range(2.6, 5.0) * (0.7 + 0.5 * strength) * (1.35 if low else 1.0) * big
+		var vel: Vector3 = (b * out) * randf_range(2.5, 7.0) * (1.6 if low else 1.0) * big \
 			+ Vector3(randf_range(-1.0, 1.0), randf_range(0.2, 1.4), randf_range(-1.0, 1.0)) \
 			+ push * randf_range(0.5, 1.2) * (1.4 if low else 0.8)
 		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * size), at))

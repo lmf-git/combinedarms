@@ -217,19 +217,7 @@ func _prop_hit(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 	var kind: String = String(entry[1])
 	if not kind.begins_with("m_"):
 		return super._prop_hit(id, at, dir, dmg)
-	var hp: float = float(BuildCatalog.MESH_HP.get(kind.substr(2), 400.0))
-	if not is_instance_valid(entry[0]):
-		return false
-	var mi: MeshInstance3D = entry[0]
-	var now: float = float(_prop_dmg.get(mi, 0.0)) + dmg
-	_prop_dmg[mi] = now
-	var world := get_tree().current_scene
-	var mat: Material = StreetCars.debris_material(mi.mesh)
-	if randf() < 0.45:
-		chips(world, at - dir * 0.05, -dir, mat, 1, 0.05, 0.14)
-	if now >= hp:
-		_smash(id, dir * 4.0)
-	return true
+	return _worn(id, at, dir, dmg, float(BuildCatalog.MESH_HP.get(kind.substr(2), 400.0)))
 
 # ------------------------------------------------------------------ down
 ## Whether piece `id` has been destroyed: its walls mostly gone, its prop

@@ -36,18 +36,24 @@ static var _next := 1
 static func window(parent: Node3D, frame: Transform3D, mid: Vector3, along: Vector3,
 		half_w: float, half_h: float, office: bool) -> void:
 	var is_x: bool = absf(along.x) > 0.5
-	var g := MeshInstance3D.new()
-	g.name = "Pane"
-	g.mesh = _window_mesh(is_x, half_w * 2.0, half_h * 2.0)
-	g.material_override = material(office)
-	g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(g)
-	g.position = mid
+	var g: MeshInstance3D = pane(parent, mid, is_x, half_w, half_h, office)
 	var face := Vector3(0, 0, 1) if is_x else Vector3(1, 0, 0)
 	# (it is set in what is round it: `look_to`)
 	Obstacles.tell()
 	put_up(g, frame * mid, (frame.basis * face).normalized(), (frame.basis * along).normalized(),
 		half_w, half_h, Vector3.UP, true)
+
+## The pane alone, about `mid` of `on`, across x or z: glass to look at, and nothing a round can
+## find until it is `put_up`. A door's, which moves (`Door._glaze`).
+static func pane(on: Node3D, mid: Vector3, is_x: bool, half_w: float, half_h: float, office: bool) -> MeshInstance3D:
+	var g := MeshInstance3D.new()
+	g.name = "Pane"
+	g.mesh = _window_mesh(is_x, half_w * 2.0, half_h * 2.0)
+	g.material_override = material(office)
+	g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	on.add_child(g)
+	g.position = mid
+	return g
 
 ## `g` is glass, standing as given: see the enum. All in the world.
 static func put_up(g: Node3D, mid: Vector3, face: Vector3, along: Vector3, half_w: float,

@@ -315,7 +315,7 @@ func _scan_ground() -> Node3D:
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or n == self or n is Aircraft:
 			continue
-		if not ("team" in n) or int(n.team) == team:
+		if not Sim.foe(n, team):
 			continue
 		if n.has_method("is_alive") and not n.is_alive():
 			continue

@@ -1,5 +1,5 @@
 class_name MortarRound
-extends Node3D
+extends CalledIn
 ## One mortar round in the air. Fired from a battery off behind the man who
 ## called it, it climbs and comes down on its mark when the plan said it would,
 ## and goes off as the match's own bombs do, credited to him. It was a timer
@@ -7,7 +7,6 @@ extends Node3D
 ## between the call and the round landing.
 
 const G := 9.81
-var arena: CqbMatch = null
 var from := Vector3.ZERO
 var to := Vector3.ZERO
 ## Time of flight, and how long after the call it is fired.
@@ -22,9 +21,6 @@ var _trail: GeometryInstance3D = null
 ## Who fired it from a tube of his own (see `Walker._mortar`); null for a
 ## barrage called in.
 var shooter: Node3D = null
-## A picture of a round fired on another machine: lands and goes off here,
-## hurts nothing. See `NetLaunches.share_round`.
-var picture := false
 static var _mesh: Mesh = null
 ## How hard it knocks a building about, in direct hits of a 60 mm bomb, and
 ## how far from a wall that still counts: see `Obstacles.batter`.
@@ -111,21 +107,17 @@ func _physics_process(delta: float) -> void:
 		if is_instance_valid(shooter):
 			# one man's 60 mm: the blast, credited to him, hurting whoever
 			# is in it on the other side
-			var was_c: Node = Effects.credit
-			var was_s: int = Effects.spare_team
+			var was_by: Array = Effects.burst_by(shooter, int(shooter.get("side")) if "side" in shooter else -1, true)
 			var was_k: String = KillFeed.cause
-			Effects.credit = shooter
-			Effects.spare_team = int(shooter.get("side")) if "side" in shooter else -1
 			KillFeed.cause = "mortar"
 			Effects.explosion(get_parent(), to + Vector3(0, 0.6, 0), 9.0, false, false)
 			Effects.he_impact(get_parent(), to + Vector3(0, 0.4, 0), 2.6)
-			Effects.credit = was_c
-			Effects.spare_team = was_s
+			Effects.burst_over(was_by)
 			KillFeed.cause = was_k
 			Effects.dust(get_parent(), to, 3.0)
 		elif is_instance_valid(arena):
 			# the streak's barrage: "mortar" alone is the man-carried 60 mm
-			arena.streaks.bomb(to, 0.8, false, "barrage")
+			arena.streaks.bomb(to, 0.8, false, "barrage", self)
 			Effects.dust(get_parent(), to, 4.0)
 		queue_free()
 		return

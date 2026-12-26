@@ -42,8 +42,9 @@ a scene to watch as well.)
 
 ### Keeping checks away from your own game
 
-They use the same settings, saves and caches as the game itself. On a Mac only a
-different `HOME` gives them their own:
+They use the same settings and caches as the game itself (not your survivor: a check starts a
+new life and keeps nothing of it, `SurvivalSave.kept`). On a Mac only a different `HOME` gives
+them their own:
 
 ```
 HOME=/tmp/ca_checks /Applications/Godot.app/Contents/MacOS/Godot --headless --path . -- --preset=cqb --covertest
@@ -65,7 +66,7 @@ Run no more than two at a time, and one alone if it measures frame times.
 
 | Scene | Command |
 |---|---|
-| Skyscraper brought down (tower leans over and falls across the street; runs until closed) | `godot --path . -- --preset=cqb:foot --cqbtown=1 --towershow` |
+| Skyscraper brought down (a storey at a time, over onto its neighbour, bursting along the street; runs until closed) | `godot --path . -- --preset=cqb:foot --cqbtown=1 --towershow` |
 | Space approach: starship 2.4 km off the carrier, land in her hangar | `godot --path . -- --preset=dock:f22` |
 | Starship on the pad (gear, ramp, walk-about) | `godot --path . -- --preset=starship:f22` |
 | A street fight (CQB) in a given town | `godot --path . -- --preset=cqb:foot --cqbtown=1` |
@@ -100,9 +101,10 @@ Useful with any of them:
 | Who a falling tower kills (the player too); a tanker's blast against the player; nothing left drawn of a building that is down, however it came down | `--preset=cqb:foot --cqbtown=1 --crushtest` · `--fuelkill` · `--cqbtown=2 --floortest[=DIR]` (windowed for pictures) |
 | A fallen tower stays down (every slab that moves after it lands is listed); the same building drawn far off and built up close, a picture of each | `--preset=cqb:foot --cqbtown=1 --refall` · `--cqbtown=2 --loadshots=DIR` (windowed; `--office` with it: glass office blocks only) |
 | What a bomb, a rocket, a tank shell and a cannon burst do to buildings nobody is near, and a bombed tower falling (`=5000`: a town at least that many metres off) | `--preset=free:f16 --farblast[=METRES]` |
-| A holed tower brought down onto a building beside it: its holes go with it, it breaks up, it goes into its debris (with `=DIR`, windowed, pictures) | `--preset=cqb:foot --cqbtown=1 --fallshow[=DIR]` |
+| A holed tower brought down onto a building beside it: its holes go with it, it breaks into lengths, it leaves its slabs and its heap, and nothing is shown coming down twice (with `=DIR`, windowed, pictures) | `--preset=cqb:foot --cqbtown=1 --fallshow[=DIR]` |
 | The heap and the slabs a skyscraper leaves, blown away by grenades and missiles (with `=DIR`, windowed, pictures) | `--preset=cqb:foot --cqbtown=1 --rubbletest[=DIR]` |
 | A skyscraper against 140 grenades and a missile (stands), then C4 on its columns (falls); a scaffold coming down with its building | `--preset=cqb:foot --cqbtown=1 --supporttest` |
+| Petrol stations and the launch base: the plan, rounds past a pump and into one, a roof without its columns, a blast at a stop nobody is near, propellant going up, the tower going over | `--jet=foot --preset=ramp --waytest` |
 | What stands in a city's streets seen from 2000 and 700 m, photographed, with what a frame costs (windowed) | `--preset=free:f16 --farprops=DIR` |
 | The underside of a falling tower, photographed as it goes over (windowed) | `--preset=cqb:foot --cqbtown=1 --towershow=DIR` |
 | Parked car and grenades: dented, crippled, burnt out | `--preset=cqb:foot --cqbtown=1 --carstagetest` |
@@ -135,11 +137,12 @@ Useful with any of them:
 | Rounds through a room's furniture, by what it is made of | `--preset=cqb:foot --cqbtown=1 --furntest` |
 | Windows shot out (cars, lorries, upstairs), or gone with the wall they were set in, and none upstairs with a wall or furniture across it | `--preset=cqb:foot --cqbtown=1 --glasstest` |
 | What opening a building up costs as someone walks to it, step by step; `=whole`: built in one go instead -- each building's `[openb]` line must be the same | `--preset=cqb:foot --cqbtown=1 --openbench[=whole]` |
-| Doors in the town's buildings | `--preset=cqb --doortest` |
+| Doors in the town's buildings: opened, barged, shot, blown in, each of the four kinds (`DoorLook`) | `--preset=cqb:foot --cqbtown=1 --doortest` |
 | Ladders left against nothing | `--preset=cqb:foot --ladderfall` |
 | Ruins: rounds through what is left | `--preset=ground:foot --ruintest` |
 | Ruins: nothing hanging in the air | `--preset=ground:foot --hangtest` |
-| Tower crane | `--preset=cqb:foot --cqbtown=N --craneprobe` |
+| A rocket into a scaffold; three at a crane's mast and how soon it lies still; a tower brought down onto one (`--rigshot=DIR`, windowed, for pictures) | `--preset=cqb:foot --cqbtown=1 --rigtest` |
+| Whether a town has its crane | `--preset=cqb:foot --cqbtown=N --craneprobe` |
 | Building sites, photographed | `--preset=cqb:foot --siteshot=DIR` |
 | The street fight end to end (arena, buildings, routes, soldiers) | `--preset=cqb --cqbtest` |
 
@@ -149,15 +152,28 @@ Useful with any of them:
 |---|---|
 | Cover | `--preset=cqb --covertest` |
 | How the men fight: somebody behind something, three in plain view, an empty rifle, an empty pistol, a rifle on the ground, a sentry, a dog | `--preset=cqb:foot --cqbtown=1 --aitest` |
+| What the AI carry: a flashbang and in after it, blinded men, a man in the middle of a fire, a claymore, a mine, C4 on armour, a claymore of theirs shot; a car whose driver is dead | `--preset=cqb:foot --cqbtown=1 --equiptest` (and `--cqbtown=2`) |
+| What he does to himself: falls, walls under a canopy, his own explosives | `--preset=cqb:foot --cqbtown=1 --harmtest` |
+| A medic bag, an ammo box, a beacon, a repair tool: who they see to and who not, a hurt man going to one, a medic putting one down | `--preset=cqb:foot --cqbtown=1 --kittest` |
+| The recon drone: flown, up against a wall, who it sees and who not, his own eyes back, home again, one of theirs, shot down | `--preset=cqb:foot --cqbtown=1 --quadtest` |
+| A flare: how high, how long, two at a time, the AI's at night | `--preset=cqb:foot --cqbtown=1 --flaretest` |
+| The service record: rounds, hits, a kill and its distance, a death, the end of a match, what is kept, wiping it | `--preset=cqb:foot --cqbtown=1 --recordtest` |
+| The AI's killstreaks: what counts towards one, every one of them called in by either side in a fight that is going on, a gunship shot down (every other test runs without them) | `--preset=cqb:foot --cqbtown=1 --teams=16v16 --aistreaktest` |
+| A campaign mission walked through by itself, every wait short and everything cleared as it is asked for (N from 0 to 16) | `--preset=campaign:foot --campaign=N --campaignauto` |
 | Pointing out a place and a man, sending the fire team and calling it back | `--preset=cqb:foot --cqbtown=1 --marktest` |
 | A street fight for points: where the three are, how one changes hands, both sides taking them, the match ending on them | `--preset=cqb:foot --cqbtown=1 --points=6 --pointstest` |
 | Smoke and fire, one of the AI throwing over a wall, one running from a grenade | `--preset=cqb:foot --cqbtown=1 --lobtest` (and `--cqbtown=2`) |
 | The Javelin over the top and straight in, smoke against both, a vehicle's two panels, its radar, an older survival kit (the straight shot at 520 m still fails) | `--preset=free:f16 --javelintest` |
 | Benches in the street | `--preset=cqb --benchtest` |
 | Rifle rested on something | `--preset=cqb:foot --resttest` |
-| Arms rig on every gun | `--preset=cqb:foot --rigtest` |
+| Arms rig on every gun | `--preset=cqb:foot --armstest` |
 | Hitboxes | `--preset=cqb:foot --hitboxtest` |
 | Ragdoll | `--preset=cqb:foot --dolltest` (`--dollshot=DIR`) |
+| Rounds and blasts into somebody lying dead: how much they move him, how soon he is still again | `--preset=cqb:foot --cqbtown=1 --ragshot` |
+| Cars, bodies and boxes put on top of the dead: nobody is thrown up | `--preset=cqb:foot --cqbtown=1 --ragpop` |
+| A dozen men killed every way, four of them upstairs, then shot into and blown about: no limb whirls, none goes into the floor, all come to rest | `--preset=cqb:foot --cqbtown=1 --ragstress` |
+| What comes off a man | `--preset=cqb:foot --gibtest` |
+| Run over | `--jet=veh:car_saloon --preset=free --runovertest` |
 | Dying to a heavy round | `--preset=cqb:foot --cqbdie` (windowed) |
 | Kill feed through walls | `--preset=cqb --feedtest` |
 | Mortar | `--preset=cqb:foot --mortartest` |
@@ -167,7 +183,9 @@ Useful with any of them:
 | Slow motion | `--preset=cqb:foot --slowtest` |
 | Scope sharpness | `--preset=cqb:foot --scopesharp` (windowed) |
 | Prone with a scope | `--preset=cqb:foot --pronescope=DIR` (windowed) |
-| First-person arms | `--preset=cqb:foot --fparms=DIR` (windowed) |
+| First-person arms; the revolver throws out what was fired and no more; his own insides not before his eyes | `--preset=cqb:foot --cqbtown=1 --fparms=DIR` (pictures too, windowed) |
+| The MGL: a tube a shot, the fired cases and no others out, loading broken off, put away half loaded and taken up again | `--preset=cqb:foot --cqbtown=1 --mgltest=DIR` (pictures too, windowed) |
+| How he carries his weight, stepping aside and stopping, and takes a knock | `res://scenes/body_lab.tscn -- --bodylab=DIR` (pictures too, windowed) |
 | Guns, photographed | `--preset=cqb:foot --gunshots=DIR` (windowed) |
 | Bodies at range | `--preset=cqb:foot --farbody=DIR` (windowed) |
 | Air drop | `--preset=cqb:foot --droptest` |

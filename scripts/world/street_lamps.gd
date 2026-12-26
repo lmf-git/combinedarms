@@ -62,13 +62,20 @@ void vertex() {
 void fragment() {
 	float r = length(UV - 0.5) * 2.0;
 	float a = pow(clamp(1.0 - r, 0.0, 1.0), 1.8);
-	ALBEDO = colour * a * 0.55 * city_night * far_k * COLOR.r;
+	// (the green of its colour: how white this one is)
+	ALBEDO = mix(colour, vec3(0.92, 0.97, 1.0), COLOR.g) * a * 0.55 * city_night * far_k * COLOR.r;
 }
 """
 
-func setup(xforms: Array) -> void:
+## The first of them that is no street lamp but a light under a roof: white, and
+## with no lantern of its own to be drawn (`WaySet`).
+var _white_from := 1 << 30
+const WHITE := Color(0.92, 0.97, 1.0)
+
+func setup(xforms: Array, white_from := 1 << 30) -> void:
 	name = "StreetLamps"
 	_xf = xforms
+	_white_from = white_from
 	_pos = PackedVector3Array()
 	for i in xforms.size():
 		var p: Vector3 = (xforms[i] as Transform3D) * LANTERN
@@ -105,11 +112,11 @@ func setup(xforms: Array) -> void:
 	mp.instance_count = xforms.size()
 	for i in xforms.size():
 		var xf: Transform3D = xforms[i]
-		mm.set_instance_transform(i, Transform3D(xf.basis, _pos[i]))
+		mm.set_instance_transform(i, Transform3D(xf.basis if i < white_from else Basis().scaled(Vector3.ONE * 0.001), _pos[i]))
 		var foot: Vector3 = xf * Vector3(0, 0, -0.95)
 		foot.y = xf.origin.y + 0.12
 		mp.set_instance_transform(i, Transform3D(Basis(), Vector3(_pos[i].x, foot.y, _pos[i].z)))
-		mp.set_instance_color(i, Color.WHITE)
+		mp.set_instance_color(i, Color(1.0, 0.0 if i < white_from else 1.0, 0.0))
 	_glow = _instances(mm)
 	_pools = _instances(mp)
 
@@ -227,6 +234,7 @@ func _light(which: Array) -> void:
 		var i: int = which[k]
 		l.visible = true
 		l.light_energy = 5.0 * night
+		l.light_color = LIGHT_COLOUR if i < _white_from else WHITE
 		l.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), _pos[i] - Vector3(0, 0.05, 0))
 
 ## What the lamps lit just now come to on a cloud of dust or smoke `r` across about

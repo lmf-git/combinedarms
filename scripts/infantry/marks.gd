@@ -34,6 +34,8 @@ const REACH := 5000.0
 const AT_FEET := 5.0
 ## The most of theirs marked at a time: past that the oldest goes.
 const FOES := 8
+## And so many more that something up in the air has seen (`seen`).
+const FROM_ABOVE := 16
 
 class Mark:
 	var kind := 0
@@ -47,6 +49,8 @@ class Mark:
 		get:
 			return on if is_instance_valid(on) else null
 	var over := 0.0
+	## Something of ours in the air has seen it, and nobody has pointed at it.
+	var above := false
 
 	func where() -> Vector3:
 		var o: Node3D = on
@@ -217,6 +221,20 @@ static func take(kind: int, at: Vector3, by: int, team: int, foe: Node3D = null)
 				Sim.report("%smarked — %s" % [name_of, way_to(at)], Sim.Ev.INFO)
 	return true
 
+## One of theirs that a drone of ours can see from where it is (`Quadcopter`), flown by `by`: marked
+## for as long as it does and `secs` more, and nobody has to be told.
+static func seen(n: Node3D, secs: float, by: int) -> void:
+	var others := 0
+	for m in all:
+		if m.kind == FOE and m.on == n:
+			m.left = maxf(m.left, secs)
+			return
+		others += int(m.above)
+	if others >= FROM_ABOVE:
+		return
+	_put(FOE, n.global_position, by, n, true)
+	all[-1].left = secs
+
 static func nobody(by: int) -> bool:
 	if by == me():
 		Sim.report("you have no men to send", Sim.Ev.INFO)
@@ -227,13 +245,14 @@ static func _match() -> CqbMatch:
 	var cq: Variant = world.get("cqb") if world != null else null
 	return cq if is_instance_valid(cq) and cq is CqbMatch else null
 
-static func _put(kind: int, at: Vector3, by: int, foe: Node3D) -> void:
+static func _put(kind: int, at: Vector3, by: int, foe: Node3D, above := false) -> void:
 	var foes := 0
 	for i in range(all.size() - 1, -1, -1):
 		var o: Mark = all[i]
 		if kind == FOE:
-			foes += 1 if o.kind == FOE else 0
-			if o.kind == FOE and (o.on == foe or foes >= FOES):
+			# (what a drone sees does not push out what somebody has pointed at)
+			foes += 1 if o.kind == FOE and not o.above and not above else 0
+			if o.kind == FOE and (o.on == foe or (foes >= FOES and not o.above)):
 				all.remove_at(i)
 		elif o.kind == kind and o.by == by:
 			all.remove_at(i)
@@ -243,8 +262,10 @@ static func _put(kind: int, at: Vector3, by: int, foe: Node3D) -> void:
 	var m := Mark.new()
 	m.kind = kind
 	m.by = by
-	m.who = "" if by == me() else Sim.net.name_of(by)
+	# (0: it was not anybody, but something of ours up in the air)
+	m.who = "" if by == me() or by == 0 else Sim.net.name_of(by)
 	m.left = LASTS[kind]
+	m.above = above
 	m.at = at
 	if kind == FOE:
 		m.on = foe

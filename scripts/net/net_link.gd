@@ -305,6 +305,9 @@ func _notification(what: int) -> void:
 		get_tree().quit()
 	elif what == NOTIFICATION_PREDELETE or what == NOTIFICATION_EXIT_TREE:
 		shutdown()
+	# (the match he was in when he closed the game is one that he left)
+	if what == NOTIFICATION_EXIT_TREE:
+		ServiceRecord.leave()
 
 ## Hand back the port and the router mapping. Safe to call more than once.
 func shutdown() -> void:
@@ -1196,6 +1199,7 @@ func net_vehicle(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, turret: f
 		barrel: float, flags: int = 1) -> void:
 	if id == my_id:
 		return                 # our own, passed back to us by the host
+	# (bits: 0 in one piece, 1 in the starship's hold, 2 nobody alive to drive it, 8-15 its strength)
 	var t: Tank = live(veh_ghosts, id) as Tank
 	if t == null or not is_instance_valid(t):
 		t = Tank.new()
@@ -1229,6 +1233,8 @@ func net_vehicle(id: int, pos: Vector3, rot: Quaternion, vel: Vector3, turret: f
 	# one screen simply stopped moving on every other one, intact and upright.
 	if (flags & 1) == 0 and bool(t.alive):
 		t.apply_damage(1.0e6)          # turret off, burning, the same as at home
+	elif (flags >> 8) & 255 > 0:
+		t.net_state(float((flags >> 8) & 255) / 255.0, (flags & 4) != 0)
 	if is_host:
 		_relay(&"net_vehicle", [id, pos, rot, vel, turret, barrel, flags],
 			Vector3.INF if in_ship else pos, interest_r, id)
@@ -1246,15 +1252,82 @@ func net_fire(id: int, weapon: String, origin: Vector3, basis_q: Quaternion, vel
 		rpc("net_fire", id, weapon, origin, basis_q, vel)
 
 @rpc("any_peer", "call_remote", "reliable")
-func net_hit(target_id: int, amount: float) -> void:
+func net_hit(target_id: int, amount: float, ground := false, cause := "", by := "", by_id := 0,
+		seat := -1) -> void:
 	if target_id == my_id:
-		var p = world.get("player") if world else null
-		if p and is_instance_valid(p) and p.has_method("take_hit"):
-			p.take_hit(amount)
+		# What he is driving, if that is what was hit. It was always the aircraft that was asked,
+		# and with none about, or his own parked out of the way of a street fight, nothing that a
+		# player did to another's vehicle was ever felt.
+		var p: Variant = world.get("tank" if ground else "player") if world else null
+		if is_instance_valid(p) and (p as Node).has_method("take_hit"):
+			_struck(p, amount, cause, by, by_id, seat)
 		return
 	# not ours to apply: pass it along to the peer that owns that aircraft
 	if is_host:
-		rpc_id(target_id, "net_hit", target_id, amount)
+		rpc_id(target_id, "net_hit", target_id, amount, ground, cause, by, by_id, seat)
+
+## What this machine's player is in was hit on another machine: with what, by whom there, whose kill it
+## is if this is the end of it (`_whose`), and which of the crew, if it was one of them. Less than
+## nothing is a repair tool.
+func _struck(what: Node, amount: float, cause: String, by: String, by_id: int, seat: int) -> void:
+	if amount < 0.0:
+		if what is Tank:
+			(what as Tank).mend(-amount)
+		return
+	what.set("last_by", null)
+	what.set_meta(&"net_by", [by, by_id])
+	var was: String = KillFeed.cause
+	KillFeed.cause = cause
+	what.set("last_cause", cause)
+	if seat >= 0 and what is Tank:
+		(what as Tank).hit_crew(seat, (what as Tank).global_position + Vector3(0.0, 1.2, 0.0))
+	else:
+		what.call("take_hit", amount)
+	KillFeed.cause = was
+
+## Who on this machine did something to another player, as it is told: his name, and the number of the
+## player whose kill it will be -- 0 for one of the host's own men.
+func _whose(from: Node) -> Array:
+	var by: Node = Killstreaks.whose(from)
+	if by == null or world == null:
+		return ["", 0]
+	if by is StreakHand and (by as StreakHand).peer > 0:
+		return [name_of((by as StreakHand).peer), (by as StreakHand).peer]
+	var fight: Variant = world.get("cqb")
+	if by == world.get("walker") or by == world.get("tank") or by == world.get("player") \
+			or (is_instance_valid(fight) and (fight as CqbMatch).streaks.is_his(by)):
+		return [name_of(my_id), my_id]
+	return [KillFeed.name_of(by), 0]
+
+## What this machine's player was in has been knocked out, or shot down: told to the others, and whoever
+## did it on another machine has his kill.
+func _mine_lost(what: Node) -> void:
+	if not active or world == null or (what != world.get("tank") and what != world.get("player")):
+		return
+	var by: String = KillFeed.had_by(what)
+	var by_id: int = int((what.get_meta(&"net_by") as Array)[1]) if what.has_meta(&"net_by") else 0
+	var fight: bool = is_instance_valid(world.get("cqb"))
+	# (run off the road, or left to come down by itself: nobody's, and nothing to tell)
+	if not fight and by == "":
+		return
+	var victim: String = "aircraft" if what is Aircraft else String(what.call("display_name"))
+	var cause := String(what.get("last_cause"))
+	if not fight:
+		Sim.kill(by, 1, victim, 0, cause)
+	if is_host and fight:
+		_credit(by_id, victim, false, 300)   # (the match has written the line: `CqbMatch.vehicle_down`)
+	else:
+		report_down(victim, by, cause, false, by_id, 300)
+
+## A player's kill of another player, or of what he was in: for his streaks and his score, on the machine
+## he is playing on.
+func _credit(by_id: int, victim: String, head: bool, worth := 0) -> void:
+	if not is_host or by_id <= 0:
+		return
+	if by_id == my_id:
+		units.credited(victim, head, worth)
+	else:
+		units.credit_kill(by_id, victim, head, worth)
 
 ## A client wants a tanker: the host's to put up, where his aircraft is.
 func ask_tanker() -> void:
@@ -1303,6 +1376,7 @@ func _publish_ground() -> void:
 	var slots := PackedInt32Array()
 	var pos := PackedVector3Array()
 	var rot := PackedFloat32Array()
+	var left := PackedByteArray()
 	for z in world.get_tree().get_nodes_in_group("zones"):
 		if not is_instance_valid(z):
 			continue
@@ -1317,12 +1391,13 @@ func _publish_ground() -> void:
 			rot.append(a.rotation.y)
 			rot.append(a.turret_yaw)
 			rot.append(a.turret_pitch)
+			left.append(clampi(ceili(a.health / a.full_health() * 255.0), 0, 255))
 	if labels.size() > 0:
-		rpc("net_ground", labels, slots, pos, rot)
+		rpc("net_ground", labels, slots, pos, rot, left)
 
 @rpc("authority", "call_remote", "unreliable_ordered")
 func net_ground(labels: PackedStringArray, slots: PackedInt32Array,
-		pos: PackedVector3Array, rot: PackedFloat32Array) -> void:
+		pos: PackedVector3Array, rot: PackedFloat32Array, left := PackedByteArray()) -> void:
 	if is_host or world == null:
 		return
 	for z in world.get_tree().get_nodes_in_group("zones"):
@@ -1351,9 +1426,11 @@ func net_ground(labels: PackedStringArray, slots: PackedInt32Array,
 			a.set_meta("gnd_rot", rot[i * 3])
 			a.turret_yaw = rot[i * 3 + 1]
 			a.turret_pitch = rot[i * 3 + 2]
+			if i < left.size() and left[i] > 0:
+				(a as Tank).net_state(float(left[i]) / 255.0, false)
 
 ## Damage that landed on a vehicle or structure somebody else owns.
-func report_ground_damage(n: Node, amount: float) -> void:
+func report_ground_damage(n: Node, amount: float, from: Node = null, seat := -1) -> void:
 	if not active:
 		return
 	if n.has_meta("zone_asset"):
@@ -1365,7 +1442,9 @@ func report_ground_damage(n: Node, amount: float) -> void:
 		return
 	if n.has_meta("net_id"):
 		var pid := int(n.get_meta("net_id"))
-		rpc_id(1, "net_hit", pid, amount)
+		var who: Array = _whose(from)
+		rpc_id(pid if is_host else 1, "net_hit", pid, amount, true, KillFeed.weapon_of(from),
+			who[0], who[1], seat)
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_asset_hit(zone_label: String, idx: int, amount: float) -> void:
@@ -1390,7 +1469,7 @@ func zone_asset(label: String, idx: int) -> Node3D:
 ## Damage that landed on a ghost. A ghost is a picture of somebody else's
 ## aircraft, so it cannot decide whether it just died: the hit goes to whoever
 ## is simulating the real one and comes back as replicated state.
-func report_damage(g: Node, amount: float) -> void:
+func report_damage(g: Node, amount: float, from: Node = null) -> void:
 	if not active:
 		return
 	if g.has_meta("net_ai"):
@@ -1404,10 +1483,8 @@ func report_damage(g: Node, amount: float) -> void:
 		return
 	if g.has_meta("net_id"):
 		var pid := int(g.get_meta("net_id"))
-		if is_host:
-			rpc_id(pid, "net_hit", pid, amount)
-		else:
-			rpc_id(1, "net_hit", pid, amount)
+		var who: Array = _whose(from)
+		rpc_id(pid if is_host else 1, "net_hit", pid, amount, false, KillFeed.weapon_of(from), who[0], who[1])
 
 # --------------------------------------------------------------------------
 func _physics_process(delta: float) -> void:
@@ -1582,9 +1659,12 @@ func _send(_delta: float) -> void:
 	var tk = world.get("tank")
 	if tk != null and is_instance_valid(tk):
 		launches.watch(tk)
+		if not (tk as Tank).died.is_connected(_mine_lost):
+			(tk as Tank).died.connect(_mine_lost)
 		var txf: Transform3D = tk.global_transform
 		var tvel: Vector3 = tk.linear_velocity
-		var tfl: int = 1 if tk.alive else 0
+		var tfl: int = (1 if tk.alive else 0) | (4 if tk.crew_dead else 0) \
+			| (clampi(ceili(tk.health / tk.full_health() * 255.0), 0, 255) << 8)
 		if tk.hold != null and is_instance_valid(tk.hold) and tk.hold_owner is Starship:
 			txf = (tk.hold as Node3D).global_transform.affine_inverse() * txf
 			tvel = Vector3.ZERO
@@ -1652,6 +1732,8 @@ func _send_jet(p: Aircraft) -> void:
 		_left_say = 0
 		# (taken away whole, there is nothing to say: only `died` is lost)
 		p.died.connect(func(_who: Node) -> void: _left_say = LEFT_SAY)
+		if not p.died.is_connected(_mine_lost):
+			p.died.connect(_mine_lost)
 	_left_at = p.global_transform
 	_left_flag = NET_LEFT if p.abandoned else 0
 	var flags := 0
@@ -1707,9 +1789,8 @@ func _ease_ghost(g: Node3D, delta: float, rate: float) -> void:
 		if h == null:
 			return
 		var at := Transform3D(Basis(g.get_meta("target_rot") as Quaternion), g.get_meta("target_pos") as Vector3)
-		var was: Variant = g.get_meta("net_at", null)
-		if was != null:
-			at = (was as Transform3D).interpolate_with(at, clampf(delta * rate, 0.0, 1.0))
+		if g.has_meta("net_at"):
+			at = (g.get_meta("net_at") as Transform3D).interpolate_with(at, clampf(delta * rate, 0.0, 1.0))
 		g.set_meta("net_at", at)
 		g.global_transform = h.global_transform * at
 		return
@@ -2007,7 +2088,8 @@ func announce_match(mission: String) -> void:
 ## town the street fight is in, how many a side and the kill goal.
 func match_settings() -> Dictionary:
 	return {"town": CqbMatch.town, "us": CqbMatch.size_us, "them": CqbMatch.size_them,
-		"goal": CqbMatch.kill_goal, "points": CqbMatch.by_points, "to": CqbMatch.point_goal}
+		"goal": CqbMatch.kill_goal, "points": CqbMatch.by_points, "to": CqbMatch.point_goal,
+		"ai_streaks": CqbMatch.ai_streaks}
 
 @rpc("authority", "call_remote", "reliable")
 func net_match(mission: String, gen: int, cfg: Dictionary) -> void:
@@ -2023,6 +2105,7 @@ func net_match(mission: String, gen: int, cfg: Dictionary) -> void:
 	CqbMatch.kill_goal = int(cfg.get("goal", CqbMatch.kill_goal))
 	CqbMatch.by_points = bool(cfg.get("points", false))
 	CqbMatch.point_goal = int(cfg.get("to", CqbMatch.point_goal))
+	CqbMatch.ai_streaks = bool(cfg.get("ai_streaks", true))
 	Sim.report("host started %s" % mission, Sim.Ev.INFO)
 	world.session.start_from_host.call_deferred(mission)
 
@@ -2053,6 +2136,7 @@ func net_resync() -> void:
 	if is_host:
 		units.resend()
 		_ai_seen.clear()
+		launches.tell_charges(multiplayer.get_remote_sender_id())
 		var ev: Array = CarWreck.events()
 		if not ev.is_empty():
 			rpc_id(multiplayer.get_remote_sender_id(), "net_damage", my_id, ev)
@@ -2097,7 +2181,7 @@ func broadcast_feed(k: String, kt: int, v: String, vt: int, w: String, head: boo
 
 @rpc("authority", "call_remote", "reliable")
 func net_feed(k: String, kt: int, v: String, vt: int, w: String, head: bool) -> void:
-	Sim.kill(k, lt(kt), v, lt(vt), w, head)
+	Sim.kill("YOU" if k != "" and k == name_of(my_id) else k, lt(kt), v, lt(vt), w, head)
 
 # ---------------------------------------------------- players on foot, as men
 ## Damage that landed on somebody else's man on foot: it goes to his machine.
@@ -2105,47 +2189,63 @@ func report_man_hit(peer: int, amount: float, cause: String, head: bool,
 		from: Node = null) -> void:
 	if not active:
 		return
-	var by := KillFeed.name_of(from) if from != null and is_instance_valid(from) else ""
+	var who: Array = _whose(from if is_instance_valid(from) else null)
 	if peer == my_id:
-		net_man_hit(peer, amount, cause, head, by)
-	elif is_host:
-		rpc_id(peer, "net_man_hit", peer, amount, cause, head, by)
+		net_man_hit(peer, amount, cause, head, who[0], who[1])
 	else:
-		rpc_id(1, "net_man_hit", peer, amount, cause, head, by)
+		rpc_id(peer if is_host else 1, "net_man_hit", peer, amount, cause, head, who[0], who[1])
 
 @rpc("any_peer", "call_remote", "reliable")
-func net_man_hit(peer: int, amount: float, cause: String, head: bool, by: String) -> void:
+func net_man_hit(peer: int, amount: float, cause: String, head: bool, by: String, by_id := 0) -> void:
 	if world == null:
 		return
 	if peer != my_id:
 		if is_host:
-			rpc_id(peer, "net_man_hit", peer, amount, cause, head, by)
+			rpc_id(peer, "net_man_hit", peer, amount, cause, head, by, by_id)
 		return
 	var w = world.get("walker")
 	if w == null or not is_instance_valid(w) or not world.get("on_foot") or w.dead:
 		return
 	w._last_head = head
+	# (and not whoever hit him here before that)
 	w.set_meta("net_by", by)
+	w.set_meta("net_by_id", by_id)
+	w.last_attacker = null
+	# (said before it lands: the one that kills him is told of as he falls, and every man shot by another
+	# player had been killed by an "explosion")
+	var was: String = KillFeed.cause
+	KillFeed.cause = cause
 	w.take_hit(amount, null)
-	w.last_cause = cause
+	KillFeed.cause = was
 
 ## A player on this machine went down in a street fight. The host counts it.
-func report_down(victim: String, killer: String, cause: String, head := false) -> void:
+## `by_id` is the player on another machine who did it, if it was one, and `worth` what a vehicle is
+## worth to him over and above a man (`CqbMatch.vehicle_down`).
+func report_down(victim: String, killer: String, cause: String, head := false, by_id := 0,
+		worth := 0) -> void:
 	if not active:
 		return
 	if is_host:
-		net_down(victim, killer, cause, head, side)
+		_down(0, victim, killer, cause, head, side, by_id, worth)
 	else:
-		rpc_id(1, "net_down", victim, killer, cause, head, side)
+		rpc_id(1, "net_down", victim, killer, cause, head, side, by_id, worth)
 
 @rpc("any_peer", "call_remote", "reliable")
-func net_down(victim: String, killer: String, cause: String, head: bool, vside := 0) -> void:
+func net_down(victim: String, killer: String, cause: String, head: bool, vside := 0, by_id := 0,
+		worth := 0) -> void:
+	_down(multiplayer.get_remote_sender_id(), victim, killer, cause, head, vside, by_id, worth)
+
+## `sender`: who says so, 0 for this machine. Handed on, not asked for here: the host is killed by
+## something another player's machine tells him, and while that is being dealt with it is the other who
+## is "the sender" -- his death counted twice, and the one who had done it was never told.
+func _down(sender: int, victim: String, killer: String, cause: String, head: bool, vside: int,
+		by_id: int, worth: int) -> void:
 	if not is_host or world == null:
 		return
-	var sender := multiplayer.get_remote_sender_id()
 	var fight = world.get("cqb")
 	if fight != null and is_instance_valid(fight) and sender != 0:
 		fight.remote_down(vside)
 	if sender != 0:
-		Sim.kill(killer, 1 - vside, victim, vside, cause, head)
+		Sim.kill("YOU" if by_id == my_id else killer, 1 - vside, victim, vside, cause, head)
 	broadcast_feed(killer, 1 - vside, victim, vside, cause, head, sender)
+	_credit(by_id, victim, head, worth)

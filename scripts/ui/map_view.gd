@@ -1212,6 +1212,7 @@ func _draw() -> void:
 			draw_arc(p, maxf(float(t["r"]) * ppm, 3.0), 0, TAU, 24, col, 1.2)
 			_label(p + Vector2(6, -6), String(t["name"]),
 				Color(col.r, col.g, col.b, 1.0))
+		_draw_wayside(sc, org, ppm, vp)
 
 	# Everyone in the session, by callsign.
 	#
@@ -1571,6 +1572,40 @@ func draw_autoland(proj: Callable, vp: Vector2) -> void:
 ## middle of it, or beside one too small to hold it.
 func letter_in(wide: float) -> Vector2:
 	return Vector2(-4.5, 5.0) if wide > 11.0 else Vector2(wide + 3.0, 5.0)
+
+## The launch base, and close enough in for them to be told apart the petrol
+## stations and service areas along the roads (`Wayside`).
+func _draw_wayside(sc: Scenery, org: Vector2, ppm: float, vp: Vector2) -> void:
+	var view := Rect2(Vector2.ZERO, vp).grow(20.0)
+	var w: Wayside = sc.wayside
+	if ppm > 0.02:
+		for s: Dictionary in w.stops:
+			var p := _w2s(Wayside.stop_at(s, 0.0, float(Wayside.plot(s)["out"])), org, ppm)
+			if not view.has_point(p):
+				continue
+			var big: bool = s["big"]
+			var half: float = 4.5 if big else 3.2
+			draw_rect(Rect2(p - Vector2.ONE * half, Vector2.ONE * half * 2.0), Color(0.05, 0.07, 0.09, 0.9))
+			draw_rect(Rect2(p - Vector2.ONE * half, Vector2.ONE * half * 2.0), Color(1.0, 0.80, 0.30, 0.95), false, 1.4)
+			if ppm > 0.05:
+				_label(p + Vector2(8, 4), "%s services" % String(s["name"]) if big else "Fuel", Color(1.0, 0.84, 0.45), 12)
+	if w.base.is_empty():
+		return
+	var c := _w2s(w.base["c"], org, ppm)
+	if not view.has_point(c):
+		return
+	var col := Color(0.62, 0.90, 1.0, 0.9)
+	# as big as its fence is, and never less than a mark that can be seen
+	var f: Vector2 = Wayside.FENCE
+	if f.x * ppm > 9.0:
+		var ring := PackedVector2Array()
+		for q: Vector2 in [Vector2(-f.x, -f.y), Vector2(f.x, -f.y), Vector2(f.x, f.y), Vector2(-f.x, f.y), Vector2(-f.x, -f.y)]:
+			ring.append(_w2s(w.base_at(q.x, q.y), org, ppm))
+		draw_polyline(ring, col, 1.4)
+	else:
+		draw_polyline(PackedVector2Array([c + Vector2(0, -7), c + Vector2(4, 0), c + Vector2(4, 6), c + Vector2(-4, 6),
+			c + Vector2(-4, 0), c + Vector2(0, -7)]), col, 1.5)
+	_label(c + Vector2(maxf(f.x * ppm, 6.0) + 4.0, -6.0), "Launch base", Color(col.r, col.g, col.b, 1.0))
 
 func _label(at: Vector2, t: String, col: Color, pt := 13) -> void:
 	draw_string(_font, at, t, HORIZONTAL_ALIGNMENT_LEFT, -1, pt, col)

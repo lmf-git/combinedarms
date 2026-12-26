@@ -54,6 +54,11 @@ func _ready() -> void:
 	m.albedo_color = Color(0.7, 0.75, 0.8, 0.22)
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
 	m.billboard_keep_scale = true
+	m.render_priority = Puffs.OVER
+	# (a drop a hand's breadth from the lens was a white bar down the picture)
+	m.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA
+	m.distance_fade_min_distance = 0.4
+	m.distance_fade_max_distance = 2.0
 	q.material = m
 	_rain.draw_pass_1 = q
 	_rain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

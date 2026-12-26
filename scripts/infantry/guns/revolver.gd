@@ -13,13 +13,25 @@ extends RefCounted
 ## spur, the latch, and a rubber grip with finger grooves.
 
 ## The cylinder: its axis, its radius, where it starts and ends, and the
-## circle its chambers are on (`GunModel._rounds_in_cylinder`).
+## circle its chambers are on (`Chambers`).
 const BORE_Y := 0.014
 const CH_R := 0.0125
 const CYL_Y := BORE_Y - CH_R
 const CYL_R := 0.019
 const CYL_REAR := 0.012
 const CYL_FRONT := -0.046
+## Its back, a hair in front of the recoil shield; and how far behind that the
+## heads of the rounds stand, their rims lying on it.
+const CYL_BACK := CYL_REAR - 0.0014
+const HEADS := 0.0012
+## A chamber, a tenth of a millimetre wider than a .357's case all round.
+const CHAMBER := 0.00575
+## The flutes between them: how deep, how far to either side of the middle of
+## one it goes, and where it begins to come in and has its whole depth.
+const FLUTE := 0.0042
+const FLUTE_HALF := deg_to_rad(11.0)
+const FLUTE_FROM := -0.0094
+const FLUTE_FULL := -0.0184
 ## The crane's hinge, along the bore below and left of the cylinder.
 const HINGE := Vector3(-0.007, CYL_Y - 0.021, 0.0)
 
@@ -84,13 +96,11 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	var cy := k.at("cylinder")
 	var cc := Vector3(0, CYL_Y, (CYL_REAR + CYL_FRONT) * 0.5)
 	k.pivots["cylinder"] = cc
-	k.pivots["chambers"] = [CH_R, CYL_REAR - 0.0005 - cc.z]
-	GunModel.tube(cy, CYL_R - 0.0035, CYL_R - 0.0035, CYL_REAR, CYL_FRONT, Vector3(0, CYL_Y, 0), 16)
-	for i in 6:
-		var a: float = PI * 0.5 + TAU * float(i) / 6.0
-		var at := Vector3(cos(a) * CH_R, CYL_Y + sin(a) * CH_R, 0)
-		GunModel.tube(cy, CYL_R - CH_R, CYL_R - CH_R, CYL_REAR, CYL_FRONT + 0.003, at, 10)
-		GunModel.tube(cy, CYL_R - CH_R, (CYL_R - CH_R) * 0.8, CYL_FRONT + 0.003, CYL_FRONT, at, 10)
+	k.pivots["chambers"] = [CH_R, CYL_BACK + HEADS - cc.z]
+	if GunModel._rec_on:
+		GunModel.tube(cy, CYL_R, CYL_R, CYL_REAR, CYL_FRONT, Vector3(0, CYL_Y, 0), 16)
+	else:
+		_bored(cy, k.at("bores"))
 	GunModel.tube(cy, 0.0028, 0.0028, CYL_FRONT, zb0 - 0.004, Vector3(0, CYL_Y, 0), 8)
 	# ---- the hammer, on its pin, its spur checkered
 	var hm := k.at("hammer")
@@ -112,3 +122,109 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 		var c: Vector2 = hold + ax * (-0.010 + float(i) * 0.016) + fw * (float(gd[0]) * 0.92)
 		GunModel.blk(f, Vector3(float(gd[1]) * 1.85, 0.0062, 0.0062), Vector3(0, c.y, c.x))
 	HandgunModel.hand_dot(k, g)
+
+## The cylinder as it is cut: six chambers bored right through it from end to
+## end, so that the rounds go in and what is left of them comes out; round at
+## the back, where the stop has to have something to run on, and fluted between
+## the chambers from there on; its front edge taken off. It was a bar with six
+## more bars let into the sides of it, and nothing for a round to go into: swung
+## out to load, there were cartridges standing in solid steel. `dark` is the
+## inside of the chambers.
+static func _bored(st: SurfaceTool, dark: SurfaceTool) -> void:
+	GunModel._touched[st] = true
+	GunModel._touched[dark] = true
+	# one sixth of it, a chamber in the middle: the angles at which it is cut,
+	# closer together where the edge of the hole turns
+	var edge: float = asin(CHAMBER / CH_R)
+	var cut := PackedFloat32Array([-PI / 6.0])
+	for j in range(-6, 7):
+		cut.append(asin(sin(edge) * sin(PI * float(j) / 12.0)))
+	cut.append(PI / 6.0)
+	# along it: [where, how much is off its radius, how much of the flute]
+	var along := [[CYL_BACK, 0.0005, 0.0], [CYL_BACK - 0.0005, 0.0, 0.0]]
+	for j in 5:
+		var u: float = float(j) / 4.0
+		along.append([lerpf(FLUTE_FROM, FLUTE_FULL, u), 0.0, sqrt(1.0 - (1.0 - u) * (1.0 - u))])
+	along.append([CYL_FRONT + 0.0020, 0.0, 1.0])
+	along.append([CYL_FRONT, 0.0014, 1.0])
+	for i in 6:
+		var mid: float = PI * 0.5 + TAU * float(i) / 6.0
+		for j in cut.size() - 1:
+			var a0: float = cut[j]
+			var a1: float = cut[j + 1]
+			var ways := [mid + a0, mid + a1]
+			var out: Vector3 = _round(1.0, (float(ways[0]) + float(ways[1])) * 0.5, 0.0) - Vector3(0, CYL_Y, 0)
+			# the outside of it
+			for s in along.size() - 1:
+				var z0: Array = along[s]
+				var z1: Array = along[s + 1]
+				var p00: Vector3 = _round(_rim(a0, z0), ways[0], z0[0])
+				var p01: Vector3 = _round(_rim(a1, z0), ways[1], z0[0])
+				var p10: Vector3 = _round(_rim(a0, z1), ways[0], z1[0])
+				var p11: Vector3 = _round(_rim(a1, z1), ways[1], z1[0])
+				_tri(st, p00, p01, p11, out)
+				_tri(st, p00, p11, p10, out)
+			# its two ends, but for the hole in them
+			var holed: bool = j > 0 and j < cut.size() - 2
+			for e in [along[0], along[-1]]:
+				var z: float = e[0]
+				var face := Vector3(0, 0, signf(z - (CYL_BACK + CYL_FRONT) * 0.5))
+				var hub := Vector3(0, CYL_Y, z)
+				var r0: Vector2 = _hole(a0)
+				var r1: Vector2 = _hole(a1)
+				if not holed:
+					_tri(st, hub, _round(_rim(a0, e), ways[0], z), _round(_rim(a1, e), ways[1], z), face)
+					continue
+				_tri(st, hub, _round(r0.x, ways[0], z), _round(r1.x, ways[1], z), face)
+				_tri(st, _round(r0.y, ways[0], z), _round(_rim(a0, e), ways[0], z), _round(_rim(a1, e), ways[1], z), face)
+				_tri(st, _round(r0.y, ways[0], z), _round(_rim(a1, e), ways[1], z), _round(r1.y, ways[1], z), face)
+			if not holed:
+				continue
+			# and the chamber's wall, near side and far
+			var axis: Vector3 = _round(CH_R, mid, 0.0)
+			for far: bool in [false, true]:
+				var q0: Vector2 = _hole(a0)
+				var q1: Vector2 = _hole(a1)
+				var b0: Vector3 = _round(q0.y if far else q0.x, ways[0], CYL_BACK)
+				var b1: Vector3 = _round(q1.y if far else q1.x, ways[1], CYL_BACK)
+				var f0 := Vector3(b0.x, b0.y, CYL_FRONT)
+				var f1 := Vector3(b1.x, b1.y, CYL_FRONT)
+				var to_axis: Vector3 = axis - Vector3((b0.x + b1.x) * 0.5, (b0.y + b1.y) * 0.5, 0.0)
+				_tri(dark, b0, b1, f1, to_axis)
+				_tri(dark, b0, f1, f0, to_axis)
+
+## `r` out from the cylinder's axis at angle `a`, at `z`.
+static func _round(r: float, a: float, z: float) -> Vector3:
+	return Vector3(cos(a) * r, CYL_Y + sin(a) * r, z)
+
+## How far out the cylinder goes at `a` from the middle of a chamber, at `at`
+## along it: [where, how much is off, how much of the flute there is].
+static func _rim(a: float, at: Array) -> float:
+	var off: float = absf(PI / 6.0 - absf(a)) / FLUTE_HALF
+	var cut: float = pow(cos(minf(off, 1.0) * PI * 0.5), 2.0)
+	return CYL_R - float(at[1]) - FLUTE * cut * float(at[2])
+
+## Where the line out from the axis at `a` from the middle of a chamber goes
+## into it, and where it comes out.
+static func _hole(a: float) -> Vector2:
+	var s: float = CH_R * sin(a)
+	var h: float = sqrt(maxf(CHAMBER * CHAMBER - s * s, 0.0))
+	return Vector2(CH_R * cos(a) - h, CH_R * cos(a) + h)
+
+## A face of it put down as it is, however small. (`MeshKit.tri` leaves out
+## whatever is under a square millimetre, which is most of this.)
+static func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, n: Vector3) -> void:
+	var raw: Vector3 = (b - a).cross(c - a)
+	if raw.length_squared() < 1e-18:
+		return
+	var flat: Vector3 = raw.normalized()
+	if flat.dot(n) < 0.0:
+		flat = -flat
+	else:
+		# (front faces go round with the clock, seen from outside)
+		var t := b
+		b = c
+		c = t
+	for v: Vector3 in [a, b, c]:
+		st.set_normal(flat)
+		st.add_vertex(v)

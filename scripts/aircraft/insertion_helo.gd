@@ -230,6 +230,7 @@ func _build() -> void:
 	disc_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	disc_m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	disc_m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	disc_m.render_priority = Puffs.OVER
 	var disc := CylinderMesh.new()
 	disc.top_radius = ROTOR_R
 	disc.bottom_radius = ROTOR_R

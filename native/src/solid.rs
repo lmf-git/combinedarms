@@ -15,10 +15,11 @@
 use crate::index::{key, Map};
 use godot::prelude::{Color, Vector2, Vector3};
 use std::cell::{Cell as Slot, RefCell};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{RwLock, RwLockReadGuard};
 
 /// x, foot, z, half across, height, half along, cos and *minus* sin of its yaw.
-const STRIDE: usize = 8;
+pub const STRIDE: usize = 8;
 /// The side of a square the boxes are filed by, metres.
 const CELL: f64 = 24.0;
 /// And of a band of height.
@@ -127,6 +128,8 @@ struct Solid {
 }
 
 static FIELD: RwLock<Option<Solid>> = RwLock::new(None);
+/// How many times any of it has changed.
+static CHANGES: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     /// What the last line met, and how far along it comes out again.
@@ -603,6 +606,13 @@ fn field() -> RwLockReadGuard<'static, Option<Solid>> {
 /// Nothing stands anywhere.
 pub fn clear() {
     *FIELD.write().unwrap_or_else(|e| e.into_inner()) = None;
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A number that is another one when anything standing has changed: for whoever keeps
+/// what he has looked up.
+pub fn changes() -> u32 {
+    CHANGES.load(Ordering::Relaxed)
 }
 
 /// The boxes `ids`, as they are in `ent` and `dead` now. If that is most of what
@@ -610,6 +620,9 @@ pub fn clear() {
 /// which is quicker than finding each where it was.
 pub fn take(ent: &[f32], dead: &[u8], ids: &[i32]) {
     let n = dead.len().min(ent.len() / STRIDE);
+    if !ids.is_empty() {
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
     let mut g = FIELD.write().unwrap_or_else(|e| e.into_inner());
     let f = g.get_or_insert_with(Solid::new);
     if ids.len() * 2 > f.dead.len().max(128) {
@@ -764,6 +777,18 @@ pub fn each_in(lo: Vector2, hi: Vector2, mut look: impl FnMut(i32, [f64; STRIDE]
         let e = &f.ent[id as usize * STRIDE..][..STRIDE];
         look(id, std::array::from_fn(|k| e[k] as f64));
     }
+}
+
+/// Box `id`, as `ent` has it, if it is standing.
+pub fn stands_as(id: u32) -> Option<[f64; STRIDE]> {
+    let held = field();
+    let f = held.as_ref()?;
+    let k = id as usize;
+    if !matches!(f.dead.get(k), Some(&LIVE)) {
+        return None;
+    }
+    let e = f.ent.get(k * STRIDE..(k + 1) * STRIDE)?;
+    Some(std::array::from_fn(|k| e[k] as f64))
 }
 
 /// The boxes standing in a rectangle of ground that are no narrower than `least`

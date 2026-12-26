@@ -51,8 +51,8 @@ var _fov0 := 60.0
 ## Up from the planet being visited, the world's frame.
 var _away_up := Vector3.UP
 
-func setup(at: Vector3, _which := "orbital") -> void:
-	super.setup(at, "starship")
+func setup(at: Vector3, _which := "orbital", lift := 0.0) -> void:
+	super.setup(at, "starship", lift)
 	has_chute = false
 	# on its belly, nose to the east
 	var p: Vector3 = Orbit.pos_of(_s)

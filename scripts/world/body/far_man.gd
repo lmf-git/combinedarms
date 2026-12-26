@@ -139,21 +139,6 @@ func give(n: Node3D) -> void:
 	_gun_mi = null
 	_gun_of = null
 
-## Fallen (`Ragdoll`): each joint to where the limb it was on has got to. `on` is
-## [which of `limbs`, where it sits on it] for each; what was on a limb he no
-## longer has comes to a point inside him.
-func pose_fallen(limbs: Dictionary, on: Array) -> void:
-	var core: Node3D = limbs.get("pelvis", limbs.get("torso"))
-	if core == null or not is_instance_valid(core):
-		return
-	var mid: Vector3 = core.global_position
-	_mi.global_transform = Transform3D(Basis.IDENTITY, mid)
-	var inv := Transform3D(Basis.IDENTITY, -mid)
-	for i in on.size():
-		var b: Variant = limbs.get(on[i][0])
-		RenderingServer.skeleton_bone_set_transform(_skel, i, inv * ((b as Node3D).global_transform * (on[i][1] as Transform3D))
-			if is_instance_valid(b) else Transform3D(Basis.from_scale(Vector3.ONE * 0.0001), Vector3.ZERO))
-
 ## Drawn as this, on `fig`, or not.
 func show(fig: Pilot, yes: bool) -> void:
 	if not yes:

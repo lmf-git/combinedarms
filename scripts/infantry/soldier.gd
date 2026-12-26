@@ -11,7 +11,7 @@ extends Node3D
 
 signal died(who, killer, head)
 
-enum { ROAM, FIGHT, HUNT, COVER, FETCH }
+enum { ROAM, FIGHT, HUNT, COVER, FETCH, LAY, DAZED }
 
 const RUN := 5.6
 const JOG := 4.4
@@ -28,6 +28,10 @@ var team := 0
 var health := 100.0
 ## Vest left, as `Walker.armour`.
 var armour := 0.0
+## In the JUGGERNAUT's suit: it takes four fifths of every hit and not half, and he goes at a
+## walk under it.
+var suited := false
+const SUIT_PACE := 0.62
 var alive := true
 var arena: Node = null
 var callsign := ""
@@ -172,15 +176,82 @@ func suppress(amount: float, from: Vector3) -> void:
 		_seen_at = from
 		_seen_t = 0.8
 
-## Seconds left of not being able to see: a stun grenade went off in front of
-## him. He loses whoever he was shooting at and cannot find anybody else.
+## Seconds left of not being able to see.
 var _blind := 0.0
 
+## The smoke and the glare of a fire he is in: he loses whoever he was on, and does what he
+## was doing without him (`_sense`) -- which is to get out of it (`_out_of_the_fire`).
 func blind(secs: float) -> void:
 	_blind = maxf(_blind, secs)
-	target = null
-	_acquired = 0.0
+	_let_him_go()
+
+## A stun grenade went off in front of him. He lets go of everything -- the man he was on,
+## where he was going, the tube on his shoulder -- and what he does instead is settled
+## there and then, by lot: down on a knee with an arm over his eyes, groping about on his
+## feet, or firing blind at where he last had somebody. (He used to lose his man, and walk
+## on along his route as if nothing had happened to him.)
+enum { DOWN, GROPING, WILD }
+var _reels: int = DOWN
+var _reel_way := Vector3.ZERO
+var _reel_t := 0.0
+
+func dazzle(secs: float) -> void:
+	if ghost or not alive or secs < 0.2:
+		return
+	_blind = maxf(_blind, secs)
+	if state == DAZED:
+		return
+	_let_him_go()
+	_leave_off()
+	if _heavy_aim > 0.0:
+		_heavy_aim = 0.0
+		_heavy_cd = 4.0
+		body.equip(gun)
 	_burst = 0
+	_reload = 0.0
+	var roll := randf()
+	if melee_only or (roll < 0.35 and _may_grope()):
+		_reels = GROPING
+	else:
+		_reels = WILD if roll > 0.72 and _rounds > 0 and _seen_t < 7.0 else DOWN
+	state = DAZED
+	_kneel = _reels == DOWN
+	_reel_t = 0.0
+	_reel_way = Vector3.ZERO
+	_goal = Vector3.INF
+
+## On the ground, where there is room to blunder about in: not up at a window, nor on the
+## deck of a ship.
+func _may_grope() -> bool:
+	return arena.get("decks") == null \
+		and global_position.y - Sim.height_at(global_position.x, global_position.z) < 1.2
+
+## He can see again: wide awake, and after whoever it was if he had somebody.
+func _come_round() -> void:
+	state = HUNT if _seen_t < 7.0 else ROAM
+	_kneel = false
+	_goal = Vector3.INF
+	_alert = 8.0
+	_cd = maxf(_cd, 0.25)
+
+## What his feet do meanwhile: nothing, or a few steps this way and a few that. [which way
+## to go, which way to face]
+func _blunder(delta: float) -> Array:
+	_reel_t -= delta
+	if _reel_t <= 0.0:
+		_reel_t = randf_range(0.4, 0.9)
+		var a: float = randf() * TAU
+		_reel_way = Vector3(cos(a), 0.0, sin(a)) * randf_range(0.3, 1.0)
+	match _reels:
+		GROPING:
+			return [_reel_way, lerp_angle(yaw, atan2(-_reel_way.x, -_reel_way.z), 0.35)]
+		WILD:
+			# backing off from where they were, his barrel wandering about over it
+			var to: Vector3 = _seen_at - global_position
+			var at: float = atan2(-to.x, -to.z) + _reel_way.x * 0.35
+			return [(_reel_way * 0.5 - Vector3(to.x, 0.0, to.z).limit_length(1.0) * 0.5), at]
+	return [Vector3.ZERO, yaw]
+
 ## Seconds since he last fired, near enough: a shot gives a man away.
 var loud := 0.0
 ## What he carries on his back for the things a rifle does nothing to: "law"
@@ -210,6 +281,34 @@ var laser: IrLaser = null
 func _dress() -> void:
 	var u: Array = _uniform()
 	body.build(u[0], u[1], u[2])
+
+## Into the juggernaut's suit, with the gun that goes with it. On another machine's picture of
+## him, only how he looks.
+func suit_up() -> void:
+	suited = true
+	var was: Pilot = body
+	body = Pilot.new()
+	_dress()
+	body.plate()
+	add_child(body)
+	if is_instance_valid(was):
+		was.queue_free()
+	if ghost:
+		body.equip(gun)
+		return
+	_leave_off()
+	armour = Walker.JUGG_ARMOUR
+	health = 100.0
+	launcher = ""
+	frags = 0
+	smokes = 0
+	flashes = 0
+	if side_out:
+		_swap()
+	kit = "minigun"
+	_in_hand(Firearm.spec(kit))
+	_rounds = int(gun["mag"])
+	_spare = 0
 
 func _ready() -> void:
 	body = Pilot.new()
@@ -358,8 +457,34 @@ func rearm() -> void:
 	_put_by = [int(by["mag"]), Soldier.spare_of(by)]
 	frags = maxi(frags, 1)
 	smokes = maxi(smokes, 1)
+	flashes = maxi(flashes, 1)
+	if charge != "":
+		charges = maxi(charges, 1)
 	if launcher != "" and launcher != "javelin":
 		rounds_heavy = maxi(rounds_heavy, 2)
+
+## The next thing that he is short of, out of a box of ammunition (`Charge`), as `Walker.top_up`.
+func top_up() -> float:
+	if melee_only or suited or gun.is_empty():
+		return 0.0
+	var g: Dictionary = Firearm.spec(kit)
+	var full: int = Soldier.spare_of(g)
+	var more: int = 6 if g.get("shells", false) else int(g["mag"])
+	if side_out and int(_put_by[1]) < full:
+		_put_by[1] = mini(int(_put_by[1]) + more, full)
+		return 2.2
+	if not side_out and _spare < full:
+		_spare = mini(_spare + more, full)
+		return 2.2
+	if frags < 1:
+		frags += 1
+	elif smokes < 1:
+		smokes += 1
+	elif launcher != "" and launcher != "javelin" and rounds_heavy < 2:
+		rounds_heavy += 1
+	else:
+		return 0.0
+	return 9.0
 
 ## What is left for the rifle, wherever it is.
 func _for_rifle() -> int:
@@ -406,15 +531,39 @@ var _grab_t := -1.0
 const GRAB_SPAN := 0.75
 const FETCH_FAR := 45.0
 
-## With next to nothing left for his rifle, the nearest there is of either.
+## Hurt enough to go and be seen to.
+const HURT := 60.0
+
+func _spare_short() -> bool:
+	return _for_rifle() < Soldier.spare_of(Firearm.spec(kit)) * 0.6
+
+func is_short() -> bool:
+	return _for_rifle() <= int(Firearm.spec(kit)["mag"])
+
+## With next to nothing left for his rifle, the nearest there is of either; and with nobody to
+## see to, a vest if there is one to be had.
 func _look_for_gun() -> bool:
-	if _fetch_wait > 0.0 or _for_rifle() > int(Firearm.spec(kit)["mag"]) >> 2 or launcher != "" and _heavy_aim > 0.0:
+	if _fetch_wait > 0.0 or launcher != "" and _heavy_aim > 0.0:
+		return false
+	var dry: bool = _for_rifle() <= int(Firearm.spec(kit)["mag"]) >> 2
+	# hurt, and there is a bag of theirs about: to that, before anything
+	if (health < HURT or dry) and not _sees():
+		var kit_by: Charge = Charge.kit_near(get_tree(), team, "medic" if health < HURT else "ammo",
+			global_position, FETCH_FAR)
+		if kit_by != null:
+			_fetch_wait = randf_range(1.2, 2.0)
+			_fetch = kit_by
+			state = FETCH
+			_kneel = false
+			_set_goal(kit_by.global_position)
+			return true
+	if not dry and (SupplyCrate.vests <= 0 or armour > 0.0 or state != ROAM):
 		return false
 	_fetch_wait = randf_range(1.2, 2.0)
 	var best: Node3D = null
 	var best_d := FETCH_FAR
 	for n in get_tree().get_nodes_in_group("pickups"):
-		if not is_instance_valid(n) or not _of_use(n):
+		if not is_instance_valid(n) or not _of_use(n) or not dry and not (n is SupplyCrate):
 			continue
 		var gap: Vector3 = (n as Node3D).global_position - global_position
 		# (one on another floor is further off than it looks)
@@ -434,6 +583,9 @@ func _look_for_gun() -> bool:
 func _of_use(n: Node) -> bool:
 	if n is SupplyCrate:
 		return (n as SupplyCrate).has_for(self)
+	if n is Charge:
+		return (n as Charge).is_alive() and (n as Charge).stock > 0.0 \
+			and (health < 92.0 if (n as Charge).kind == "medic" else _spare_short())
 	var d := n as Firearm.Drop
 	# (what a mission or the country has put down for the player is not his)
 	if d == null or d.rounds <= 0 or not is_finite(d.life) or d.life < 8.0:
@@ -454,7 +606,11 @@ func _fetching() -> bool:
 			and not (_sees() and _rounds > 0 and global_position.distance_to(target.global_position) < 15.0):
 		var gap: Vector3 = _fetch.global_position - global_position
 		if absf(gap.y) < 1.4 and Vector2(gap.x, gap.z).length() < 1.4:
-			_grab_t = 0.0
+			if _fetch is Charge:
+				# a bag or a box: down beside it for as long as it takes
+				_kneel = true
+			else:
+				_grab_t = 0.0
 			return true
 		if not _arrived(0.6):
 			return true
@@ -466,7 +622,10 @@ func _fetching() -> bool:
 func _leave_off() -> void:
 	_fetch = null
 	_grab_t = -1.0
-	if state == FETCH:
+	if state == LAY:
+		state = _was_doing
+	elif state == FETCH:
+		_kneel = false
 		state = HUNT if _seen_t < 7.0 else ROAM
 		_goal = Vector3.INF
 
@@ -474,8 +633,15 @@ func _leave_off() -> void:
 func _reach_down(delta: float) -> void:
 	var was: float = _grab_t
 	_grab_t += delta / GRAB_SPAN
-	if was < 0.5 and _grab_t >= 0.5 and is_instance_valid(_fetch):
-		_pick_up(_fetch)
+	if was < 0.5 and _grab_t >= 0.5:
+		if state == LAY:
+			charges -= 1
+			if charge == "quad":
+				_let_it_go()
+			else:
+				Charge.lay(get_tree().current_scene, self, team, charge, global_position, _lay_way)
+		elif is_instance_valid(_fetch):
+			_pick_up(_fetch)
 	if _grab_t >= 1.0:
 		_leave_off()
 
@@ -516,7 +682,7 @@ func take_hit(amount: float, from: Node = null) -> void:
 	_last_shot = _shot_now
 	_shot_now = false
 	if armour > 0.0:
-		var taken: float = minf(amount * 0.5, armour)
+		var taken: float = minf(amount * (0.8 if suited else 0.5), armour)
 		armour -= taken
 		amount -= taken
 	health -= amount
@@ -528,7 +694,7 @@ func take_hit(amount: float, from: Node = null) -> void:
 		_last_head = false
 	_hurt_recent = 2.5
 	_alert = 8.0
-	if from != null and is_instance_valid(from) and from is Node3D:
+	if from != null and from != self and is_instance_valid(from) and from is Node3D:
 		# he knows roughly where it came from, whether or not he saw it --
 		# and whoever he was busy with, the man hitting him comes first
 		_shot_by = from as Node3D
@@ -544,6 +710,7 @@ func take_hit(amount: float, from: Node = null) -> void:
 
 func _die(killer: Node) -> void:
 	alive = false
+	leave_post()
 	remove_from_group("infantry")
 	var u: Array = _uniform()
 	var world := get_parent()
@@ -616,10 +783,16 @@ func _process(delta: float) -> void:
 		_think = 0.16 + randf() * 0.08
 		var _ps := Sim.prof_at()
 		_look_beside()
-		_sense()
-		_since_look = 0.0
-		_decide()
-		_watchdog()
+		if state == DAZED and _blind <= 0.0:
+			_come_round()
+		if state != DAZED:
+			_sense()
+			_since_look = 0.0
+			if gun_post != null:
+				_stay_on_it()
+			else:
+				_decide()
+				_watchdog()
 		Sim.prof_end(&"ai.sense", _ps)
 	_acquired = _acquired + delta if is_instance_valid(target) else 0.0
 	_state_t += delta
@@ -627,9 +800,14 @@ func _process(delta: float) -> void:
 		_idle += delta
 	else:
 		_idle = 0.0
+	if gun_post != null:
+		_work_the_gun(delta)
+		return
 	var before := global_position
 	var _ph := Sim.prof_at()
-	var shouldered: bool = _heavy(delta)
+	var shouldered: bool = state != DAZED and _heavy(delta)
+	if _stuck_on != null:
+		_wait_to_blow(delta)
 	Sim.prof_end(&"ai.heavy", _ph)
 	if shouldered:
 		# the tube is on his shoulder: he stands, turns to it and lets go
@@ -647,6 +825,124 @@ func _process(delta: float) -> void:
 	var _pp := Sim.prof_at()
 	_pose(delta, (global_position - before) / maxf(delta, 0.001))
 	Sim.prof_end(&"ai.pose", _pp)
+
+# --------------------------------------------------- what the side has been sent
+## Has he a hand free for the radio?
+func has_a_hand() -> bool:
+	return alive and not ghost and gun_post == null and not state in [DAZED, LAY, FETCH] \
+		and _heavy_aim <= 0.0 and _throw_t < 0.0 and _grab_t < 0.0 and _melee_t < 0.0
+
+## The heavy machine gun he is on (`GunPost`), if he is on one.
+var gun_post: GunPost = null:
+	get:
+		return gun_post if is_instance_valid(gun_post) else null
+## How long there has been nobody in front of it.
+var _nobody_t := 0.0
+const NOBODY := 30.0
+
+## Onto it, his rifle on his back.
+func man_post(p: GunPost) -> void:
+	_leave_off()
+	gun_post = p
+	p.man = self
+	_path = PackedVector2Array()
+	_goal = Vector3.INF
+	_spot = Vector3.INF
+	_kneel = false
+	crouching = false
+	_nobody_t = 0.0
+	_burst = 0
+	_show_gun(false)
+
+func leave_post() -> void:
+	var p: GunPost = gun_post
+	if p == null:
+		return
+	gun_post = null
+	if p.man == self:
+		p.man = null
+	_burst = 0
+	_show_gun(true)
+
+func _show_gun(on: bool) -> void:
+	if is_instance_valid(body) and body.has_gun() and is_instance_valid(body.gun_node):
+		body.gun_node.visible = on
+
+## Whether he does stay: as long as there may be somebody to use it on and nobody on him from
+## where it does not turn to.
+func _stay_on_it() -> void:
+	if _run_from_one() or _out_of_the_fire() or _run_from_the_bomb():
+		leave_post()
+		return
+	var here: bool = _sees()
+	var bears: bool = here and gun_post.bears(_mark())
+	state = FIGHT if here else ROAM
+	_nobody_t = 0.0 if bears else _nobody_t + 0.2
+	if health < 30.0 or _nobody_t > NOBODY or here and not bears \
+			and global_position.distance_to(target.global_position) < 45.0:
+		leave_post()
+
+## Laid on whoever he sees, and fired in bursts once it is.
+func _work_the_gun(delta: float) -> void:
+	var p: GunPost = gun_post
+	_pause = maxf(_pause - delta, 0.0)
+	var from: Vector3 = p.middle()
+	var mark := Vector3.INF
+	if _sees() and p.bears(_mark()):
+		mark = _mark()
+		if "vel" in target:
+			mark += (target.vel as Vector3) * (from.distance_to(mark) / float(p.gun_spec()["muzzle"]))
+	var off: float = p.swing(mark, delta) if mark != Vector3.INF else INF
+	yaw = p._yaw
+	pitch = p._pitch
+	rotation.y = yaw
+	vel = Vector3.ZERO
+	global_position = p.seat(yaw)
+	_pose(delta, Vector3.ZERO)
+	if off > 0.035 or _acquired < 0.5 / skill or _pause > 0.0:
+		return
+	if _bore_t <= 0.0 or not _bore:
+		_bore_t = 0.1
+		_bore = _way_clear(p._muzzle.global_position, mark)
+	if not _bore or not p.ready_to_fire():
+		return
+	if _burst <= 0:
+		_burst = randi_range(6, 14)
+	var err: float = 0.0085 / skill * (1.0 + from.distance_to(mark) / 130.0) * (1.0 + 2.2 * _pinned) \
+		* (1.0 + 1.3 * exp(-_acquired * 1.2))
+	_burst -= 1
+	if _burst <= 0:
+		_pause = randf_range(0.5, 1.2)
+	_report(from)
+	p.shoot(self, err, dmg_scale if target is Walker else 1.0)
+
+## A warhead on its way to somewhere he would not live through where he is: he runs, whoever
+## he was busy with. Everybody has been told (`Killstreaks.falls_on`).
+func _run_from_the_bomb() -> bool:
+	if melee_only or not arena is CqbMatch:
+		return false
+	var at: Vector3 = (arena as CqbMatch).streaks.falls_on(global_position)
+	if at == Vector3.INF:
+		return false
+	if state == COVER and _goal != Vector3.INF and not _arrived(1.5):
+		return true
+	var here: Vector3 = global_position
+	var away := Vector3(here.x - at.x, 0.0, here.z - at.z)
+	var go: float = Killstreaks.TAC_LETHAL * 1.3 - away.length()
+	away = away.normalized() if away.length() > 0.5 else Vector3(sin(yaw), 0.0, cos(yaw))
+	for turn: float in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6]:
+		var way: Vector3 = away.rotated(Vector3.UP, turn)
+		var p: Vector3 = arena.free_near(here + way * maxf(go, 8.0))
+		if p == Vector3.INF or Vector2(p.x - at.x, p.z - at.z).length() < Vector2(here.x - at.x, here.z - at.z).length():
+			continue
+		_leave_off()
+		_kneel = false
+		state = COVER
+		_cover_from = at
+		_hold = 2.0
+		_set_goal(p)
+		return true
+	return false
 
 # ---------------------------------------------------------------- heavy weapons
 ## Armour and aircraft. A rifleman can do nothing about either and does not
@@ -708,11 +1004,12 @@ func _heavy(delta: float) -> bool:
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or not n.has_method("is_alive") or not n.is_alive():
 			continue
-		if not ("team" in n) or n.team == team:
+		if not Sim.foe(n, team):
 			continue
 		var d2: float = eye().distance_to((n as Node3D).global_position)
 		if launcher == "law" or launcher == "rpg":
-			if not (n is Tank) or d2 > 170.0 or d2 < 9.0:
+			# (nor from where it would have him as well)
+			if not (n is Tank) or d2 > 170.0 or d2 < 13.0:
 				continue
 			if not Firearm.can_see(eye(), (n as Node3D).global_position + Vector3(0, 1.6, 0)):
 				continue
@@ -722,8 +1019,9 @@ func _heavy(delta: float) -> bool:
 				continue
 		else:
 			# A drone is fair game even where the aeroplanes are left alone:
-			# it is the other side's eyes, and it is why he carries the tube.
-			var drone: bool = n.is_in_group("drones")
+			# it is the other side's eyes, and it is why he carries the tube. So is
+			# whatever has been sent for to hunt him.
+			var drone: bool = n.is_in_group("drones") or n.has_meta(&"streak_by")
 			if not (n is Aircraft or drone) or (Sim.no_air_threat and not drone) \
 					or d2 > 4000.0 or d2 < 150.0:
 				continue
@@ -781,13 +1079,24 @@ func _sense() -> void:
 	var who: Array = []
 	var want := PackedFloat32Array()
 	var his := INF
-	for n in arena.targets_of(team):
+	var about: Array = arena.targets_of(team)
+	if Charge.live > 0 and arena.has_method("may_throw"):
+		_notice(from, facing, about)
+	for n in about:
 		if not is_instance_valid(n) or not n.is_alive():
 			continue
 		var at: Vector3 = chest_of(n)
 		var d: float = from.distance_to(at)
 		if d > SEE:
 			continue
+		if n is Charge:
+			# (anybody at all is more to him than a thing lying in the road)
+			d += 60.0
+		elif n is Quadcopter:
+			# (or than one of those over his head, and he has to have noticed it)
+			if not (n as Quadcopter).noticed(self):
+				continue
+			d += 45.0
 		if n == target:
 			his = d
 			continue
@@ -837,13 +1146,38 @@ func _sense() -> void:
 	_line = false
 	if not _sees():
 		return
-	_seen_at = target.global_position
-	_seen_t = 0.0
 	_alert = 8.0
-	arena.contact(team, _seen_at)
+	if not (target is Charge or target is Quadcopter):
+		_seen_at = target.global_position
+		_seen_t = 0.0
+		arena.contact(team, _seen_at)
 	var mark: Vector3 = _mark()
 	_line = _way_clear(_gun_at(mark, crouching), mark)
 	_no_line = 0.0 if _line and _bore else _no_line + _since_look
+
+## What they have left lying about for him to walk on to. One man in three sees it for what
+## it is once it is in front of him, and shoots it where it lies; the others find out.
+var _knows: Dictionary = {}
+const NOTICE := 14.0
+const TOO_NEAR := 5.0
+## (Not from in front of it, unless there is no getting out from in front of it.)
+const STEP_OUT := 2.5
+
+func _notice(from: Vector3, facing: Vector3, about: Array) -> void:
+	for n in get_tree().get_nodes_in_group(&"charges"):
+		var c := n as Charge
+		if c == null or c.team == team or c.flying or not c.is_alive():
+			continue
+		var to: Vector3 = c.global_position - from
+		if to.length() > NOTICE or to.length() < TOO_NEAR:
+			continue
+		var id: int = c.get_instance_id()
+		if not _knows.has(id):
+			if facing.dot(to.normalized()) < 0.6:
+				continue
+			_knows[id] = randf() < 0.14 + 0.2 * skill
+		if _knows[id]:
+			about.append(c)
 
 func _let_him_go() -> void:
 	target = null
@@ -948,9 +1282,10 @@ func _hunt() -> void:
 		_set_goal(_seen_at)
 
 # ------------------------------------------------------------------- grenades
-## What he has to throw: one that kills, one that hides him.
+## What he has to throw: one that kills, one that hides him, one that blinds.
 var frags := 1
 var smokes := 1
+var flashes := 1
 ## His arm coming over: how far through it he is (-1 for not at all), what is in the
 ## hand, and how it will leave it.
 var _throw_t := -1.0
@@ -972,8 +1307,22 @@ var _shies := false
 ## At somebody he knows is there and cannot see, with nobody of his own by him: one
 ## over the wall. The side takes turns at it (`CqbMatch.may_throw`).
 func _lob_one() -> bool:
-	if frags <= 0 or is_instance_valid(target) or _seen_t < 0.5 or _seen_t > 6.0 \
-			or not arena.may_throw(team, "frag"):
+	if not _might_kill() or not arena.may_throw(team, "frag"):
+		return false
+	# (thrown by a man who is guessing: a good one guesses nearer)
+	return _wind_up("frag", _beside_him(3.2 / maxf(skill, 0.5)))
+
+## Somewhere within `off` of where he last had somebody, and on his side of the walls: what
+## comes down there finds him, and in front of the wall he is behind it does nothing.
+func _beside_him(off: float) -> Vector3:
+	for k in 4:
+		var at: Vector3 = _seen_at + Vector3(randf_range(-off, off), 0.0, randf_range(-off, off))
+		if Obstacles.segment(at + Vector3(0.0, 0.5, 0.0), _seen_at + Vector3(0.0, 1.2, 0.0)) >= 1.0:
+			return at
+	return _seen_at
+
+func _might_kill() -> bool:
+	if frags <= 0 or _sees() or _seen_t < 0.5 or _seen_t > 6.0:
 		return false
 	var d: float = global_position.distance_to(_seen_at)
 	if d < FRAG_NEAR or d > FRAG_FAR:
@@ -981,9 +1330,220 @@ func _lob_one() -> bool:
 	for o in arena.friends_of(team):
 		if is_instance_valid(o) and (o as Node3D).global_position.distance_to(_seen_at) < Grenade.RADIUS + 2.0:
 			return false
-	# (thrown by a man who is guessing: a good one guesses nearer)
-	var off: float = 3.2 / maxf(skill, 0.5)
-	return _wind_up("frag", _seen_at + Vector3(randf_range(-off, off), 0.0, randf_range(-off, off)))
+	return true
+
+## As near as he will throw one that blinds, and as far as it is any use to: he means to be
+## in there before they can see again.
+const FLASH_NEAR := 6.0
+const FLASH_FAR := 26.0
+
+## In through the door ahead of him, or round the corner, and in after it. Where one that
+## kills would do as well, every other man throws that.
+func _flash_in() -> bool:
+	if flashes <= 0 or _sees() or _seen_t < 0.4 or _seen_t > 7.0 \
+			or not arena.may_throw(team, "flash"):
+		return false
+	var d: float = global_position.distance_to(_seen_at)
+	if d < FLASH_NEAR or d > FLASH_FAR or _blinds_a_player(_seen_at):
+		return false
+	if int(get_meta("slot", 0)) % 2 == 1 and _might_kill() and arena.may_throw(team, "frag"):
+		return false
+	return _wind_up("flash", _beside_him(1.2))
+
+## Would it have a player of his own side in it as well? The AI know that it is coming, and
+## nobody has told him.
+func _blinds_a_player(at: Vector3) -> bool:
+	for o in arena.friends_of(team):
+		if not is_instance_valid(o) or o is Soldier or not o.is_alive():
+			continue
+		var eyes: Vector3 = o.eye() if o.has_method("eye") else (o as Node3D).global_position + Vector3(0.0, 1.5, 0.0)
+		if eyes.distance_to(at) < Grenade.FLASH_RADIUS + 2.0 \
+				and Obstacles.segment(at + Vector3(0.0, 0.4, 0.0), eyes) >= 1.0:
+			return true
+	return false
+
+## It is on its way: in after it, to be there just as it has gone off -- he, and whoever of
+## his side is by him and after the same man.
+func _go_in_after() -> void:
+	_let_him_go()
+	state = HUNT
+	for o in arena.friends_of(team):
+		if not is_instance_valid(o) or not (o is Soldier):
+			continue
+		var s := o as Soldier
+		if s != self and (s.state != HUNT or s._seen_at.distance_to(_seen_at) > 8.0
+				or s.global_position.distance_to(global_position) > 16.0):
+			continue
+		s._wait_t = maxf(float(Grenade.FUSE["flash"]) - (s.global_position.distance_to(_seen_at) - 6.0) / RUN,
+			0.1) + randf_range(0.0, 0.3)
+		s._hunt_at = s._seen_at
+		s._hunt_leg = 2
+		s._seen_t = minf(s._seen_t, 1.5)
+		s._goal = Vector3.INF
+
+# ------------------------------------------------------- what he leaves behind him
+## Explosives (`Charge`): which sort he was given, and how many of them he has left.
+var charge := ""
+var charges := 0
+## Putting one down (`LAY`): what he was about before that, and which way it is to face.
+var _was_doing := ROAM
+var _lay_way := Vector3.ZERO
+## Not with somebody he knows of nearer than this; and a claymore no further than that from
+## whatever it is that men go along there.
+const LAY_CLEAR := 16.0
+const LAY_BESIDE := 4.0
+
+## On his way somewhere, with nobody near, and his side's turn for it (`CqbMatch.may_lay`): a
+## claymore beside a wall or a car, looking the way that theirs will come; a mine in the
+## road, where there are tracks. Down on a knee, a moment, and on. (Not
+## where he has been sent to stand: in a town with thirty men in it nobody stands anywhere
+## for long.)
+func _leave_one() -> bool:
+	if charge in Charge.KITS:
+		return _see_to_ours()
+	if charge == "quad":
+		return _send_up()
+	if charges <= 0 or charge == "c4" or vel.length() < 1.5 or _pinned > 0.2 \
+			or (_seen_t < 8.0 and _seen_at.distance_to(global_position) < LAY_CLEAR) \
+			or not arena.has_method("may_lay") or not arena.may_lay(team, global_position):
+		return false
+	var way := Vector3(vel.x, 0.0, vel.z).normalized()
+	if charge == "mine":
+		if not arena.in_the_tracks(global_position):
+			return false
+	else:
+		var low: Vector3 = global_position + Vector3(0.0, 0.5, 0.0)
+		var side := Vector3(-way.z, 0.0, way.x) * LAY_BESIDE
+		if Obstacles.segment(low, low + side) >= 1.0 and Obstacles.segment(low, low - side) >= 1.0:
+			return false
+	# up the way he is going or back down it, whichever they are at the end of
+	var to: Vector3 = (_seen_at if _seen_t < 12.0 else arena.their_end(team)) - global_position
+	_lay_way = way if way.dot(to) >= 0.0 else -way
+	arena.laying(team)
+	_was_doing = state
+	state = LAY
+	_grab_t = 0.0
+	return true
+
+## A drone, with nothing seen of them for a while and none of his side's up: he goes down on a knee
+## under the open sky, and it goes to look where the last of them was heard of, or else
+## towards where they come from.
+const SENT_OUT := 75.0
+func _send_up() -> bool:
+	if charges <= 0 or _seen_t < 5.0 or _pinned > 0.2 or not arena.has_method("may_throw") \
+			or arena.scripted or suited or not arena.may_throw(team, "quad") or float(Killstreaks.emp_t[team]) > 0.0 \
+			or Quadcopter.up_for(get_tree(), team) \
+			or Obstacles.segment(eye(), eye() + Vector3(0.0, 40.0, 0.0)) < 1.0:
+		return false
+	_lay_way = Vector3(-sin(yaw), 0.0, -cos(yaw))
+	_was_doing = state
+	state = LAY
+	_grab_t = 0.0
+	return true
+
+func _let_it_go() -> void:
+	var to: Vector3 = arena.last_heard(team) - global_position
+	to.y = 0.0
+	var q := Quadcopter.send(get_tree().current_scene, self, team, global_position, yaw)
+	q.over = global_position + to.limit_length(SENT_OUT)
+	arena.threw(team, "quad")
+
+## It has come back to him: he can send it up again.
+func drone_back(_share: float) -> void:
+	charges = maxi(charges, 1)
+
+## A medic's bag, or a box of ammunition, put down where there is somebody beside him who has a use
+## for it, himself among them, and none of theirs in front of him.
+const KIT_BY := 14.0
+func _see_to_ours() -> bool:
+	if charges <= 0 or _seen_t < 3.0 or _pinned > 0.3 or not arena.has_method("may_lay") or arena.scripted:
+		return false
+	var want := 0
+	for m in arena.friends_of(team):
+		if not is_instance_valid(m) or not m.is_alive() \
+				or (m as Node3D).global_position.distance_squared_to(global_position) > KIT_BY * KIT_BY:
+			continue
+		if charge == "medic":
+			# (how another player is, only his own machine knows)
+			want += 2 if "health" in m and float(m.health) < HURT + 10.0 else 0
+		elif m is Soldier and (m as Soldier).is_short():
+			want += 1
+	if want < 2 or Charge.kit_near(get_tree(), team, charge, global_position, KIT_BY * 1.6) != null:
+		return false
+	_lay_way = Vector3(-sin(yaw), 0.0, -cos(yaw))
+	_was_doing = state
+	state = LAY
+	_grab_t = 0.0
+	return true
+
+## C4 of his on something, or lying by it: he waits until he is out of the way of it.
+var _stuck_on: Charge = null
+var _stuck_t := 0.0
+const TOSS := 13.0
+const TOSS_FAR := 14.0
+## (Out of its reach: it does not know whose it is.)
+const BLOW_FROM := 7.5
+const BLOW_ANYHOW := 5.0
+## How far off he goes for armour: with somebody in front of him, and with nobody. (It
+## stands off, and shoots down the length of a street: nobody comes across it by himself.)
+const ARMOUR_BY := 45.0
+const ARMOUR_FAR := 130.0
+
+## Armour of theirs as near as he can throw it, and nothing in between: on to the side of it.
+func _stick_it_on() -> bool:
+	if charge != "c4" or charges <= 0 or _stuck_on != null or not arena.may_throw(team, "c4"):
+		return false
+	var from: Vector3 = eye() + Vector3(0.0, 0.15, 0.0)
+	for hull: Tank in arena.armour_of(1 - team):
+		if hull.hull_distance(global_position) > TOSS_FAR:
+			continue
+		var at: Vector3 = hull.global_transform * hull.bounds.get_center()
+		if not Firearm.can_see(from, at):
+			continue
+		# where it will be by then, at the pace that it is going
+		var t: float = maxf(from.distance_to(at) / TOSS, 0.15)
+		at += hull.linear_velocity * t
+		_throw_way = (at - from) / t + Vector3.UP * 4.905 * t
+		_throwing = "c4"
+		_throw_t = 0.0
+		arena.threw(team, "c4")
+		return true
+	return false
+
+## It is where he threw it: off with it as soon as he is far enough away, or has been waiting
+## long enough to put up with some of it.
+func _wait_to_blow(delta: float) -> void:
+	if not is_instance_valid(_stuck_on) or not _stuck_on.is_alive():
+		_stuck_on = null
+		return
+	if _stuck_on.flying:
+		return
+	_stuck_t += delta
+	var off: float = _stuck_on.global_position.distance_to(global_position)
+	if _stuck_t > 0.9 and (off > BLOW_FROM or (_stuck_t > 5.0 and off > BLOW_ANYHOW)):
+		_stuck_on.go()
+		_stuck_on = null
+
+## Too near to his own: away from it, before he sets it off.
+func _leave_it_to_blow() -> bool:
+	if not is_instance_valid(_stuck_on) or _stuck_on.flying \
+			or _stuck_on.global_position.distance_to(global_position) > BLOW_FROM:
+		return false
+	if state == COVER and _goal != Vector3.INF and not _arrived(1.0):
+		return true
+	return _get_clear_of(_stuck_on.global_position, BLOW_FROM)
+
+## With some to put on it: up to whatever armour of theirs there is within `far`.
+func _after_armour(far: float) -> bool:
+	if charge != "c4" or charges <= 0 or not arena.has_method("armour_for"):
+		return false
+	var by: Vector3 = arena.armour_for(self, far)
+	if by == Vector3.INF:
+		return false
+	state = ROAM
+	if _goal == Vector3.INF or _goal.distance_to(by) > 12.0 or _arrived(2.0):
+		_set_goal(by)
+	return true
 
 ## Rounds coming in and nothing to get behind: smoke, between him and them.
 func _hide_behind_smoke(threat: Vector3) -> bool:
@@ -1012,15 +1572,41 @@ func _throw(delta: float) -> void:
 	if was_t < THROW_GOES and _throw_t >= THROW_GOES and not ghost:
 		var hand: Vector3 = body.fore_l.global_transform * Vector3(0, -Pilot.ARM_2, 0)
 		var from: Vector3 = eye() + Vector3(0.0, 0.15, 0.0)
-		Grenade.throw(get_tree().current_scene, self, team, _throwing,
-			hand if hand.distance_to(from) < 1.0 else from, _throw_way)
-		if _throwing == "frag":
-			frags -= 1
-			_wait_t = 3.2
-		else:
-			smokes -= 1
+		if hand.distance_to(from) < 1.0:
+			from = hand
+		if _throwing == "c4":
+			charges -= 1
+			_stuck_on = Charge.toss(get_tree().current_scene, self, team, from, _throw_way)
+			_stuck_t = 0.0
+			return
+		Grenade.throw(get_tree().current_scene, self, team, _throwing, from, _throw_way)
+		match _throwing:
+			"frag":
+				frags -= 1
+				_wait_t = 3.2
+			"flash":
+				flashes -= 1
+				_go_in_after()
+			"flare":
+				pass
+			_:
+				smokes -= 1
 	if _throw_t >= 1.0:
 		_throw_t = -1.0
+
+## At night, with some of them known to be about: a flare up over that way, so that everybody can see
+## what he is at. (The other side as well: that is what they are like.)
+func _send_one_up() -> bool:
+	if StreetLamps.night < 0.7 or _seen_t > 12.0 or suited or melee_only or not arena.has_method("may_throw") \
+			or not arena.may_throw(team, "flare") \
+			or Obstacles.segment(eye(), eye() + Vector3(0.0, 40.0, 0.0)) < 1.0:
+		return false
+	var to := Vector3(_seen_at.x - global_position.x, 0.0, _seen_at.z - global_position.z)
+	_throw_way = (to * 0.25).limit_length(12.0) + Vector3(0.0, Grenade.FLARE_UP, 0.0)
+	_throwing = "flare"
+	_throw_t = 0.0
+	arena.threw(team, "flare")
+	return true
 
 ## One that kills, near enough to him to: he is off, if he has noticed it.
 func _run_from_one() -> bool:
@@ -1035,34 +1621,68 @@ func _run_from_one() -> bool:
 	_shies = false
 	if randf() > 0.45 + 0.3 * skill:
 		return false
-	var away: Vector3 = global_position - g.global_position
+	_shies = _get_clear_of(g.global_position, Grenade.RADIUS * 0.8)
+	return _shies
+
+## As far from what is about to go off at `at` as there is a way to go, or somewhere with a wall between, and at least `r`.
+func _get_clear_of(at: Vector3, r: float) -> bool:
+	var away: Vector3 = global_position - at
 	away.y = 0.0
 	away = away.normalized() if away.length() > 0.3 else Vector3(sin(yaw), 0.0, cos(yaw))
-	# as far from it as there is a way to go, or somewhere with a wall between
 	var spot := Vector3.INF
-	var best: float = Grenade.RADIUS * 0.8
+	var best: float = r
 	for turn: float in [0.0, 0.7, -0.7, 1.4, -1.4]:
 		var p: Vector3 = arena.free_near(global_position + away.rotated(Vector3.UP, turn) * 9.0)
 		if p == Vector3.INF:
 			continue
-		var good: float = p.distance_to(g.global_position) - absf(turn)
-		if arena.covered_from(p, g.global_position + Vector3(0.0, 0.3, 0.0)):
+		var good: float = p.distance_to(at) - absf(turn)
+		if arena.covered_from(p, at + Vector3(0.0, 0.3, 0.0)):
 			good += 4.0
 		if good > best:
 			best = good
 			spot = p
 	if spot == Vector3.INF:
 		return false
-	_shies = true
 	_kneel = false
 	state = COVER
-	_cover_from = g.global_position
+	_cover_from = at
 	_hold = randf_range(0.6, 1.4)
 	_set_goal(spot)
 	return true
 
+## In a fire, or a step or two from walking into one: out of it, by the shortest way there is
+## that is not through another, and he stands off until it has burnt down. (Those who come
+## at you with their hands do not care.)
+func _out_of_the_fire() -> bool:
+	if melee_only or NapalmStrike.lit.is_empty():
+		return false
+	var here: Vector3 = global_position
+	var fire: Vector3 = NapalmStrike.near(here, 0.5)
+	if fire == Vector3.INF and vel.length() > 0.5:
+		fire = NapalmStrike.near(here + vel.normalized() * 2.5, 0.5)
+	if fire == Vector3.INF:
+		return false
+	if state == COVER and _goal != Vector3.INF and not _arrived(1.0) \
+			and NapalmStrike.near(_goal, 0.5) == Vector3.INF:
+		return true
+	var away := Vector3(here.x - fire.x, 0.0, here.z - fire.z)
+	away = away.normalized() if away.length() > 0.3 else Vector3(sin(yaw), 0.0, cos(yaw))
+	for far: float in [5.0, 9.0, 14.0]:
+		for turn: float in [0.0, 0.8, -0.8, 1.6, -1.6, 2.6]:
+			var p: Vector3 = arena.free_near(here + away.rotated(Vector3.UP, turn) * far)
+			if p == Vector3.INF or NapalmStrike.near(p, 1.0) != Vector3.INF:
+				continue
+			_leave_off()
+			_kneel = false
+			state = COVER
+			_cover_from = fire
+			_hold = randf_range(2.0, 4.0)
+			_set_goal(p)
+			return true
+	return false
+
 func _decide() -> void:
-	if _run_from_one():
+	if _run_from_one() or _out_of_the_fire() or _run_from_the_bomb() or _leave_it_to_blow():
 		return
 	if _throw_t >= 0.0:
 		return
@@ -1072,6 +1692,8 @@ func _decide() -> void:
 		_fetch = null
 	_see_to_his_gun()
 	if state == FETCH and _fetching():
+		return
+	if state == LAY or (arena.has_method("armour_of") and _stick_it_on()):
 		return
 	if state == COVER:
 		# Somewhere the man he is fighting can see him is not cover. He knelt
@@ -1145,6 +1767,12 @@ func _decide() -> void:
 		return
 	if is_instance_valid(target):
 		var d: float = global_position.distance_to(target.global_position)
+		# gone behind something, and near enough to throw one at
+		if _shows == NOTHING and _hid_t > 0.4 and not sheltering and arena.has_method("may_throw") \
+				and (_flash_in() or _lob_one()):
+			return
+		if d > 20.0 and not sheltering and _after_armour(ARMOUR_BY):
+			return
 		# indoors with aircraft overhead: fights from the window, does not
 		# go out after him
 		if sheltering:
@@ -1165,10 +1793,12 @@ func _decide() -> void:
 			_look_for_a_shot()
 		return
 	_kneel = false
+	if not sheltering and (_send_one_up() or _leave_one() or _after_armour(ARMOUR_BY if _seen_t < 7.0 else ARMOUR_FAR)):
+		return
 	# (longer, if he is on his way round)
 	if _seen_t < (12.0 if state == HUNT and _hunt_leg == 1 else 7.0) and not sheltering:
 		state = HUNT
-		if _wait_t > 0.0 or (arena.has_method("may_throw") and _lob_one()):
+		if _wait_t > 0.0 or (arena.has_method("may_throw") and (_flash_in() or _lob_one())):
 			_kneel = _throw_t < 0.0
 			_goal = Vector3.INF
 			return
@@ -1303,7 +1933,20 @@ func _set_goal(at: Vector3) -> void:
 		return
 	var _pp := Sim.prof_at()
 	_path = arena.path(global_position, at)
+	if state == FETCH:
+		_to_the_spot(at)
 	Sim.prof_end(&"ai.path", _pp)
+
+## A route ends in the middle of a square of the grid, up to a step and a half short of whatever is lying there, and
+## he gave it up as out of his reach: on to the spot itself, if there is nothing between.
+func _to_the_spot(at: Vector3) -> void:
+	if _path.is_empty():
+		return
+	var last: Vector2 = _path[_path.size() - 1]
+	var d: float = last.distance_to(Vector2(at.x, at.z))
+	if d > 0.3 and d < 3.0 and Obstacles.segment(
+			Vector3(last.x, at.y + 0.5, last.y), at + Vector3(0.0, 0.5, 0.0)) >= 1.0:
+		_path.append(Vector2(at.x, at.z))
 
 ## The height of each point of `_path` where it matters -- on the stairs and
 ## the floors above the street -- and `NO_Y` where it does not. Empty for a
@@ -1433,6 +2076,8 @@ func _far_route(pts: PackedVector3Array, _ok: bool) -> void:
 	_path = p2
 	_path_y = PackedFloat32Array()
 	_path_i = 0
+	if state == FETCH:
+		_to_the_spot(_goal)
 
 # ------------------------------------------------------------------- movement
 func _move(delta: float) -> void:
@@ -1442,7 +2087,12 @@ func _move(delta: float) -> void:
 	var speed := JOG
 	var face := yaw
 	var fighting: bool = state == FIGHT and is_instance_valid(target)
-	if fighting:
+	if state == DAZED:
+		var blunder: Array = _blunder(delta)
+		wish = blunder[0]
+		face = blunder[1]
+		speed = 1.7
+	elif fighting:
 		# where he is, or where he was the last there was to be seen of him
 		var his: Vector3 = target.global_position if melee_only or _shows != NOTHING else _seen_at
 		var to: Vector3 = his - global_position
@@ -1466,6 +2116,12 @@ func _move(delta: float) -> void:
 						or _goal.distance_to(target.global_position) > 3.0:
 					_set_goal(target.global_position)
 				wish = _along_path()
+			_kneel = false
+		elif target is Charge:
+			# a few steps out of the way of what it will throw, and then he shoots it
+			var out: Vector3 = (target as Charge).way_out(global_position)
+			wish = out * _step_to(1.0, out) if out != Vector3.ZERO else out
+			speed = JOG
 			_kneel = false
 		elif _spot != Vector3.INF:
 			# round to where there is a way to him, the sights on him for the last of it
@@ -1517,6 +2173,8 @@ func _move(delta: float) -> void:
 		speed = RUN if state == COVER or state == FETCH else (WALK + 0.8 if (state == HUNT and _at_goal(14.0)) else JOG)
 		if melee_only:
 			speed = pace
+		elif suited:
+			speed *= SUIT_PACE
 		if wish.length() > 0.1:
 			face = atan2(-wish.x, -wish.z)
 		elif state == HUNT:
@@ -1525,9 +2183,12 @@ func _move(delta: float) -> void:
 	if _throw_t >= 0.0:
 		wish = Vector3.ZERO
 		face = atan2(-_throw_way.x, -_throw_way.z)
-	if _grab_t >= 0.0 and is_instance_valid(_fetch):
+	if _grab_t >= 0.0:
 		wish = Vector3.ZERO
-		face = atan2(global_position.x - _fetch.global_position.x, global_position.z - _fetch.global_position.z)
+		if is_instance_valid(_fetch):
+			face = atan2(global_position.x - _fetch.global_position.x, global_position.z - _fetch.global_position.z)
+		elif state == LAY:
+			face = atan2(-_lay_way.x, -_lay_way.z)
 	if _nudge_t > 0.0:
 		_nudge_t -= delta
 		wish = wish * 0.35 + _nudge
@@ -1560,17 +2221,25 @@ func _move(delta: float) -> void:
 	# do not fold into the grass or hang over it. Off the edge of one, he
 	# falls.
 	var under: float = Terrain.foot_ground(p.x, p.z, was.y, was + Vector3(0.0, 1.7, 0.0))
-	if was.y - under < 0.45:
+	# (Not while he is in the air: the last half metre of a fall was taken for a stair, and none of them was
+	# ever hurt by one.)
+	if was.y - under < 0.45 and _vy > -2.5:
 		p.y = under
 		_vy = 0.0
 	else:
 		_vy -= 9.81 * delta
 		p.y = maxf(under, was.y + _vy * delta)
 		if p.y <= under:
-			# a long way down hurts
-			if _vy < -13.0:
-				take_hit((-_vy - 13.0) * 7.5, null)
+			# a long way down hurts, and a vest is no help with it
+			var hurt: float = Walker.fall_hurts(_vy * _vy / (2.0 * 9.81))
 			_vy = 0.0
+			if hurt > 0.0:
+				var vest: float = armour
+				armour = 0.0
+				KillFeed.cause = "fall"
+				take_hit(hurt, null)
+				KillFeed.cause = ""
+				armour = vest
 	var hit_id: int = Obstacles.blocks(p, BODY_R)
 	# a shut door in his way: he opens it, and goes on through
 	if Door.ran_into(hit_id, self, flat, false):
@@ -1757,6 +2426,9 @@ func _shoot(delta: float) -> void:
 			return
 	_cd = maxf(_cd - delta, 0.0)
 	_pause = maxf(_pause - delta, 0.0)
+	if state == DAZED:
+		_fire_wild()
+		return
 	var world := get_tree().current_scene
 	if _reload > 0.0:
 		_reload -= delta
@@ -1785,7 +2457,8 @@ func _shoot(delta: float) -> void:
 		_blind_fire(delta)
 		return
 	body.in_blind = Vector2.ZERO
-	if state != FIGHT or not _sees() or not target.is_alive():
+	if state != FIGHT or not _sees() or not target.is_alive() or (target is Charge
+			and _state_t < STEP_OUT and (target as Charge).way_out(global_position) != Vector3.ZERO):
 		_burst = 0
 		return
 	# It takes a moment to register a man and put the sights on him.
@@ -1808,6 +2481,8 @@ func _shoot(delta: float) -> void:
 		_burst = randi_range(3, 6) if is_auto else (1 if gun.get("shells", false) else randi_range(1, 2))
 		if d > 45.0 and is_auto:
 			_burst = randi_range(2, 3)
+		if suited and is_auto:
+			_burst = randi_range(20, 45)
 	if _cd > 0.0:
 		return
 	# The way his rounds will go, from the barrel and not from the eye, as far as the man
@@ -1886,24 +2561,36 @@ func _blind_fire(delta: float) -> void:
 		_burst = randi_range(3, 7) if bool(gun["auto"]) else randi_range(1, 3)
 	if _cd > 0.0:
 		return
+	_loose_off(threat + Vector3(randf_range(-2.0, 2.0), randf_range(0.6, 2.2), randf_range(-2.0, 2.0)), 0.06 / skill)
+	blind_shots += 1
+	if _burst <= 0:
+		_pause = randf_range(1.2, 2.8)
+
+## One round at `mark`, or `err` or so wide of it, with nobody looking along the barrel.
+func _loose_off(mark: Vector3, err: float) -> void:
 	var from: Vector3 = body.muzzle_pos()
-	var mark: Vector3 = threat + Vector3(randf_range(-2.0, 2.0), randf_range(0.6, 2.2), randf_range(-2.0, 2.0))
-	var aim: Vector3 = (mark - from).normalized()
-	var err: float = 0.06 / skill
-	var b := Basis.looking_at(aim, Vector3.UP)
-	aim = (b * Vector3(randfn(0.0, err), randfn(0.0, err), -1.0)).normalized()
-	var world := get_tree().current_scene
-	Firearm.fire(world, self, team, gun, from, aim, float(gun["hip"]) * 2.0,
+	var b := Basis.looking_at((mark - from).normalized(), Vector3.UP)
+	var aim: Vector3 = (b * Vector3(randfn(0.0, err), randfn(0.0, err), -1.0)).normalized()
+	Firearm.fire(get_tree().current_scene, self, team, gun, from, aim, float(gun["hip"]) * 2.0,
 		dmg_scale, _quiet_shot(), Vector3.ZERO, body.muzzle)
 	_report(from)
 	body.kick(clampf(float(gun["kick"]) * 34.0, 0.3, 1.5))
 	_rounds -= 1
 	shots += 1
-	blind_shots += 1
 	_burst -= 1
 	_cd = float(gun["cd"]) if gun["auto"] else maxf(float(gun["cd"]), 0.3) + randf() * 0.3
+
+## Blinded, and one of those who fire back all the same: from the hip, down a barrel that
+## wanders over where he last had somebody, for as long as there is anything in it.
+func _fire_wild() -> void:
+	body.in_blind = Vector2.ZERO
+	if _reels != WILD or _rounds <= 0 or _cd > 0.0 or (_burst <= 0 and _pause > 0.0):
+		return
 	if _burst <= 0:
-		_pause = randf_range(1.2, 2.8)
+		_burst = randi_range(3, 8) if bool(gun["auto"]) else randi_range(1, 2)
+	_loose_off(body.muzzle_pos() + Vector3(-sin(yaw), randf_range(-0.03, 0.05), -cos(yaw)) * 20.0, 0.05)
+	if _burst <= 0:
+		_pause = randf_range(0.4, 1.2)
 
 ## Which way his weapon can get out from behind this cover towards `threat`:
 ## over the top (0, 1), round the left (-1, 0) or right (+1, 0), or not at all.
@@ -1966,8 +2653,12 @@ func _pose(delta: float, moved: Vector3) -> void:
 	var busy: bool = state == FIGHT or state == COVER or (state == HUNT and _at_goal(14.0))
 	body.in_ready = 1.0 if busy or _alert > 0.0 and moved.length() < 4.9 else 0.0
 	body.in_ads = 1.0 if state == FIGHT else 0.0
+	body.in_dazed = 1.0 if state == DAZED else 0.0
+	if state == DAZED:
+		body.in_ready = 1.0 if _reels == WILD else 0.0
 	body.in_reload = (1.0 - clampf(_reload / _reload_span, 0.0, 1.0)) if _reload > 0.0 else -1.0
 	body.in_rounds = _rounds
+	body.in_take = mini(maxi(int(gun["mag"]) - _rounds, 0), _spare)
 	body.in_foot_ik = far < 45.0
 	# near enough to see him knocked about: kept a little further than it is
 	# given, so a man walking the edge of it is not made and unmade
@@ -1981,8 +2672,8 @@ func _pose(delta: float, moved: Vector3) -> void:
 	elif _grab_t >= 0.0:
 		body.in_action = "grab"
 		body.in_action_t = _grab_t
-		if is_instance_valid(_fetch):
-			body.in_point = _fetch.global_position + Vector3(0.0, 0.08, 0.0)
+		body.in_point = (_fetch.global_position if is_instance_valid(_fetch) else global_position + fwd * 0.6) \
+			+ Vector3(0.0, 0.08, 0.0)
 	elif body.in_action in ["stab", "throw", "grab"]:
 		body.in_action = ""
 	_anim_acc += delta
@@ -2017,6 +2708,22 @@ func _ghost_tick(delta: float) -> void:
 	if _throw_t >= 0.0:
 		_throw(delta)
 	_pose(delta, (global_position - before) / maxf(delta, 0.001))
+
+## What another machine is told of him besides where he is, and what his picture there makes
+## of it.
+func net_flags() -> int:
+	var wild: bool = state == DAZED and _reels == WILD
+	return 1 | (2 if crouching else 0) | (4 if state == FIGHT or wild else 0) | (8 if state == DAZED else 0) \
+		| (16 if suited else 0) | (32 if gun_post != null else 0)
+
+func ghost_flags(f: int) -> void:
+	crouching = (f & 2) != 0
+	_reels = WILD if (f & 4) != 0 else DOWN
+	state = DAZED if (f & 8) != 0 else (FIGHT if (f & 4) != 0 else ROAM)
+	if (f & 16) != 0 and not suited:
+		suit_up()
+	if body.has_gun() and is_instance_valid(body.gun_node) and body.gun_node.visible == ((f & 32) != 0):
+		_show_gun((f & 32) == 0)
 
 ## The host's man has let go of a grenade: the rest of the swing.
 func ghost_throw() -> void:
@@ -2070,6 +2777,8 @@ func ghost_die(head: bool) -> void:
 	if is_instance_valid(arena) and arena.has_method("forget_ghost"):
 		arena.forget_ghost(self)
 	body.leaving = true
+	# (what killed him nobody has said: the burst he has just been caught in, or else a
+	# round, and there a rifle's. As neither he lost an arm by it, every time)
 	Ragdoll.fall(get_tree().current_scene, global_transform, Vector3.ZERO, u[0], u[1],
-		100.0, head, false, Vector3.ZERO, 16.0, body)
+		35.0, head, false, Vector3.ZERO, 16.0, body, Ragdoll.caught(global_position).is_empty())
 	queue_free()

@@ -113,18 +113,45 @@ static func _build(kind: String, side: int, dmg: Array) -> Mesh:
 				continue
 			var sxs: Array = [-1.0, 1.0] if int(o[Organs.SIDE]) == Organs.PAIR else [1.0]
 			for sx in sxs:
-				var hits: Array = []
-				for d in dmg:
-					if int(d[0]) == int(o[Organs.INDEX]) and is_equal_approx(float(d[1]), float(sx)):
-						hits.append(d)
-				_part(st, o, side, sx, hits)
+				_part(st, o, side, sx, _those_on(dmg, int(o[Organs.INDEX]), float(sx)))
 		if not st.what.is_empty():
 			st.into(am, _mat_bone if bone else _mat_wet)
 	return am
 
+## What of `dmg` was done to the thing of that index, on that side of a pair.
+static func _those_on(dmg: Array, index: int, sx: float) -> Array:
+	return dmg.filter(func(d: Array) -> bool: return int(d[0]) == index and is_equal_approx(float(d[1]), sx))
+
+## All that has been done to what `p` (one step of a round's path, `Organs.trace_in`) is, in
+## `who` (`Pilot` or `Ragdoll`): the round of the path itself last. If he has it no longer, or
+## there was no more to be done to it, as a round of `power` would have.
+static func done_to(who: Object, p: Array, power: float) -> Array:
+	var kept: Dictionary = who.get("inner_damage") if is_instance_valid(who) else {}
+	var got: Array = _those_on(kept.get(p[16], []), int(p[14]), float(p[15]))
+	if got.is_empty():
+		var inv: Transform3D = (p[7] as Transform3D).affine_inverse()
+		got.append([int(p[14]), float(p[15]), inv * (p[3] as Vector3), inv * (p[4] as Vector3), power])
+	return got
+
+## What `p` is by itself, with `hits` done to it (`done_to`) -- and the last of them, if not
+## `through`, only as far as it has got on its way in. For the X-ray (`WoundView`): in the frame
+## `own` of the joint's, and in colours for something that no light falls on.
+static func one(p: Array, hits: Array, own: Transform3D, through: bool) -> Mesh:
+	shapes()
+	var st := Lot.new()
+	_part(st, Organs.list()[int(p[14])], int(p[10]), float(p[15]), hits, through)
+	var into_own: Transform3D = own.affine_inverse()
+	for i in st.what.size():
+		st.to[i] = into_own * st.to[i]
+		# (a material's colour is made into light by the engine, a corner's is taken as it is)
+		st.c[i] = st.c[i].srgb_to_linear()
+	var am := ArrayMesh.new()
+	st.into(am, null)
+	return am
+
 ## One thing inside him, as it is: whole, or with what the rounds through it
-## did to it.
-static func _part(st: Lot, o: Array, side: int, sx: float, hits: Array) -> void:
+## did to it; the last of them not all of it yet if it is not `through`.
+static func _part(st: Lot, o: Array, side: int, sx: float, hits: Array, through := true) -> void:
 	var pq: Array = Organs.placed(o, side, sx)
 	var p: Vector3 = pq[0]
 	var q: Vector3 = pq[1]
@@ -133,6 +160,8 @@ static func _part(st: Lot, o: Array, side: int, sx: float, hits: Array) -> void:
 	var rng := RandomNumberGenerator.new()
 	if int(o[Organs.SHAPE]) == Organs.CAP:
 		var r: float = float(o[Organs.R])
+		if not through:
+			hits = hits.slice(0, -1)
 		if not bone or hits.is_empty():
 			_tube(st, p, q, r, col)
 			# a vessel or a gut torn where it went through: dark, and open
@@ -190,7 +219,7 @@ static func _part(st: Lot, o: Array, side: int, sx: float, hits: Array) -> void:
 			# a flat or round bone -- the skull, a shoulder blade, the pelvis --
 			# holed where it went in and out, the hole out the bigger, and
 			# cracked out from both
-			for e in [[a, 0.6], [b2, 1.0]]:
+			for e in [[a, 0.6], [b2, 1.0]] if through or not is_same(h, hits.back()) else [[a, 0.6]]:
 				var at: Vector3 = e[0]
 				_ball(st, at, (0.005 + 0.012 * sev2) * float(e[1]), CRACK)
 				var nrm: Vector3 = ((at - p) / (q * q)).normalized()
@@ -264,13 +293,51 @@ static func damage(who: Object, path: Array, power: float) -> void:
 	for key in changed:
 		who.call(&"refresh_insides", key)
 
-## The insides drawn for joint `key` ("torso0", "arm-1") under `root`, if put
-## in (`put`).
-static func find(root: Node, key: String) -> MeshInstance3D:
-	for n in root.find_children("Inside*", "MeshInstance3D", true, false):
-		if String(n.get_meta(&"inside_key", "")) == key:
-			return n
-	return null
+## Each part of him by its name in `Pilot.holes`: the key of what is inside it, the part
+## it hangs on, and where on that.
+const PARTS := {
+	"hips": ["hips0", "", Vector3.ZERO],
+	"torso": ["torso0", "hips", Vector3(0, 0.12, 0)],
+	"head": ["head0", "torso", Vector3(0, 0.56, 0)],
+	"arm_l": ["arm-1", "torso", Vector3(-0.25, 0.44, 0)], "arm_r": ["arm1", "torso", Vector3(0.25, 0.44, 0)],
+	"fore_l": ["fore-1", "arm_l", Vector3(0, -0.30, 0)], "fore_r": ["fore1", "arm_r", Vector3(0, -0.30, 0)],
+	"leg_l": ["thigh-1", "hips", Vector3(-0.11, -0.04, 0)], "leg_r": ["thigh1", "hips", Vector3(0.11, -0.04, 0)],
+	"shin_l": ["shin-1", "leg_l", Vector3(0, -0.44, 0)], "shin_r": ["shin1", "leg_r", Vector3(0, -0.44, 0)]}
+## How near the edge of a hole has to come to the joint between two parts of him for
+## what is in the other one to be seen through it as well, in metres; and at his waist,
+## where his gut goes from the one on into the other.
+const NEXT_DOOR := 0.10
+const AT_THE_WAIST := 0.19
+
+## What of his insides there is any way to see: the keys ("arm-1") of what is in each part
+## with one of `holes` in it, or close by, and in what each of the parts `gone` hung on.
+## (The first hole anywhere used to put in the lot, and a man shot in the chest had his
+## kneecaps and the bones of his hips and shoulders standing out through his clothes as
+## soon as he bent.)
+static func laid_open(holes: Array, gone: Array) -> Dictionary:
+	var out := {}
+	for h: Array in holes:
+		var bone: String = h[0]
+		if not PARTS.has(bone):
+			continue
+		out[PARTS[bone][0]] = true
+		var from: Vector3 = h[1]
+		var to: Vector3 = from + (h[2] as Vector3) * float(h[4])
+		for other: String in PARTS:
+			var joint: Vector3
+			if PARTS[bone][1] == other:
+				joint = Vector3.ZERO
+			elif PARTS[other][1] == bone:
+				joint = PARTS[other][2]
+			else:
+				continue
+			var near: float = AT_THE_WAIST if bone + other in ["hipstorso", "torsohips"] else NEXT_DOOR
+			if Geometry3D.get_closest_point_to_segment(joint, from, to).distance_to(joint) < near + float(h[3]):
+				out[PARTS[other][0]] = true
+	for g: String in gone:
+		if PARTS.has(g) and PARTS.has(PARTS[g][1]):
+			out[PARTS[PARTS[g][1]][0]] = true
+	return out
 
 ## How far off they are drawn at all, metres: through a hole the size of a fist,
 ## from across a street, they are a dark spot.
@@ -284,8 +351,8 @@ static var _due: Array = []
 ## somebody near enough to see them, and one a frame. In the thick of it a man is
 ## hit a dozen times in a second and most men further off than this, and every
 ## time all the shapes in the joint were put together again, there and then.
-static func redraw(mi: MeshInstance3D, dmg: Array) -> void:
-	if not is_instance_valid(mi) or mi.has_meta(&"inside_due"):
+static func redraw(mi: Variant, dmg: Array) -> void:
+	if not is_instance_valid(mi) or (mi as Node).has_meta(&"inside_due"):
 		return                                # (it has `dmg` itself, not a copy)
 	mi.set_meta(&"inside_due", true)
 	_due.append([mi, dmg])
@@ -317,18 +384,28 @@ static func _draw_due() -> void:
 	else:
 		tree.process_frame.connect(_draw_due, CONNECT_ONE_SHOT)
 
-## Put in, once.
-static func give(fig: Pilot) -> void:
-	if fig.has_insides or not is_instance_valid(fig.torso):
+## Put into `fig` wherever he is open (`laid_open`), or `all` of them; each once.
+static func give(fig: Pilot, all := false) -> void:
+	if not is_instance_valid(fig.torso):
 		return
-	fig.has_insides = true
-	var ts: Vector3 = Organs.trunk_scale(fig.civilian_look)
-	var hs: Vector3 = Organs.hips_scale(fig.civilian_look)
+	var open: Dictionary = {} if all else laid_open(fig.holes, fig.lost.keys())
 	for jn in Organs.joints(fig):
-		var j: Node3D = jn[1]
-		if is_instance_valid(j):
-			var key := "%s%d" % [jn[0], jn[2]]
-			put(j, String(jn[0]), int(jn[2]), hs if jn[0] == "hips" else ts, fig.inner_damage.get(key, []))
+		var key := "%s%d" % [jn[0], jn[2]]
+		if fig.insides.has(key) or not (all or open.has(key)) or not is_instance_valid(jn[1]):
+			continue
+		fig.insides[key] = put(jn[1], String(jn[0]), int(jn[2]),
+			Organs.hips_scale(fig.civilian_look) if jn[0] == "hips" else Organs.trunk_scale(fig.civilian_look),
+			fig.inner_damage.get(key, []))
+	mind_the_eyes(fig)
+
+## Shown or not, those of his head and his trunk, by whether somebody is looking
+## out of his eyes (`Pilot.set_head_visible`). His arms and his legs keep theirs.
+static func mind_the_eyes(fig: Pilot) -> void:
+	for key: String in ROUND_THE_EYE:
+		if is_instance_valid(fig.insides.get(key)):
+			(fig.insides[key] as Node3D).visible = not fig.looked_out_of
+
+const ROUND_THE_EYE := ["head0", "torso0", "hips0"]
 
 ## The insides of joint `j` (of kind `kind`, on side `side`) hung on it.
 static func put(j: Node3D, kind: String, side: int, ts: Vector3, dmg: Array = []) -> MeshInstance3D:

@@ -5,10 +5,19 @@ extends Node3D
 ## bodies, the chest pinned to the pelvis at the waist and the head to the chest
 ## at the neck, each turned toward the pose by a drive with a limited stiffness.
 ## So a beam at head height pushes his head back and the neck takes the chest
-## with it, something swung into his shoulder turns him, the pelvis jerking
-## under him rocks what is on top of it, and all of it springs back. What comes
-## out is only an angle for each joint, laid over the pose by `Pilot`: the
-## bones stay together whatever the solver does.
+## with it, something swung into his shoulder turns him, and all of it springs
+## back. What comes out is only an angle for each joint, laid over the pose by
+## `Pilot`: the bones stay together whatever the solver does.
+##
+## It is for what meets him and nothing else. What his own legs do to him is in
+## the pose already (`BodyWeight`), so both bodies are carried along whole with
+## the waist; rocked by it here as well, he swayed twice over at every step.
+##
+## With the clock all but stopped the engine's solver is no use: a tick is then a
+## hundredth of itself, a millimetre out of place over that is metres a second,
+## and at some kilometres from the middle of the map a coordinate goes by half a
+## millimetre at a time. So the two angles go on by themselves meanwhile
+## (`_by_hand`), and the bodies are put where they have got to when it is over.
 ##
 ## Looks only. Nothing here moves the man, and nobody else needs to be told of
 ## it: each machine works it out for the figures it draws. A few at once (`MAX`),
@@ -27,11 +36,9 @@ const HEAD_MASS := 6.0
 ## The waist's drive and the neck's: a second squared, and a second. Standing
 ## loose, and braced with a weapon up at the eye.
 const WAIST_K := 85.0
-const WAIST_C := 8.0
+const WAIST_C := 13.0
 const NECK_K := 210.0
-const NECK_C := 15.0
-## How much of being carried about he braces against: the rest rocks him.
-const BRACED := 0.70
+const NECK_C := 20.0
 ## Further than this and it is stuck in something, not bumped by it.
 const STUCK := 1.15
 
@@ -58,7 +65,11 @@ var _w_chest := Quaternion.IDENTITY
 var _w_head := Quaternion.IDENTITY
 var _w_waist := Vector3.ZERO
 var _w_vel := Vector3.ZERO
-var _w_acc := Vector3.ZERO
+## The clock is all but stopped; and the two angles meanwhile, each a turn about
+## an axis, and how fast they are changing.
+var _slowed := false
+var _hand := [Vector3.ZERO, Vector3.ZERO]
+var _hand_v := [Vector3.ZERO, Vector3.ZERO]
 var _ghost := 0.0
 var _size := 1.0
 
@@ -155,7 +166,6 @@ func _place(at: Transform3D, v := Vector3.ZERO) -> void:
 	_w_chest = cb.get_rotation_quaternion()
 	_w_head = hb.get_rotation_quaternion()
 	_w_vel = v
-	_w_acc = Vector3.ZERO
 	chest_off = Quaternion.IDENTITY
 	head_off = Quaternion.IDENTITY
 
@@ -167,18 +177,25 @@ func _physics_process(delta: float) -> void:
 	if not _built:
 		_build(at)
 		return
+	var bas: Quaternion = at.basis.orthonormalized().get_rotation_quaternion()
+	var waist: Vector3 = at * _p_waist
+	var cq: Quaternion = (bas * _p_chest.get_rotation_quaternion()).normalized()
+	var hq: Quaternion = (bas * _p_head.get_rotation_quaternion()).normalized()
+	if delta * float(Engine.physics_ticks_per_second) < 0.5:
+		_by_hand(delta, waist, cq, hq)
+		return
+	if _slowed:
+		_back(waist, cq, hq)
+		return
 	# How far the step just taken left them from the pose it was driving at.
 	var c_now: Quaternion = chest.global_basis.get_rotation_quaternion()
 	var h_now: Quaternion = head.global_basis.get_rotation_quaternion()
 	chest_off = (c_now * _w_chest.inverse()).normalized()
 	head_off = (h_now * _w_head.inverse()).normalized()
-	var bas: Quaternion = at.basis.orthonormalized().get_rotation_quaternion()
-	var waist: Vector3 = at * _p_waist
 	var v: Vector3 = (waist - _w_waist) / delta
 	# picked up and put somewhere else (the chart moving, a spawn, a door):
 	# not a blow
-	if waist.distance_to(_w_waist) > 0.6 or (v - _w_vel).length() > 9.0 \
-			or not chest.global_position.is_finite():
+	if waist.distance_to(_w_waist) > 0.6 or not chest.global_position.is_finite():
 		_place(at, Vector3.ZERO)
 		return
 	# jammed inside something: let go of the world until he is out of it
@@ -192,15 +209,10 @@ func _physics_process(delta: float) -> void:
 		_meet(0)
 		_place(at, v)
 		return
-	var cq: Quaternion = (bas * _p_chest.get_rotation_quaternion()).normalized()
-	var hq: Quaternion = (bas * _p_head.get_rotation_quaternion()).normalized()
-	var acc: Vector3 = (v - _w_vel) / delta
-	_w_acc = _w_acc.lerp(acc.limit_length(40.0), 1.0 - exp(-delta * 25.0))
 	var stiff: float = lerpf(1.0, 2.2, brace)
-	# he holds himself up against being carried about, most of the way
-	var hold: float = lerpf(BRACED, 0.93, brace)
-	chest.apply_central_force(_w_acc * CHEST_MASS * hold)
-	head.apply_central_force(_w_acc * HEAD_MASS * hold)
+	# carried along with him, whatever he does
+	chest.linear_velocity += v - _w_vel
+	head.linear_velocity += v - _w_vel
 	# (about the joint, not about its own middle: the arm it hangs on counts)
 	var arm: float = CHEST_UP * _size
 	var i_c: float = 1.1 + CHEST_MASS * arm * arm + HEAD_MASS * pow(NECK_UP * _size, 2.0)
@@ -210,6 +222,46 @@ func _physics_process(delta: float) -> void:
 	_waist.global_position = waist
 	_w_waist = waist
 	_w_vel = v
+	_w_chest = cq
+	_w_head = hq
+
+## The two angles let go back to nothing by themselves, on whatever is left of the
+## clock, with the bodies standing still.
+func _by_hand(delta: float, waist: Vector3, cq: Quaternion, hq: Quaternion) -> void:
+	if not _slowed:
+		_slowed = true
+		_hand = [_turn(chest_off), _turn(head_off)]
+		_hand_v = [chest.angular_velocity.limit_length(6.0), head.angular_velocity.limit_length(6.0)]
+		chest.freeze = true
+		head.freeze = true
+	for i in 2:
+		var v: Vector3 = _hand_v[i]
+		v -= ((_hand[i] as Vector3) * [WAIST_K, NECK_K][i] + v * [WAIST_C, NECK_C][i]) * delta
+		_hand_v[i] = v
+		_hand[i] = (_hand[i] as Vector3) + v * delta
+	chest_off = _of_turn(_hand[0])
+	head_off = _of_turn(_hand[1])
+	_waist.global_position = waist
+	_w_waist = waist
+	_w_vel = Vector3.ZERO
+	_w_chest = cq
+	_w_head = hq
+
+## The clock going again: both put where those have got to, and let go.
+func _back(waist: Vector3, cq: Quaternion, hq: Quaternion) -> void:
+	_slowed = false
+	var cb := Basis(chest_off * cq)
+	var hb := Basis(head_off * hq)
+	_waist.global_position = waist
+	chest.global_transform = Transform3D(cb, waist + cb.y * CHEST_UP * _size)
+	head.global_transform = Transform3D(hb, waist + (cb.y * NECK_UP + hb.y * HEAD_UP) * _size)
+	for i in 2:
+		var b: RigidBody3D = [chest, head][i]
+		b.freeze = false
+		b.linear_velocity = Vector3.ZERO
+		b.angular_velocity = _hand_v[i]
+	_w_waist = waist
+	_w_vel = Vector3.ZERO
 	_w_chest = cq
 	_w_head = hq
 
@@ -229,6 +281,10 @@ static func _turn(q: Quaternion) -> Vector3:
 		q = -q
 	var a: float = 2.0 * acos(clampf(q.w, -1.0, 1.0))
 	return q.get_axis() * a if a > 1e-5 else Vector3.ZERO
+
+static func _of_turn(v: Vector3) -> Quaternion:
+	var a: float = v.length()
+	return Quaternion(v / a, a) if a > 1e-5 else Quaternion.IDENTITY
 
 ## A turn, but no further than `most`: as far as a back or a neck goes, eased
 ## up to rather than stopped at.

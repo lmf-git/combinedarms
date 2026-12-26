@@ -25,6 +25,8 @@ var fed_at := -10
 var _mesh: ArrayMesh = null
 var _mesh_at := Vector2(INF, INF)
 var _mesh_t := 0.0
+## How much of the town had been altered when it was made.
+var _mesh_of := -1
 
 func _ready() -> void:
 	clip_contents = true
@@ -46,12 +48,16 @@ func _process(delta: float) -> void:
 
 ## Every footprint in the box, and as far past it as he goes before it is made
 ## again (`MOVED`), in metres from where he is. Made again every couple of
-## seconds as well, because buildings come down.
+## seconds as well while buildings are coming down.
 func _rebuild(me: Vector2) -> void:
 	_mesh_at = me
 	_mesh_t = 2.0
+	_mesh_of = _altered()
 	var reach := Vector2.ONE * (SPAN * 0.5 + MOVED)
 	_mesh = BuildingShell.map_mesh(me - reach, me + reach, me, 3000, 0.15, HIGH, LOW)
+
+static func _altered() -> int:
+	return hash([Obstacles.edit_count(), Obstacles.generation])
 
 func _draw() -> void:
 	if state.is_empty():
@@ -61,7 +67,7 @@ func _draw() -> void:
 	var mid: Vector2 = size * 0.5
 	var frame := Rect2(Vector2.ZERO, size)
 	draw_rect(frame, Color(0.03, 0.06, 0.09, 0.62))
-	if _mesh == null or _mesh_at.distance_to(me) > MOVED or _mesh_t <= 0.0:
+	if _mesh == null or _mesh_at.distance_to(me) > MOVED or _mesh_t <= 0.0 and _mesh_of != _altered():
 		_rebuild(me)
 	if _mesh.get_surface_count() > 0:
 		draw_set_transform(mid + (_mesh_at - me) * ppm, 0.0, Vector2(ppm, ppm))

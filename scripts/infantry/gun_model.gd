@@ -326,6 +326,7 @@ static func sights(k: Kit, g: Dictionary, front_z: float, base: float) -> void:
 		IronSights.rifle(k, g, front_z, base)
 
 const IronSights := preload("res://scripts/infantry/guns/iron_sights.gd")
+const Chambers := preload("res://scripts/infantry/guns/chambers.gd")
 const DrumAction := preload("res://scripts/infantry/guns/drum_action.gd")
 
 ## Each weapon is drawn by its own file under `scripts/infantry/guns/`,
@@ -449,6 +450,10 @@ static func _rear_at_eye(root: Node3D, sight: float) -> float:
 							rear = maxf(rear, q.z)
 	return rear
 
+## What goes with a moving part in another finish: [which, what it is called].
+const GOES_WITH := {"slide": [["sdot", "Dots"]], "cylinder": [["bores", "Bores"]],
+	"crane": [["breech", "Breech"], ["fore", "ForeEnd"]]}
+
 static func _put_together(g: Dictionary, quiet: bool) -> Node3D:
 	var root := Node3D.new()
 	root.name = String(g["id"])
@@ -473,6 +478,11 @@ static func _put_together(g: Dictionary, quiet: bool) -> Node3D:
 	# a revolver's: the crane that swings out, and the cylinder on it
 	k.add("crane", MeshKit.mat(BLACK, 0.4, 0.6))
 	k.add("cylinder", MeshKit.mat(BLACK, 0.4, 0.6))
+	# ...and the dark inside of its chambers, and of a barrel that tips open
+	k.add("bores", MeshKit.mat(Color(0.030, 0.030, 0.032), 0.8, 0.2))
+	k.add("breech", MeshKit.mat(Color(0.030, 0.030, 0.032), 0.8, 0.2))
+	# (and the wood on it)
+	k.add("fore", MeshKit.mat(WOOD, 0.6, 0.02))
 	# a barrel that comes back in its receiver, and the brake on the end of it
 	k.add("recoil", MeshKit.mat(BLACK, 0.45, 0.5))
 	cur = k
@@ -545,8 +555,13 @@ static func _put_together(g: Dictionary, quiet: bool) -> Node3D:
 			k.mats["metal"] if key == "slide" else k.mats[key]), "M")
 		pm.position = -pv
 		pn.add_child(pm)
-		if key == "slide" and _touched.has(k.at("sdot")):
-			pn.add_child(MeshKit.mi(MeshKit.finish(k.at("sdot"), k.mats["sdot"]), "Dots"))
+		# what goes with it, in a finish of its own
+		for also: Array in GOES_WITH.get(key, []):
+			if not _touched.has(k.at(also[0])):
+				continue
+			var am := MeshKit.mi(MeshKit.finish(k.at(also[0]), k.mats[also[0]]), also[1])
+			am.position = -pv
+			pn.add_child(am)
 		root.add_child(pn)
 	# the cylinder turns on the crane, and swings out with it
 	var cyl_n := root.get_node_or_null("Cylinder") as Node3D
@@ -556,10 +571,11 @@ static func _put_together(g: Dictionary, quiet: bool) -> Node3D:
 			root.remove_child(cyl_n)
 			crane_n.add_child(cyl_n)
 			cyl_n.position -= crane_n.position
-		if g.get("swing_drum", false):
-			DrumAction.fill(cyl_n, float((k.pivots["chambers"] as Array)[1]))
-		elif k.pivots.has("chambers"):
-			_rounds_in_cylinder(cyl_n, g, k.pivots["chambers"])
+		if k.pivots.has("chambers"):
+			var ch: Array = k.pivots["chambers"]
+			var drum: bool = g.get("swing_drum", false)
+			Chambers.fill(cyl_n, ch[0], ch[1], DrumAction.Model.grenade() if drum else cartridge(id),
+				DrumAction.Model.spent_case() if drum else spent_brass(id))
 	_port_and_bolt(root, g, k)
 	if g.get("dot", false):
 		# the dot itself: small, bright, and the only lit thing on the weapon
@@ -717,9 +733,35 @@ static func cartridge(id: String) -> ArrayMesh:
 	MeshKit.cone(bt, d * 0.5, d * (0.32 if hand else 0.22), -case_l - out * 0.35, -case_l - out * 0.80, Vector3.ZERO, 10)
 	MeshKit.cone(bt, d * (0.32 if hand else 0.22), d * (0.12 if hand else 0.03), -case_l - out * 0.80, -case_l - out,
 		Vector3.ZERO, 10)
+	# and the primer in the middle of its base, of the same copper
+	MeshKit.cone(bt, d * 0.27, d * 0.27, 0.0002, -0.001, Vector3.ZERO, 10)
 	bt.commit(m)
 	m.surface_set_material(m.get_surface_count() - 1, _brass(Color(0.70, 0.40, 0.24)))
 	_rounds_cache[key] = m
+	return m
+
+## The same case fired: its mouth open and black inside, its primer struck.
+static var _spent := {}
+static func spent_brass(id: String) -> ArrayMesh:
+	var c: Dictionary = Firearm.CAL.get(id, Firearm.CAL["carbine"])
+	var key: String = String(c["name"])
+	if _spent.has(key):
+		return _spent[key]
+	var d: float = c["d"]
+	var cr: float = d * 0.62
+	var case_l: float = float(c["len"]) * (1.15 if Firearm.short_case(id) else 1.9)
+	var st := MeshKit.begin()
+	MeshKit.cone(st, cr * 1.04, cr * 1.04, 0.0, -0.0012, Vector3.ZERO, 10)
+	MeshKit.cone(st, cr * 0.86, cr * 0.86, -0.0012, -0.0024, Vector3.ZERO, 10)
+	MeshKit.cone(st, cr, cr * 0.97, -0.0024, -case_l, Vector3.ZERO, 10, false)
+	var m: ArrayMesh = MeshKit.finish(st, _brass(Color(c["col"]).darkened(0.12)))
+	var black := MeshKit.begin()
+	MeshKit.cone_in(black, cr * 0.9, cr * 0.9, -0.003, -case_l, Vector3.ZERO, 10)
+	MeshKit.cone(black, cr * 0.9, cr * 0.9, -0.002, -0.003, Vector3.ZERO, 10)
+	MeshKit.cone(black, d * 0.27, d * 0.27, 0.0002, -0.001, Vector3.ZERO, 10)
+	black.commit(m)
+	m.surface_set_material(m.get_surface_count() - 1, MeshKit.shared(Color(0.05, 0.045, 0.04), 0.9, 0.1))
+	_spent[key] = m
 	return m
 
 static var _brass_mats := {}
@@ -840,27 +882,6 @@ static func _shells_in(mag: Node3D, g: Dictionary) -> void:
 	mi.set_meta("whole", true)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mag.add_child(mi)
-
-## A revolver's six, in the chambers of its cylinder (`cyl`, about its own
-## axis): their heads flush with the back of it.
-static func _rounds_in_cylinder(cyl: Node3D, g: Dictionary, ch: Array) -> void:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = cartridge(String(g["id"]))
-	var n: int = 6
-	mm.instance_count = n
-	var r: float = ch[0]
-	var rear: float = ch[1]
-	for i in n:
-		# one at the top, under the bore
-		var a: float = PI * 0.5 + TAU * float(i) / float(n)
-		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(cos(a) * r, sin(a) * r, rear)))
-	mm.visible_instance_count = n
-	var mi := MultiMeshInstance3D.new()
-	mi.name = "Rounds"
-	mi.multimesh = mm
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	cyl.add_child(mi)
 
 ## The side view of a weapon, for an icon: every part's outline in (z, y),
 ## built once for each and kept. Uses the table's own sight, not anybody's

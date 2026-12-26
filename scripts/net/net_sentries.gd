@@ -1,7 +1,7 @@
 class_name NetSentries
 extends Node
-## Sentry turrets, and the heavy machine guns men get on (`GunPost`), on every
-## machine.
+## Sentry turrets, the heavy machine guns men get on (`GunPost`), the dogs that are let
+## loose (`AttackDog`) and the small drones (`Quadcopter`), on every machine.
 ##
 ## A sentry is put down by a player, and the machine he is on runs it: it
 ## picks its targets and fires the real rounds. It existed nowhere else -- on
@@ -16,7 +16,7 @@ extends Node
 ## every peer. A client sends to the host, which passes it on.
 
 var link: NetLink
-## Pictures of other machines' sentries: "peer:key" -> SentryTurret.
+## Pictures of other machines' sentries: "peer:key" -> SentryTurret, AttackDog or Quadcopter.
 var pictures := {}
 var _next_key := 1
 var _acc := 0.0
@@ -43,14 +43,28 @@ func publish(delta: float) -> void:
 	var ang := PackedFloat32Array()
 	var info := PackedInt32Array()
 	for n in world.get_tree().get_nodes_in_group("sentries"):
-		var st := n as SentryTurret
-		if st == null or not is_instance_valid(st) or st.ghost or st.is_queued_for_deletion():
+		if not (n is SentryTurret or n is AttackDog or n is Quadcopter) or n.ghost or n.is_queued_for_deletion():
 			continue
-		if not st.has_meta("net_sentry"):
-			st.set_meta("net_sentry", _next_key)
+		if not n.has_meta("net_sentry"):
+			n.set_meta("net_sentry", _next_key)
 			_next_key += 1
-		keys.append(int(st.get_meta("net_sentry")))
-		pos.append(st.global_position)
+		keys.append(int(n.get_meta("net_sentry")))
+		pos.append((n as Node3D).global_position)
+		var dg := n as AttackDog
+		if dg != null:
+			# (a dog: which way it is going, and how often it has bitten; bit 20 says that it is one)
+			ang.append_array([dg.rotation.y, 0.0, 0.0])
+			info.append(dg.bites | ((link.lt(dg.team) & 3) << 16) | ((1 if dg.alive else 0) << 18) | (1 << 20))
+			continue
+		var qc := n as Quadcopter
+		if qc != null:
+			# (a drone, bit 21: which way its camera looks and what is left in it; bit 22, that
+			# nobody is looking through it)
+			ang.append_array([qc.yaw, qc.pitch, qc.battery])
+			info.append(((link.lt(qc.team) & 3) << 16) | ((1 if qc.alive else 0) << 18) | (1 << 21)
+				| ((0 if qc.mine else 1) << 22))
+			continue
+		var st := n as SentryTurret
 		ang.append(st.facing)
 		ang.append(st._yaw)
 		ang.append(st._pitch)
@@ -82,8 +96,14 @@ func net_sentries(who: int, keys: PackedInt32Array, pos: PackedVector3Array,
 	var now := Time.get_ticks_msec()
 	for i in keys.size():
 		var id := "%d:%d" % [who, keys[i]]
-		var st := NetLink.live(pictures, id) as SentryTurret
 		var bits: int = info[i]
+		if (bits >> 20) & 1 == 1:
+			_dog(id, who, keys[i], pos[i], ang[i * 3], bits)
+			continue
+		if (bits >> 21) & 1 == 1:
+			_quad(id, who, keys[i], pos[i], ang.slice(i * 3, i * 3 + 3), bits)
+			continue
+		var st := NetLink.live(pictures, id) as SentryTurret
 		if st == null:
 			if (bits >> 18) & 1 == 0:
 				continue                    # dead before we ever saw it
@@ -104,14 +124,53 @@ func net_sentries(who: int, keys: PackedInt32Array, pos: PackedVector3Array,
 		st.global_position = pos[i]
 		st.net_picture(ang[i * 3 + 1], ang[i * 3 + 2], bits & 0xFFFF, (bits >> 18) & 1 == 1)
 
-## A picture here was hit: the damage goes to the machine whose sentry it is.
-func report_hit(st: SentryTurret, amount: float) -> void:
+func _dog(id: String, who: int, key: int, at: Vector3, yaw: float, bits: int) -> void:
+	var up: bool = (bits >> 18) & 1 == 1
+	var dg := NetLink.live(pictures, id) as AttackDog
+	if dg == null:
+		if not up:
+			return
+		dg = AttackDog.new()
+		dg.ghost = true
+		dg.team = link.lt((bits >> 16) & 3)
+		dg.net_owner = who
+		dg.net_key = key
+		dg.bites = bits & 0xFFFF
+		link.world.add_child(dg)
+		dg.global_position = at
+		pictures[id] = dg
+	dg.set_meta("t_rx", Time.get_ticks_msec())
+	dg.net_picture(at, yaw, bits & 0xFFFF, up)
+
+func _quad(id: String, who: int, key: int, at: Vector3, ang: PackedFloat32Array, bits: int) -> void:
+	var up: bool = (bits >> 18) & 1 == 1
+	var qc := NetLink.live(pictures, id) as Quadcopter
+	if qc == null:
+		if not up:
+			return
+		qc = Quadcopter.new()
+		qc.ghost = true
+		qc.team = link.lt((bits >> 16) & 3)
+		qc.net_owner = who
+		qc.net_key = key
+		qc.net_alone = (bits >> 22) & 1 == 1
+		qc.owner_node = null if qc.net_alone else NetLink.live(link.foot_ghosts, who)
+		var fight: Variant = link.world.get("cqb")
+		qc.arena = fight if is_instance_valid(fight) else null
+		link.world.add_child(qc)
+		pictures[id] = qc
+	qc.set_meta("t_rx", Time.get_ticks_msec())
+	qc.net_picture(at, ang[0], ang[1], ang[2], up)
+
+## A picture here (`st`: a sentry, a gun, a dog, a drone) was hit: the damage goes to the machine whose
+## it is.
+func report_hit(st: Node3D, amount: float) -> void:
 	if not link.active:
 		return
 	if link.is_host:
-		_hit_to(st.net_owner, st.net_key, amount)
+		_hit_to(int(st.get("net_owner")), int(st.get("net_key")), amount)
 	else:
-		rpc_id(1, "net_sentry_hit", st.net_owner, st.net_key, amount)
+		rpc_id(1, "net_sentry_hit", int(st.get("net_owner")), int(st.get("net_key")), amount)
 
 func _hit_to(who: int, key: int, amount: float) -> void:
 	if who == link.my_id:
@@ -131,16 +190,15 @@ func _take(key: int, amount: float) -> void:
 	if link.world == null:
 		return
 	for n in link.world.get_tree().get_nodes_in_group("sentries"):
-		var st := n as SentryTurret
-		if st != null and not st.ghost and int(st.get_meta("net_sentry", -1)) == key:
-			st.take_hit(amount, null)
+		if int(n.get_meta("net_sentry", -1)) == key and not bool(n.get("ghost")):
+			n.call("take_hit", amount, null)
 			return
 
 ## Pictures whose sentry has not been heard of for a while: gone.
 func _prune() -> void:
 	var now := Time.get_ticks_msec()
 	for id in pictures.keys():
-		var st := NetLink.live(pictures, id) as SentryTurret
+		var st := NetLink.live(pictures, id) as Node3D
 		if st == null:
 			pictures.erase(id)
 		elif now - int(st.get_meta("t_rx", now)) > LOST_MS:

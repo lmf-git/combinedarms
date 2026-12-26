@@ -81,6 +81,26 @@ static func split(weapon: String) -> Array:
 		weapon = weapon.substr(0, weapon.length() - 5)
 	return [weapon, walled, boom]
 
+## What he has done to himself, for the line that tells him so. A killstreak goes by its name.
+const HIS_OWN := {"grenade": "grenade", "c4": "C4", "claymore": "claymore", "mine": "mine", "law": "rocket",
+	"rpg": "rocket", "javelin": "missile", "stinger": "missile", "gl": "40 mm round", "m79": "40 mm round",
+	"mortar": "mortar", "fire": "fire", "flamer": "fire", "aa20": "shells"}
+
+static func own_doing(weapon: String) -> String:
+	var id: String = split(weapon)[0]
+	match id:
+		"fall":
+			return "you fell to your death"
+		"crash":
+			return "you hit it too fast to live through"
+		"", "explosion":
+			return "you were killed by an explosion"
+	if HIS_OWN.has(id):
+		return "you were killed by your own %s" % String(HIS_OWN[id])
+	if streak_of(id) != "":
+		return "you were killed by your own %s" % Killstreaks.name_of(id).to_lower()
+	return "you were killed"
+
 ## A name to put in the feed for whoever this is.
 static func name_of(n: Node, player: Node = null) -> String:
 	if n == null or not is_instance_valid(n):
@@ -92,6 +112,15 @@ static func name_of(n: Node, player: Node = null) -> String:
 	if n.has_method("display_name"):
 		return String(n.call("display_name"))
 	return String(n.name)
+
+## Who had the last of a vehicle or an aircraft, by name: whoever hit it here, or whoever hit it on
+## another machine (`NetLink.net_hit`, which leaves his name on it); "" for nobody.
+static func had_by(what: Node) -> String:
+	var by: Variant = what.get("last_by") if is_instance_valid(what) else null
+	if is_instance_valid(by):
+		return name_of(Killstreaks.whose(by))
+	return String((what.get_meta(&"net_by") as Array)[0]) if is_instance_valid(what) \
+		and what.has_meta(&"net_by") else ""
 
 static func team_of(n: Node) -> int:
 	if n == null or not is_instance_valid(n):
@@ -157,6 +186,16 @@ static func _gun_mesh(id: String) -> ArrayMesh:
 	_drawn[id] = m
 	return m
 
+## The next gun's that has not been drawn yet, made: one of them, while there is time to. The
+## first kill with each held its frame up for up to three thousandths of a second. False when
+## there are none left.
+static func get_ahead() -> bool:
+	for g: Dictionary in Firearm.KIT:
+		if not _drawn.has(String(g["id"])):
+			_gun_mesh(String(g["id"]))
+			return true
+	return false
+
 static func _gun_of(id: String) -> Array:
 	return _gun(id) if Firearm.index_of(id) > 0 or id == "carbine" else []
 
@@ -220,6 +259,16 @@ static func _shape(ci: CanvasItem, id: String, o: Vector2, h: float, c: Color) -
 			# a flame, and the lighter one inside it
 			_poly(ci, o, s, [0.05, -1.0, 0.45, -0.35, 0.62, 0.15, 0.40, 0.75, 0.0, 0.92,
 				-0.42, 0.72, -0.60, 0.20, -0.35, -0.15, -0.22, 0.10, -0.12, -0.45], c)
+		"fall", "crash":
+			# head first, and the ground
+			ci.draw_circle(o + Vector2(0.0, 0.42) * s, 0.21 * s, c)
+			var lf: float = maxf(1.4, s * 0.17)
+			ci.draw_line(o + Vector2(0.0, 0.25) * s, o + Vector2(0.0, -0.35) * s, c, lf * 1.3)
+			ci.draw_line(o + Vector2(0.0, -0.35) * s, o + Vector2(-0.34, -0.95) * s, c, lf)
+			ci.draw_line(o + Vector2(0.0, -0.35) * s, o + Vector2(0.34, -0.95) * s, c, lf)
+			ci.draw_line(o + Vector2(0.0, 0.05) * s, o + Vector2(-0.52, 0.40) * s, c, lf)
+			ci.draw_line(o + Vector2(0.0, 0.05) * s, o + Vector2(0.52, 0.40) * s, c, lf)
+			ci.draw_line(o + Vector2(-0.95, 0.92) * s, o + Vector2(0.95, 0.92) * s, c, lf)
 		"claymore":
 			# the curved box on its legs, and the fan it throws
 			_poly(ci, o, s, [-0.9, -0.55, 0.0, -0.75, 0.9, -0.55, 0.9, 0.15, 0.0, -0.05, -0.9, 0.15], c)

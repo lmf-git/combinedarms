@@ -368,7 +368,7 @@ static func _settle(at: Vector3, reach: float, drop: Callable) -> void:
 				var d4: float = drop.call(p4.x, p4.z)
 				if d4 < -0.02 and p4.y - (Sim.height_at(p4.x, p4.z) - d4) < 1.5:
 					(n as Node3D).global_position.y += d4
-	# the bodies, on their own patches of floor
+	# the bodies: let go, onto what is there now
 	for n in tree.get_nodes_in_group("ragdolls"):
 		if n is Ragdoll and near.call(n):
 			(n as Ragdoll).ground_dropped(drop)

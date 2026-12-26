@@ -1136,7 +1136,7 @@ static func slump(n: Node3D, held := Vector3(-0.5, 0.0, 0.0)) -> void:
 	var on: float = clampf(-held.x * 2.0, -0.4, 1.0)
 	var side: float = clampf(-held.y * 0.45 + randf_range(-0.2, 0.2), -0.45, 0.45)
 	n.rotation = Vector3(-0.42 * on, 0.0, side)
-	var hp: Variant = n.get_meta("head", null)
+	var hp: Variant = n.get_meta("head") if n.has_meta("head") else null
 	if is_instance_valid(hp) and hp is Node3D:
 		(hp as Node3D).rotation = Vector3(-0.7 if on > 0.0 else 0.45, 0.0, side + randf_range(-0.3, 0.3))
 

@@ -80,7 +80,10 @@ const LOOKS := {
 	&"thread": [false, false, Vector3.ZERO, Vector2(0.035, 1.0), true],
 	&"streak": [true, false, Vector3.ZERO, Vector2(0.104, 1.0), true],
 }
-## Over the sea, the air and the clouds, which are drawn by priority.
+## Over the sea, the air and the clouds, which are drawn by priority. Whatever is
+## seen through and may stand against the sky needs it: the air is laid over all
+## that is drawn before it, over open sky the whole depth of it, and a fallen
+## tower's dust hid the houses behind it and was hardly there beside them.
 const OVER := 6
 ## Nothing goes this fast (m/s): it has been moved.
 const LEAP := 12000.0

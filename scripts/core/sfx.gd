@@ -32,7 +32,8 @@ const ALL: Array[String] = ["autocannon", "beep", "bolt", "boom", "buffet", "car
 	"impact_hard", "impact_soft", "incoming_rocket", "incoming_shell", "incoming_warhead",
 	"killmark", "land", "launch", "mag_in", "mag_out", "mg", "motor_diesel", "motor_petrol",
 	"pin", "pip", "pistol", "pump", "ricochet", "rifle", "roar", "rotor", "servo", "shell",
-	"shot_far", "shotgun", "siren", "smg", "snap", "step_a", "step_b", "step_c", "suppressed",
+	"shot_far", "shotgun", "siren", "smg", "snap", "steel_crash", "steel_groan", "step_a", "step_b",
+	"step_c", "suppressed",
 	"thump", "tyre_squeal", "tyres", "whiz", "wind"]
 ## What a clip is made by, and so what makes a kept one out of date. In an
 ## exported build the scripts cannot be read, and VERSION stands for them.
@@ -393,6 +394,42 @@ static func _bake(id: String) -> AudioStreamWAV:
 				var env: float = pow(1.0 - t, 4.0)
 				b[i] = (sin(TAU * 62.0 * float(i) / RATE) * 0.8 + noise[i] * 0.5) * env
 			return _wav(_norm(b, 0.9), false)
+		"steel_crash":
+			# lattice coming down on the street: one great clang, and all of the rest of
+			# it after that, each bar with a ring of its own
+			var rng := RandomNumberGenerator.new()
+			rng.seed = 401
+			var hits: Array = [[0.0, 1.0, 310.0, 0.12], [0.012, 0.8, 470.0, 0.09], [0.03, 0.6, 205.0, 0.16]]
+			for k in 26:
+				var at: float = 0.05 + pow(rng.randf(), 1.6) * 1.1
+				hits.append([at, 0.5 * (1.0 - at * 0.72) * rng.randf_range(0.4, 1.0), rng.randf_range(380.0, 2300.0), rng.randf_range(0.012, 0.075)])
+			var n := int(RATE * 1.5)
+			var b := _clicks(hits, 1.5, 409)
+			var low := _noise(n, 0.10, 419)
+			for i in n:
+				var t := float(i) / float(n)
+				b[i] += low[i] * 0.7 * pow(1.0 - t, 5.0)
+			return _wav(_norm(b, 0.95), false)
+		"steel_groan":
+			# a mast folding: it grates and sings as it gives, by jerks, and lower as it goes
+			var n := int(RATE * 2.4)
+			var b := PackedFloat32Array()
+			b.resize(n)
+			var grit := _noise(n, 0.22, 421)
+			var jerk := _noise(n, 0.0009, 431)
+			var ph := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+			for i in n:
+				var t := float(i) / float(n)
+				var pull: float = clampf(0.5 + jerk[i] * 9.0, 0.0, 1.0)
+				var hz: float = lerpf(172.0, 92.0, t) * (1.0 + 0.16 * pull)
+				var v := 0.0
+				for k in 4:
+					ph[k] = fmod(ph[k] + hz * [1.0, 2.13, 3.71, 5.9][k] / RATE, 1.0)
+					# (a saw's edge, not a flute: it is stick and slip)
+					v += (sin(TAU * ph[k]) + 0.5 * (ph[k] * 2.0 - 1.0)) * [0.5, 0.42, 0.3, 0.16][k]
+				var env: float = clampf(t / 0.08, 0.0, 1.0) * pow(1.0 - t, 0.8)
+				b[i] = (v * (0.35 + 0.65 * pull) + grit[i] * 0.5 * pull) * env
+			return _wav(_norm(b, 0.8), false)
 		"pip":
 			# one pulse of the missile warning, short enough to be repeated
 			# a dozen times a second without running into itself

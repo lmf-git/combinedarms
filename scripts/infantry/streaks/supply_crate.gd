@@ -23,7 +23,13 @@ const LIFE := 150.0
 const SHARE := 6.0
 const VEST := 100.0
 
-var _landed := false
+## How many crates of vests there are lying about.
+static var vests := 0
+var _landed := false:
+	set(on):
+		if on != _landed and kind == "vest":
+			vests += 1 if on else -1
+		_landed = on
 var _life := LIFE
 var _served: Dictionary = {}
 var _chute: Node3D = null
@@ -49,9 +55,13 @@ func _ready() -> void:
 	_chute.add_child(cm)
 	global_position = target + Vector3(0.0, FALL_FROM, 0.0)
 
-## Is it down, and is there something in it that `who` has not had?
+func _exit_tree() -> void:
+	_landed = false
+
+## Is it down, and is there something in it that `who` has not had and has a use for?
 func has_for(who: Node) -> bool:
-	return _landed and kind == "supply" and int(who.get("team")) == team and not _served.has(who.get_instance_id())
+	return _landed and int(who.get("team")) == team and not _served.has(who.get_instance_id()) \
+		and (kind == "supply" or float(who.get("armour")) <= 0.0)
 
 ## Walked up to and taken from. Called by `Walker._take`.
 func resupply(who: Node) -> void:
@@ -93,8 +103,9 @@ func _physics_process(delta: float) -> void:
 				_chute.queue_free()
 			add_to_group("pickups")
 			Sfx.play_at(get_tree().current_scene, "thump", global_position, -6.0, 0.8, 120.0)
-			Sim.report("%s is down" % ("supply drop" if kind == "supply" else "vest drop"),
-				Sim.Ev.INFO)
+			if team == 0:
+				Sim.report("%s is down" % ("supply drop" if kind == "supply" else "vest drop"),
+					Sim.Ev.INFO)
 		return
 	_life -= delta
 	if _life <= 0.0:
@@ -105,7 +116,8 @@ func _physics_process(delta: float) -> void:
 		var sd := n as Node3D
 		if sd == null or not ("team" in sd) or int(sd.get("team")) != team:
 			continue
-		if sd is Walker or _served.has(sd.get_instance_id()):
+		# (the player on foot takes his by hand, and whoever is another machine's is served there)
+		if sd is Walker or sd is NetMan or bool(sd.get("ghost")) or _served.has(sd.get_instance_id()):
 			continue
 		if sd.global_position.distance_to(global_position) < SHARE:
 			_served[sd.get_instance_id()] = true

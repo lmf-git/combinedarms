@@ -922,6 +922,9 @@ func _bake_ground_mask() -> ImageTexture:
 func _mask_shapes(c: Vector2) -> Array:
 	var discs := PackedFloat32Array()      # x, z, solid, fade, channel
 	for pad in Sim.roads.town_pads:
+		# (levelled, but not paved: the launch base is grass between its roads)
+		if pad.get("grass", false):
+			continue
 		var pc: Vector2 = pad["c"]
 		var pr: float = pad["r"]
 		if not _in_box_of(c, pc, pr * 1.4):

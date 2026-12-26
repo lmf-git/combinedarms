@@ -23,7 +23,8 @@ extends RefCounted
 ## floors as someone climbed it (`BuildingShell.extend_to`); ["v", town, place,
 ## stage] a parked car dented, crippled, burnt out, run over or flattened
 ## (`CarWreck`); ["h", town, place, uid, what] one shot, in its panels or its
-## glass; ["s", town, prop, push] a prop run over.
+## glass; ["s", town, prop, push] a prop run over; ["k", town, how] the legs of its
+## crane, by a tank.
 
 static var out: Array = []
 ## Set while a remote event is being played: what it does is not sent back.
@@ -101,6 +102,8 @@ static func _play(e: Array) -> void:
 			CarWreck.shot_remote(String(e[1]), e[2], int(e[3]), e[4])
 		"s":
 			TownSet.crush_remote(String(e[1]), e[2], e[3])
+		"k":
+			TowerCrane.rammed_remote(String(e[1]), e[2])
 		"t", "c":
 			Gathering.remote(e)
 		"l":

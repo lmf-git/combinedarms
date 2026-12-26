@@ -103,7 +103,8 @@ func install() -> void:
 	# X is the wheel brakes in a cockpit
 	_add(&"flashbang",    [_key(KEY_X)])
 	# the equipment -- a claymore, a mine, C4: a tap sets one down or throws
-	# it, holding it sets off the C4 he has out. Y is nothing anywhere else.
+	# it, holding it sets off the C4 he has out. Everywhere else, and here with
+	# ALT or with nothing left in hand, Y is the weapon camera.
 	_add(&"equipment",    [_key(KEY_Y)])
 	# pointing something out to the side, and held, sending the fire team there
 	# (`Marks`). J is the way to the guns aboard a gunship, and nothing outside.

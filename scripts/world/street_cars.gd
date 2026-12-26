@@ -53,7 +53,9 @@ static func debris_material(m: Mesh) -> Material:
 	if m == null or m.get_surface_count() == 0:
 		return null
 	var mt: Material = m.surface_get_material(0)
-	if mt != _mat or _mat == null:
+	# (its colours are in its corners, where a bit off it has none of its own:
+	# `WaysideMeshes` says what colour the bits of a thing are)
+	if (mt != _mat or _mat == null) and not m.has_meta(&"paint"):
 		return mt
 	# asked for by every round that goes into one, and reading it out of the
 	# mesh waits for the card: once each

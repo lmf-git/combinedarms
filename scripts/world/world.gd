@@ -196,6 +196,7 @@ var roster_view: RosterView
 
 func _ready() -> void:
 	child_entered_tree.connect(sweep.note_child)
+	ServiceRecord.open()
 	# A lambda captures by value, so a closure that tries to carry the clock
 	# forward records cumulative totals dressed up as per-phase costs.
 	#
@@ -301,6 +302,10 @@ func _ready() -> void:
 	_mark.call("road network")
 	country_bases.site_country_fields()
 	_mark.call("siting airfields")
+	# and beside the roads, clear of all of that: the stops along them, and the
+	# launch base with a road of its own
+	scenery.wayside.plan()
+	_mark.call("wayside")
 	await _paint("Surveying the ground", 0.26)
 	terrain = Terrain.new()
 	terrain.name = "Terrain"
@@ -589,9 +594,8 @@ func _ready() -> void:
 		print("[boot] orbit view ready in %d ms" % (Time.get_ticks_msec() - t_ready))
 		# ...and everything the hangar can send you to, kept on disk, so
 		# picking it there is a read and not a bake: the painted ground of
-		# every region, and each town's (and the field's) picture from orbit.
-		# The first start pays for it here, with the screen still up; the
-		# rest find it all made.
+		# every region here, with the screen still up, and each town's (and
+		# the field's) picture from orbit behind the menu (`_map_the_rest`).
 		var t_warm := Time.get_ticks_msec()
 		var spots: Array = _mask_spots.duplicate()
 		for i in spots.size():
@@ -602,12 +606,7 @@ func _ready() -> void:
 		for st in scenery.sites:
 			var sc: Vector2 = st["c"]
 			dirs.append(Sim.chart_to_dir(sc.x, sc.y))
-		for i in dirs.size():
-			if planet.on_disk(dirs[i]):
-				continue
-			planet.warm(dirs[i])
-			while planet.warming():
-				await _paint("Mapping from orbit", 0.992, "%d of %d" % [i + 1, dirs.size()])
+		_map_the_rest(dirs)
 		print("[boot] cache warmed in %d ms" % (Time.get_ticks_msec() - t_warm))
 		# every sound there is, if this is the start that makes them
 		while not Sfx.made():
@@ -704,6 +703,19 @@ func _fly_past(t: float) -> void:
 		+ (CINE_AT - at).normalized() * 5200.0
 	cine_cam.look_at(Vector3(ahead.x, Sim.sea_at(ahead.x, ahead.y) + 120.0, ahead.y), Vector3.UP)
 
+## Pictures of `dirs`, places as they are seen from orbit, for the disk: one after another, and
+## only while the menu is up. They are eleven seconds each the first time there ever is one, and
+## the first start of all, or the first after the ground was drawn some other way, stood for a
+## minute and a half on its loading screen till it had the lot. Picked before its turn comes, a
+## place is made there and then, as anywhere else is that nobody has been to.
+func _map_the_rest(dirs: Array) -> void:
+	for d: Vector3 in dirs:
+		if planet.on_disk(d):
+			continue
+		while booting or running or planet.warming():
+			await get_tree().create_timer(0.5, true, false, true).timeout
+		planet.warm(d)
+
 ## Show where the build has got to and give the engine a frame to draw it in.
 func _paint(what: String, f: float, note := "") -> void:
 	if _loading != null:
@@ -778,7 +790,8 @@ func _environment() -> void:
 	# the atlas: texels a decimetre and more across, which crawled and shook
 	# as the view moved, and the bias that has to grow with them (Godot's
 	# 0.1 and 2.0) stood every building and car off its own shadow -- a gap of
-	# daylight under each. Short near splits and a small bias (`Sim.SHADOWS`).
+	# daylight under each. Short near splits, and a small bias along the light;
+	# the one along the surface is in texels, and goes with them (`Sim.SHADOWS`).
 	sun.shadow_bias = 0.03
 	sun.directional_shadow_pancake_size = 30.0
 	# (for a view that has to do without it)
@@ -1528,6 +1541,7 @@ func _make_player(id: String) -> void:
 	player.died.connect(func(w: Node) -> void:
 		if not (w as Aircraft).abandoned:
 			Sim.report("you were shot down", Sim.Ev.BAD)
+			ServiceRecord.died(KillFeed.had_by(w))
 		session.offer_redeploy())
 
 	if cam == null:
@@ -2071,6 +2085,10 @@ func _on_bandit_down(who: Node) -> void:
 	Sim.score += 400
 	if is_instance_valid(player):
 		player.kills += 1
+	# (in the record only if nobody else is known to have done it)
+	var by: Node = (who as Aircraft).last_by if who is Aircraft else null
+	if by == null or by == player or by == walker or by == tank or is_instance_valid(cqb) and cqb.streaks.is_his(by):
+		ServiceRecord.downed("aircraft", (who as Aircraft).last_cause if who is Aircraft else "")
 	Sim.report("%s splashed" % who.name, Sim.Ev.GOOD)
 
 # ---------------------------------------------------------------- landing

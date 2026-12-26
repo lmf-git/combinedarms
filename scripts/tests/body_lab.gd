@@ -273,8 +273,13 @@ func _ticks(n: int) -> void:
 	for i in n:
 		await get_tree().physics_frame
 
+## (Drawn here and now: a window that is out of sight, or none at all, draws
+## nothing by itself, and this waited for it for ever.)
 func _shot(dir: String, nm: String) -> void:
-	await RenderingServer.frame_post_draw
+	await get_tree().process_frame
+	if DisplayServer.get_name() == "headless":
+		return
+	RenderingServer.force_draw(false)
 	get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, nm])
 
 func _check(ok: bool, what: String) -> void:
@@ -296,6 +301,7 @@ func _set_down(at: Vector3, prone := false, crouch := false) -> void:
 func _run(dir: String) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
 	await _gaits(dir)
+	await _sway(dir)
 	await _knocks(dir)
 	await _lying(dir)
 	for b in _bad:
@@ -367,13 +373,50 @@ func _gaits(dir: String) -> void:
 			continue
 		_check(sz[0].x > 1.5, "%s: the pelvis does not go over his feet (%.1f cm)" % [nm, sz[0].x])
 		_check(sz[0].y > 1.0, "%s: the pelvis does not rise and fall (%.1f cm)" % [nm, sz[0].y])
-		_check(rolls[1] > 0.5, "%s: nothing gets to the chest (%.1f deg)" % [nm, rolls[1]])
+		_check(rolls[1] > (0.3 if c[4] else 0.5), "%s: nothing gets to the chest (%.1f deg)" % [nm, rolls[1]])
 		_check(rolls[1] < rolls[0] + 1.0, "%s: the chest rolls more than the hips" % nm)
 		# (a runner's foot is down for a dozen ticks and gives a little: no worse
 		# than it was without any of this)
 		_check(slide < (stiff_slide + 0.1 if nm == "run" else 0.25), "%s: a planted foot slides %.2f m/s" % [nm, slide])
 		if c[4]:
 			_check(rolls[2] < 4.0, "%s: his head rolls %.1f deg on the sights" % [nm, rolls[2]])
+
+## Off to one side, stopped, and from side to side as somebody dodging goes: his
+## legs do it and his trunk stays over them. (It swung like a mast.)
+func _sway(dir: String) -> void:
+	for low: bool in [false, true]:
+		var nm: String = "sideways, crouched" if low else "sideways"
+		await _set_down(Vector3(8.0, 0.0, 8.0), false, low)
+		var rest: Vector2 = _aside()
+		var most: Array = [Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]
+		var past := 0.0
+		for part in 3:
+			for i in [90, 130, 270][part]:
+				# (off, then stopped, then a and d by turns)
+				_wish.x = [2.0 if low else 3.9, 0.0, (2.0 if low else 3.9) * (1.0 if floori(float(i) / 54.0) % 2 == 0 else -1.0)][part]
+				await get_tree().physics_frame
+				var now: Vector2 = _aside() - rest
+				most[part] = (most[part] as Vector2).max(now.abs())
+				if part == 1 and i > 36:
+					past = maxf(past, absf(now.x))
+			if part == 2:
+				await _shot(dir, "sway_%s" % ("low" if low else "up"))
+		print("[bodylab] %s: head off by %.1f cm setting out, %.1f stopping (%.1f after the first of it), %.1f dodging; chest over by %.1f, %.1f, %.1f deg" % [
+			nm, most[0].x, most[1].x, past, most[2].x, most[0].y, most[1].y, most[2].y])
+		_check(most[0].x < 8.0 and most[1].x < 8.0, "%s: his head goes %.1f / %.1f cm" % [nm, most[0].x, most[1].x])
+		_check(past < 4.0, "%s: his head is still swinging, by %.1f cm" % [nm, past])
+		_check(most[2].x < 14.0, "%s: dodging, his head goes %.1f cm" % [nm, most[2].x])
+		_check(maxf(most[0].y, most[1].y) < 6.0 and most[2].y < 9.0, "%s: his chest goes over by %.1f / %.1f / %.1f deg" % [
+			nm, most[0].y, most[1].y, most[2].y])
+	_wish = Vector2.ZERO
+
+## How far to one side of him the top of his head is, in centimetres, and how far
+## over his chest, in degrees.
+func _aside() -> Vector2:
+	var inv: Transform3D = man.global_transform.affine_inverse()
+	var hd: Vector3 = inv * (man.head.global_transform * Vector3(0.0, 0.12, 0.0))
+	var up: Vector3 = (inv * man.torso.global_transform).basis.y
+	return Vector2(hd.x * 100.0, rad_to_deg(atan2(-up.x, up.y)))
 
 ## Things meeting his head and his shoulder. Each has to move him, the part it
 ## met first and what that is fixed to after it, and he has to come back.

@@ -1,5 +1,5 @@
 class_name CarpetRun
-extends Node3D
+extends CalledIn
 ## A B-2 down a line the player drew on the map, laying a carpet of bombs
 ## along it. It comes in from well short of the line at height, lets each bomb
 ## go early enough that it falls onto its own stretch of the line -- worked out
@@ -7,9 +7,6 @@ extends Node3D
 ## far side. The bombs are real: they fall, and where they land they go off as
 ## the match's own bombs do, credited to the man who called it.
 
-## A picture of a strike called on another machine: flies and goes off
-## here, and hurts nobody. See `Killstreaks.call_picture`.
-var picture := false
 ## What flies it and how. As set out here it is the B-2's carpet; the
 ## airstrike sets it up as a pair of strike jets low and fast with a stick
 ## of bombs (see `_call("strike_at")`). One run, so the release is worked
@@ -35,7 +32,6 @@ var max_bombs := 16
 ## A second aircraft on the leader's wing, in the run's own frame (x out to
 ## the right, z back), dropping every other bomb from its own track.
 var wing := Vector3.ZERO
-var arena: CqbMatch = null
 var from := Vector3.ZERO
 var to := Vector3.ZERO
 var bombs := 0
@@ -118,12 +114,7 @@ func _physics_process(delta: float) -> void:
 			# out of the back over the ramp, one after another; each is
 			# its own from there on
 			var sw := Switchblade.new()
-			sw.team = 0
-			sw.picture = picture
-			if has_meta("streak_team"):
-				sw.set_meta("streak_team", get_meta("streak_team"))
-			sw.arena = arena
-			sw.owner_node = arena.player if is_instance_valid(arena) else null
+			pass_on(sw)
 			sw.centre = drone_centre
 			sw.slot = _dropped
 			get_parent().add_child(sw)
@@ -132,8 +123,7 @@ func _physics_process(delta: float) -> void:
 			_dropped += 1
 			continue
 		var b := CarpetBomb.new()
-		b.arena = arena
-		b.picture = picture
+		pass_on(b)
 		b.vel = _dir * speed
 		b.cluster = cluster
 		b.payload = payload

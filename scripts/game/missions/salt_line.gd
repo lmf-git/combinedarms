@@ -120,13 +120,9 @@ func run() -> void:
 	move_squad(_site.spot("station"))
 	await cleared(station, 1)
 	done()
-	say("Sgt. Marsh", "Reyes, charge on the transmitter. Take that thing off the air.")
-	objective("Destroy the transmitter", tx.global_position)
-	plant(tx.global_position, tx, 3.0, 5.0, 4.5)
-	await destroyed([tx])
-	c.hud.prompt = ""
-	c.hud.progress = -1.0
-	done()
+	if standing([tx]) > 0:
+		say("Sgt. Marsh", "Reyes, charge on the transmitter. Take that thing off the air.")
+	await take_out("Destroy the transmitter", tx, 3.0, 5.0, 4.5)
 	say("Lantern", "Their net just went quiet. Good work, Two-One. Hold the ridge — the second wave is coming in behind you.", HQ)
 	await talk()
 	checkpoint()

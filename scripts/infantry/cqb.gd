@@ -45,6 +45,9 @@ static var quiet := false
 ## Copies of `Firearm.CLASSES`, so the gunsmith's changes last the session.
 static var classes: Array = []
 static var class_pick := 0
+## Whether the men of both sides earn killstreaks and send for them (`SideStreaks`), or only
+## the player does.
+static var ai_streaks := true
 ## Set from the command line, to deploy with a plain loadout instead.
 static var plain := false
 ## Offline, the side the player chose on arriving: 0 BLUE, the bloc of the
@@ -99,8 +102,11 @@ var range_mode := false
 
 ## Vehicles in the fight as well as men.
 var armour := false
+## A side has been sent one in a fight that began without (`tank_came`).
+var tanks_in := false
 var world: Node = null
 var streaks := Killstreaks.new(self)
+var side_streaks := SideStreaks.new(self)
 var mode: GameMode = null
 var centre := Vector2.ZERO
 ## The player's man in it, while there is one: he is cleared away when he gets
@@ -280,7 +286,9 @@ func _adopt_presurvey(ts: TownSet) -> bool:
 func _exit_tree() -> void:
 	Marks.all.clear()
 	Effects.credit = null
+	Effects.own = null
 	Effects.spare_team = -1
+	Effects.takes_sides = false
 	streaks.drop_warheads()
 
 func _ground(x: float, z: float) -> float:
@@ -735,7 +743,9 @@ static func covered_from(p: Vector3, from: Vector3) -> bool:
 # -------------------------------------------------------------------- the men
 ## How long before anybody on a side throws another of a kind: they take turns, or a
 ## street would be nothing but grenades.
-const THROW_EVERY := {"frag": Vector2(8.0, 15.0), "smoke": Vector2(16.0, 28.0)}
+const THROW_EVERY := {"frag": Vector2(8.0, 15.0), "smoke": Vector2(16.0, 28.0),
+	"flash": Vector2(12.0, 22.0), "c4": Vector2(3.0, 6.0), "flare": Vector2(110.0, 200.0),
+	"quad": Vector2(55.0, 95.0)}
 var _next_throw: Array[Dictionary] = [{}, {}]
 var _clock := 0.0
 
@@ -745,6 +755,142 @@ func may_throw(team: int, what: String) -> bool:
 func threw(team: int, what: String) -> void:
 	var span: Vector2 = THROW_EVERY[what]
 	_next_throw[team][what] = _clock + _rng.randf_range(span.x, span.y)
+
+## And how long before another man of a side goes and puts one of his charges down, how many
+## of them it has lying about at most, and how far apart they are.
+const LAY_EVERY := Vector2(10.0, 22.0)
+const LAID_MAX := 7
+const LAID_APART := 10.0
+var _next_lay := PackedFloat32Array([14.0, 14.0])
+## Nor nearer than this to either end of town, where a side comes in (`spawn_point`).
+const LAID_OFF := 30.0
+
+## Is it a man of `team`'s turn to put one down, and is there none of theirs by `at`?
+func may_lay(team: int, at: Vector3) -> bool:
+	if scripted or range_mode or _clock < _next_lay[team] or absf(at.z - centre.y) > 118.0 - LAID_OFF:
+		return false
+	var out := 0
+	for n in get_tree().get_nodes_in_group(&"charges"):
+		var c := n as Charge
+		if c == null or c.team != team or c.is_kit():
+			continue
+		out += 1
+		if c.global_position.distance_to(at) < LAID_APART:
+			return false
+	return out < LAID_MAX
+
+func laying(team: int) -> void:
+	_next_lay[team] = _clock + _rng.randf_range(LAY_EVERY.x, LAY_EVERY.y)
+
+## What is on the road, theirs and ours, as `_drive_armour` last found it; and where any of
+## it has been: {cell of the streets: true}.
+var _hulls: Array = []
+var _rutted := {}
+
+## One of the sides has been sent a tank (the ARMOUR DROP). Its crew drive it as they do those that a
+## fight with armour begins with; and two of the others are given something to use on it.
+func tank_came(t: Tank) -> void:
+	tanks_in = true
+	t.name = "%s %s" % ["Blue" if t.team == 0 else "Red", t.kind]
+	t.died.connect(world.street_fight._on_cqb_vehicle_down)
+	var tubes := 2
+	for m in _teams[1 - t.team]:
+		if tubes > 0 and is_instance_valid(m) and m is Soldier and (m as Soldier).has_a_hand() \
+				and (m as Soldier).launcher == "" and not (m as Soldier).suited:
+			(m as Soldier).launcher = "law" if (m as Soldier).team == 0 else "rpg"
+			(m as Soldier).rounds_heavy = 2
+			tubes -= 1
+
+## What `team` has on the road with a crew in it.
+func armour_of(team: int) -> Array[Tank]:
+	var out: Array[Tank] = []
+	for n in _hulls:
+		if is_instance_valid(n) and (n as Tank).team == team and (n as Tank).is_alive() and (n as Tank).manned():
+			out.append(n)
+	return out
+
+## Where a man with C4 goes: up to the nearest of their armour within `far`. INF: there is
+## none, or he has been sent somewhere, or has aircraft over him.
+func armour_for(s: Soldier, far: float) -> Vector3:
+	var best := Vector3.INF
+	var bd: float = far
+	for hull in armour_of(1 - s.team):
+		var d: float = hull.global_position.distance_to(s.global_position)
+		if d < bd:
+			bd = d
+			best = hull.global_position
+	if best == Vector3.INF or scripted or under_air(s.team) or _told(s) != Vector3.INF:
+		return Vector3.INF
+	return _free_near(best)
+
+## Is this in the road, about where something has been along it? (They all go by the same
+## streets, theirs and ours, and from middle to middle of these cells.)
+const RUT := 2.2
+
+func in_the_tracks(at: Vector3) -> bool:
+	var c: Vector2i = _vcell(at)
+	var mid: Vector3 = _vcell_pos(c)
+	return _rutted.has(c) and Vector2(mid.x - at.x, mid.z - at.z).length() < RUT
+
+## Where the last of the others was that `team` has heard of; or, of none, where they come in.
+func last_heard(team: int) -> Vector3:
+	var best := Vector3.INF
+	var age := INF
+	for c: Array in _contacts[team]:
+		if float(c[1]) < age:
+			age = c[1]
+			best = c[0]
+	return best if best != Vector3.INF else their_end(team)
+
+## The end of town that the other side of `team` comes in from (`spawn_point`).
+func their_end(team: int) -> Vector3:
+	var at := Vector3(centre.x, 0.0, centre.y + (-118.0 if NetLink.local_team(team) == 0 else 118.0))
+	var p: Vector3 = _free_near(at)
+	return p if p != Vector3.INF else at
+
+## Beside the beacon the player left (`Charge`), if he did and it can be come in by: INF if not. It is
+## one of the times that it is good for.
+func by_beacon() -> Vector3:
+	var b: Charge = Charge.beacon(get_tree())
+	if b == null:
+		return Vector3.INF
+	for e in enemies_of(0):
+		if is_instance_valid(e) and e.is_alive() \
+				and (e as Node3D).global_position.distance_to(b.global_position) < Charge.STOOD_OVER:
+			Sim.report("they are standing over your beacon — in from your own end", Sim.Ev.BAD)
+			return Vector3.INF
+	var up := Vector3(0.0, 0.6, 0.0)
+	for k in 16:
+		var a: float = TAU * float(k) / 8.0
+		var p: Vector3 = b.global_position + Vector3(sin(a), 0.0, cos(a)) * (1.0 if k < 8 else 1.7)
+		p.y = Firearm.floor_for(p + up)
+		if absf(p.y - b.global_position.y) > 0.5 or Obstacles.blocks(p + up * 1.5, 0.35) >= 0 \
+				or Obstacles.segment(b.global_position + up, p + up) < 1.0:
+			continue
+		b.stock -= 1.0
+		Sim.report("in by your beacon — %s" % ("%d more times" % int(b.stock) if b.stock > 1.0
+			else "once more" if b.stock > 0.0 else "that was the last of it"), Sim.Ev.GOOD)
+		if b.stock <= 0.0:
+			b.take_away()
+		return p
+	return Vector3.INF
+
+## What a man in this place on his side has with him: two in ten claymores, as many C4 and mines if
+## there is anything to use them on, a medic's bag, a box of ammunition.
+func _charge_for(slot: int) -> String:
+	match slot % 5:
+		0:
+			return "claymore"
+		1:
+			# (one of them goes on looking over the houses while the others see to the road)
+			return "mine" if armour and slot != 6 else "quad"
+		3:
+			return "c4" if armour else "claymore"
+		2:
+			return "medic"
+		4:
+			return "ammo"
+	return ""
 
 func enemies_of(team: int) -> Array:
 	return _teams[1 - team]
@@ -843,7 +989,7 @@ func _spawn(team: int, slot: int) -> void:
 	s.dmg_scale = 0.62 if team == 1 else 1.0
 	# One man in each squad carries the rockets when there is armour about,
 	# and one the missile when there is anything overhead.
-	if armour and slot == 2:
+	if (armour or tanks_in) and slot == 2:
 		s.launcher = "law" if team == 0 else "rpg"
 		s.callsign += " (AT)"
 	elif armour and slot == 7:
@@ -858,6 +1004,9 @@ func _spawn(team: int, slot: int) -> void:
 		s.launcher = "stinger"
 		s.rounds_heavy = 2
 		s.callsign += " (AA)"
+	if s.launcher == "" and not scripted and not range_mode:
+		s.charge = _charge_for(slot)
+		s.charges = 1 if s.charge == "quad" else int(Charge.CARRY.get(s.charge, 0))
 	s.yaw = 0.0 if team == 0 else PI
 	add_child(s)
 	s.global_position = spawn_point(team, slot)
@@ -872,12 +1021,14 @@ func _on_died(who: Soldier, killer: Node, head: bool) -> void:
 	if (killer != null and is_instance_valid(killer) and killer is Aircraft) \
 			or String(KillFeed.split(who.last_cause)[0]) in ["air", "strafe", "strike", "nuke"]:
 		_note_air_kill(who.team)
-	var by_player: bool = killer != null and is_instance_valid(killer) \
-		and (killer == player or (not is_instance_valid(player) and killer == streaks.caller()))
-	# A hit a player on another machine landed: his kill, for his streaks.
-	if Sim.net != null and Sim.net.active and Sim.net.is_host and int(Sim.net.units.crediting) > 1:
-		Sim.net.units.credit_kill(int(Sim.net.units.crediting), who.callsign, head)
-	elif by_player:
+	# A hit a player on another machine landed, or something he sent for: his kill, for his streaks.
+	var by: Node = Killstreaks.whose(killer)
+	var peer: int = _peer_of(by)
+	if peer <= 1:
+		side_streaks.put_down(by, who.team)
+	if peer > 1:
+		Sim.net.units.credit_kill(peer, who.callsign, head)
+	elif streaks.is_his(by):
 		credit_kill(who.callsign, head)
 	elif who.team == 1 and Marks.mine_on(who):
 		# somebody else's shot, at a man this player had pointed out
@@ -888,6 +1039,12 @@ func _on_died(who: Soldier, killer: Node, head: bool) -> void:
 		mode.register_kill(who.team)
 	if not scripted:
 		_queue.append([RESPAWN, who.team, int(who.get_meta("slot", 0))])
+
+## The player of another machine whose doing it is: the one whose hit is just now being put to one of the
+## host's (`NetUnits.crediting`), or who sent for what did it. 0 if it is nobody's there.
+func _peer_of(by: Node) -> int:
+	var peer: int = int(Sim.net.units.crediting) if Sim.net != null and Sim.net.active and Sim.net.is_host else 0
+	return (by as StreakHand).peer if peer <= 1 and by is StreakHand else peer
 
 ## A man dropped by the player on this machine: the count, the streak and what
 ## the streak has earned. Called for a kill made here, and in a session for one
@@ -933,30 +1090,33 @@ func _sync_net_men() -> void:
 
 ## One line of the kill feed. A man in a vehicle is credited as the vehicle's
 ## driver, and the player as YOU.
+## `there` is his name if he did it from another machine and nothing of him is here to be asked.
 func _feed(killer: Node, victim: String, victim_team: int, weapon: String,
-		head := false) -> void:
+		head := false, there := "") -> void:
 	# Either of them may be gone by now -- the man who fired the round dead
 	# before it landed, the player's walker freed when he climbed into
 	# something -- and a freed object handed to a typed parameter is an error
 	# before the function can look at it.
-	var me: Node = player if is_instance_valid(player) else null
-	var by: Node = killer if is_instance_valid(killer) else null
-	if by is Tank and is_instance_valid(world) and world.get("tank") == by:
-		by = me
-	var kname: String = KillFeed.name_of(by, me)
-	var kteam: int = KillFeed.team_of(by)
-	if by != null and by == me:
-		kteam = 0
+	var by: Node = Killstreaks.whose(killer if is_instance_valid(killer) else null)
+	var mine: bool = streaks.is_his(by)
+	var kname: String = "YOU" if mine else KillFeed.name_of(by)
+	var kteam: int = 0 if mine else KillFeed.team_of(by)
+	if by == null and there != "":
+		kname = there
+		kteam = 1 - victim_team
 	if kname == victim:
 		kname = ""
 	Sim.kill(kname, kteam, victim, victim_team, weapon, head)
-	if Sim.net != null and Sim.net.active and Sim.net.is_host:
+	# (himself he tells of by his name: `NetLink.report_down`. The others read "YOU" here, and it
+	# was not they)
+	if Sim.net != null and Sim.net.active and Sim.net.is_host and victim != "YOU":
 		Sim.net.broadcast_feed(kname if kname != "YOU" else Sim.net.name_of(1), kteam,
 			victim, victim_team, weapon, head)
 
 ## The player went down.
-func feed_player(by: Node, weapon: String) -> void:
-	_feed(by, "YOU", 0, weapon)
+func feed_player(by: Node, weapon: String, there := "") -> void:
+	_feed(by, "YOU", 0, weapon, false, there)
+	side_streaks.put_down(Killstreaks.whose(by), 0)
 
 ## A vehicle was knocked out. It counts the same as a man.
 func vehicle_down(team: int, what: String, who: Node = null) -> void:
@@ -965,8 +1125,15 @@ func vehicle_down(team: int, what: String, who: Node = null) -> void:
 	var by: Node = last if is_instance_valid(last) else null
 	var cause: String = String(who.get("last_cause")) \
 		if is_instance_valid(who) and "last_cause" in who else "explosion"
-	_feed(by, what, team, cause if cause != "" else "explosion")
-	if team == 1 and by != null and by == streaks.caller():
+	_feed(by, what, team, cause if cause != "" else "explosion", false,
+		KillFeed.had_by(who) if by == null and is_instance_valid(who) else "")
+	# a player's on another machine, who hit it last: his, and nobody's here
+	var peer: int = _peer_of(Killstreaks.whose(by))
+	if peer > 1:
+		Sim.net.units.credit_kill(peer, what, false, 300)
+	else:
+		side_streaks.put_down(Killstreaks.whose(by), team)
+	if peer <= 1 and team == 1 and streaks.is_his(by):
 		streaks.points += 300
 		credit_kill(what, false)
 	Sim.report("%s %s knocked out" % ["our" if team == 0 else "their", what],
@@ -979,7 +1146,7 @@ func vehicle_down(team: int, what: String, who: Node = null) -> void:
 ## side -- the AI does not look where it is going well enough for that to be
 ## anything but a way of losing your own squad.
 func _under_wheels() -> void:
-	if not armour:
+	if not (armour or tanks_in):
 		return
 	for v in get_tree().get_nodes_in_group("vehicles"):
 		var t := v as Tank
@@ -1033,7 +1200,7 @@ func _vcell(p: Vector3) -> Vector2i:
 ## building in the way, where it stays. So it is given the next corner
 ## instead, a route at a time, and somewhere new to go when it arrives.
 func _drive_armour(delta: float) -> void:
-	if not armour:
+	if not (armour or tanks_in):
 		return
 	_drive_t -= delta
 	if _drive_t > 0.0:
@@ -1047,6 +1214,9 @@ func _drive_armour(delta: float) -> void:
 		var hv := v as Tank
 		if hv != null and is_instance_valid(hv) and hv.alive:
 			hulls.append(hv)
+			if hv.manned():
+				_rutted[_vcell(hv.global_position)] = true
+	_hulls = hulls
 	var live := {}
 	for t in hulls:
 		if not t.ai or t.occupied:
@@ -1218,6 +1388,7 @@ func _process(delta: float) -> void:
 	var _pc := Sim.prof_at()
 	_refresh_routes(delta)
 	streaks.support(delta)
+	side_streaks.tick(delta)
 	_under_wheels()
 	_drive_armour(delta)
 	Sim.prof_end(&"cqb.match", _pc)

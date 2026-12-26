@@ -179,7 +179,7 @@ func _build_settings(parent: Control) -> void:
 	_rate = _check(body, "SHOW FRAME RATE", func(on: bool) -> void: Sim.show_rate = on)
 
 	_section(body, "SAVED DATA")
-	var note := _label("Survival: every player's progress, the loot taken and everything built — kept on this computer, and by a dedicated server run from this folder.", 12, DIM)
+	var note := _label("Survival: every player's progress, the loot taken and everything built — kept on this computer, and by a dedicated server run from this folder. And your service record.", 12, DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size = Vector2(540, 0)
 	body.add_child(note)
@@ -322,6 +322,8 @@ func _on_wipe() -> void:
 	_wipe.text = "CLEAR ALL SAVED DATA"
 	_wipe.modulate = Color(1, 1, 1)
 	var n := SurvivalSave.wipe_all()
+	if ServiceRecord.book != null:
+		n += ServiceRecord.book.wipe()
 	var said := "%d saved files cleared." % n
 	# a survival world running here goes with its saves, or the next autosave
 	# would write it all back

@@ -799,14 +799,22 @@ static func _assemble(spec: Dictionary) -> Dictionary:
 			out["burners"].append(gmi)
 
 	# no reheat, no plume either
-	for n in (nozzles if has_reheat else []):
-		var fst := MeshKit.begin()
-		MeshKit.cone(fst, nr * 0.80, 0.03, 0.0, 4.2, Vector3.ZERO, 8, false)
-		var fmi := MeshKit.mi(MeshKit.finish(fst, _burning()), "AB")
-		fmi.position = n + Vector3(0, 0, 0.5)
+	for n_i in (nozzles.size() if has_reheat else 0):
+		var fmi := MeshKit.mi(_plume(nr, flat_nozzles), "AB")
 		fmi.scale = Vector3(0.001, 0.001, 0.001)
 		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(fmi)
+		# out of the throat, and on whatever turns it: it stayed pointing aft out of the
+		# side of a nozzle that had swung away from it
+		var on: Node3D = root
+		fmi.position = Vector3(0, 0, PLUME_IN)
+		if flat_nozzles:
+			on = (out["nozzles"][n_i] as Node3D).get_meta("jet")
+			fmi.position = Vector3(0, 0, FLAT_IN)
+		elif vector_nozzles and not stovl:
+			on = out["nozzles"][n_i]
+		else:
+			fmi.position += nozzles[n_i] as Vector3
+		on.add_child(fmi)
 		out["ab"].append(fmi)
 	# what glows in the nozzle and what comes out of it go where it goes
 	if stovl:
@@ -1086,6 +1094,7 @@ static func _assemble(spec: Dictionary) -> Dictionary:
 		var dmat := MeshKit.mat(Color(0.10, 0.10, 0.11, 0.18), 0.9, 0.0)
 		dmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		dmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		dmat.render_priority = Puffs.OVER
 		var disc := MeshKit.mi(MeshKit.finish(dst, dmat), "Disc")
 		disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		hub.add_child(disc)
@@ -1657,6 +1666,32 @@ static func _assemble(spec: Dictionary) -> Dictionary:
 static var _flame_mat: ShaderMaterial = null
 static var _glow_mat: ShaderMaterial = null
 
+## How far behind the middle of a round nozzle, and behind the hinges of a flat one's
+## flaps, its plume begins: inside it, where the lip hides the start.
+const PLUME_IN := 0.70
+const FLAT_IN := 0.50
+
+## What a reheated engine throws out behind it, in the shape of what it comes out of:
+## round out of a round nozzle of radius `nr`, a flat sheet from between two flaps that
+## goes to an oval as it leaves them. No wider than the throat until it is clear of the
+## lip; only then does it swell, and burn away to nothing. It was one round cone for
+## every engine, wider than any of them: on the F-22 it stood out through both flaps.
+static func _plume(nr: float, flat: bool) -> ArrayMesh:
+	var rings: Array = []
+	# [how far back, half width, half height, how square (2 is round)]
+	var shape: Array = [[0.0, 0.60, 0.60, 2.0], [0.40, 0.60, 0.60, 2.0], [1.0, 0.72, 0.72, 2.0],
+		[1.9, 0.66, 0.66, 2.0], [3.2, 0.38, 0.38, 2.0], [4.2, 0.05, 0.05, 2.0]]
+	var k: float = nr
+	if flat:
+		k = 1.0
+		shape = [[0.0, 0.50, 0.12, 9.0], [0.62, 0.50, 0.12, 9.0], [1.2, 0.53, 0.18, 5.0],
+			[2.1, 0.45, 0.17, 3.0], [3.2, 0.27, 0.10, 2.4], [4.2, 0.05, 0.02, 2.0]]
+	for q: Array in shape:
+		rings.append(MeshKit.ring(float(q[1]) * k, float(q[2]) * k, 0.0, q[0], q[3], 20))
+	var st := MeshKit.begin()
+	MeshKit.loft(st, rings, Vector3(0, 0, 2.1), false, false)
+	return MeshKit.finish(st, _burning())
+
 ## Afterburner plume. A flat additive cone just reads as a grey paper cone, so
 ## this shades along the axis: white hot at the throat, through the blue
 ## stoichiometric core, out to orange, with shock diamonds and an edge falloff
@@ -2059,7 +2094,14 @@ static func _flat_nozzle(root: Node3D, out: Dictionary, at: Vector3, mat_paint: 
 		flap.add_child(MeshKit.mi(MeshKit.finish(ist, mat_dark), "Inner"))
 		pivot.add_child(flap)
 		flaps.append(flap)
+	# and between them, turning as they do, what the plume is on
+	var jet := Node3D.new()
+	jet.name = "Jet"
+	jet.position = Vector3(0, 0, -0.02)
+	pivot.add_child(jet)
+	flaps.append(jet)
 	pivot.set_meta("flaps", flaps)
+	pivot.set_meta("jet", jet)
 
 ## Everything mounted out on a wing -- the engines and their propellers, the
 ## stores under it, the lamp on its tip -- goes on the wing, so that it goes

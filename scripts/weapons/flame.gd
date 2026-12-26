@@ -153,6 +153,7 @@ func _ready() -> void:
 		_shader.code = SHADER
 	_mat = ShaderMaterial.new()
 	_mat.shader = _shader
+	_mat.render_priority = Puffs.OVER
 	_mat.set_shader_parameter("seed", randf() * 10.0)
 	_mi = MeshInstance3D.new()
 	_mi.mesh = _mesh

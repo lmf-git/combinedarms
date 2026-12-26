@@ -1,12 +1,9 @@
 class_name CarpetBomb
-extends Node3D
+extends CalledIn
 ## One of the carpet: a cluster canister that falls, opens over the line and
 ## lets its bomblets go, each of which goes off on whatever it meets first -- a
 ## roof or the road. All of it falls in the same flight model a round flies.
 
-## A picture of a strike called on another machine: flies and goes off
-## here, and hurts nobody. See `Killstreaks.call_picture`.
-var picture := false
 ## What the air takes off it per metre. A canister with its fins out is a
 ## draggy thing: it sheds the bomber's two hundred and thirty metres a
 ## second inside the first few hundred metres and comes down steepening, at
@@ -39,7 +36,6 @@ func place(at: Vector3) -> void:
 ## Where a cluster canister opens, above the ground, and what is in it.
 const OPEN_AT := 250.0
 const BOMBLETS := 8
-var arena: CqbMatch = null
 var vel := Vector3.ZERO
 var cluster := false
 ## See `CarpetRun.payload`.
@@ -84,6 +80,7 @@ func _ready() -> void:
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		mat.albedo_color = Color(0.92, 0.93, 0.95, 0.32)
+		mat.render_priority = Puffs.OVER
 		tm.material = mat
 		CarpetBomb.trail_mesh = tm
 	var trail := MeshInstance3D.new()
@@ -107,8 +104,7 @@ func _physics_process(delta: float) -> void:
 		var side: Vector3 = fwd.cross(Vector3.UP)
 		for i in BOMBLETS:
 			var c := CarpetBomb.new()
-			c.arena = arena
-			c.picture = picture
+			pass_on(c)
 			c.bomblet = true
 			# strung out along the run and kept narrow across it: thrown
 			# evenly all round, each canister made a patch ninety metres
@@ -134,16 +130,15 @@ func _physics_process(delta: float) -> void:
 			ns.from = hit
 			ns.to = hit
 			ns.delay = 0.0
-			ns.picture = picture
 			ns.why = "wp"
-			ns.owner_node = arena.player if is_instance_valid(arena) else null
+			pass_on(ns)
 			world0.add_child(ns)
 		queue_free()
 		return
 	if nxt.y <= floor_y:
 		if is_instance_valid(arena):
 			arena.streaks.bomb(Vector3(nxt.x, floor_y, nxt.z), 1.0 if bomblet else 1.25, bomblet,
-				"carpet", picture)
+				"carpet", self)
 		else:
 			Effects.explosion(get_tree().current_scene, Vector3(nxt.x, floor_y, nxt.z), 6.0)
 		queue_free()

@@ -37,6 +37,9 @@ func parse() -> void:
 			CqbMatch.by_points = true
 			if a.contains("="):
 				CqbMatch.point_goal = int(a.substr(9))
+		elif a.begins_with("--aistreaks="):
+			# --aistreaks=off: only the player earns killstreaks, as it was
+			CqbMatch.ai_streaks = a.substr(12) != "off"
 		elif a.begins_with("--cqbkit="):
 			var kv := a.substr(9).split(",")
 			if kv.size() >= 2:

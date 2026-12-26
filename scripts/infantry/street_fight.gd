@@ -259,17 +259,7 @@ func tick_cqb_support(delta: float) -> void:
 		if not is_instance_valid(world.cqb_tel):
 			world.cqb_tel_t = 0.0
 			return
-		# Nobody is sitting in it to lay the tubes, so the mission does: the
-		# bearing to the mark and the elevation that carries that far.
-		if world.cqb_tel.vclass() != "tel" and world.cqb_tel.map_target != Vector3.INF:
-			var mk: Vector3 = world.cqb_tel.map_target
-			world.cqb_tel.turret_yaw = atan2(mk.x - world.cqb_tel.global_position.x,
-				-(mk.z - world.cqb_tel.global_position.z))
-			var sol: Dictionary = world.cqb_tel.fire_solution(mk, float(VehicleSpec.KINDS[world.cqb_tel.kind]["muzzle"]))
-			if not sol.is_empty():
-				world.cqb_tel.turret_pitch = float(sol["elev"])
-				world.cqb_tel.turret_yaw = float(sol.get("yaw", world.cqb_tel.turret_yaw))
-		if world.cqb_tel.lay_error() < 0.04 and world.cqb_tel.fire_main(world):
+		if FireMission.lay_and_fire(world.cqb_tel, world):
 			if not _cqb_tel_fired:
 				_cqb_tel_fired = true
 				world.cqb_tel_t = minf(world.cqb_tel_t, 22.0)    # long enough for a ripple to land
@@ -681,11 +671,11 @@ func town_set(i: int, unhurried := false) -> TownSet:
 		world.remove_child(have)
 		have.free()
 		_town_sets.erase(i)
-	if not is_instance_valid(world.scenery) or i < 0 or i >= world.scenery.sites.size():
+	if not is_instance_valid(world.scenery) or i < 0 or i >= world.scenery.places.size():
 		return null
-	var st: Dictionary = world.scenery.sites[i]
-	var ts := TownSet.new()
-	ts.name = "TownSet %s" % String(st.get("name", str(i)))
+	var st: Dictionary = world.scenery.places[i]
+	var ts: TownSet = WaySet.new() if st.has("way") else TownSet.new()
+	ts.name = "TownSet %s" % (String(st.get("name", str(i))) if not st.has("way") else "way %d" % int(st["way"]))
 	ts.slow = unhurried
 	ts.scenery = world.scenery
 	world.add_child(ts)
@@ -741,6 +731,14 @@ const SET_ZOOM_MAX := 30000.0
 ## would be built again whole.
 const SCARRED_KEPT := 5
 
+## A stop by the road is a few dozen things and no town: it is stood up from
+## nearer, by how far off it looks, and taken down again sooner.
+const STOP_SEEN := 1500.0
+const STOP_LEFT := 2100.0
+## Further from everybody than this, and it is not even asked how far off it
+## looks: there are a hundred and seventy of them.
+const STOP_ASKED := 6000.0
+
 ## Stand a town's set up as you come to it and take it down once it is well
 ## behind you. Never more than one in a tick: it is a couple of hundred meshes.
 func tick_town_sets(delta: float) -> void:
@@ -751,6 +749,7 @@ func tick_town_sets(delta: float) -> void:
 		_open_near()
 	if world.running:
 		TownSet.serve_blasts(self)
+		WaySet.serve(self)
 	_town_tick -= delta
 	if _town_tick > 0.0 or not is_instance_valid(world.scenery):
 		return
@@ -763,12 +762,17 @@ func tick_town_sets(delta: float) -> void:
 		return
 	var built := false
 	var left: Array = []
-	for i in world.scenery.sites.size():
-		var c: Vector2 = world.scenery.sites[i]["c"]
+	var towns: int = world.scenery.sites.size()
+	for i in world.scenery.places.size():
+		var c: Vector2 = world.scenery.places[i]["c"]
 		var d := INF
 		for f in focus:
 			d = minf(d, Vector2((f as Vector3).x - c.x, (f as Vector3).z - c.y).length())
 		var have: bool = _town_sets.has(i) and is_instance_valid(_town_sets[i])
+		var stop: bool = int(world.scenery.places[i].get("way", -1)) >= 0
+		if stop and not have and d > STOP_ASKED:
+			continue
+		var near: float = STOP_SEEN if stop else SET_SEEN
 		# how near it looks, from the eye and in any zoomed view
 		var looks := INF
 		if d < SET_ZOOM_MAX:
@@ -776,12 +780,13 @@ func tick_town_sets(delta: float) -> void:
 			for f in focus:
 				looks = minf(looks, (f as Vector3).distance_to(c3))
 			var zoom: float = Effects.zoomed_off(c3)
-			world.scenery.show_props_to(i, zoom < SET_SEEN)
+			if i < towns:
+				world.scenery.show_props_to(i, zoom < SET_SEEN)
 			looks = minf(looks, zoom)
-		if not have and (d < 1300.0 or looks < SET_SEEN) and not built and world.running:
+		if not have and (d < 1300.0 and not stop or looks < near) and not built and world.running:
 			town_set(i, true)
 			built = true
-		elif have and d > 3600.0 and looks > SET_SEEN * 1.3:
+		elif have and d > (STOP_LEFT if stop else 3600.0) and looks > near * 1.3:
 			var ts: TownSet = _town_sets[i]
 			if is_instance_valid(world.cqb) and world.cqb.dressing == ts:
 				continue
@@ -959,6 +964,9 @@ func _on_cqb_deploy(what: String) -> void:
 		if is_instance_valid(world.walker):
 			var all: Array = CqbMatch.kit_classes()
 			world.walker.apply_class(all[clampi(CqbMatch.class_pick, 0, all.size() - 1)])
+			var by: Vector3 = world.cqb.by_beacon()
+			if by != Vector3.INF:
+				world.walker.global_position = by
 			world.walker.shelter(false)
 			world.walker.set_physics_process(true)
 			world.walker.activate()
@@ -1056,11 +1064,14 @@ func _cqb_armour(c3: Vector3) -> void:
 ## your side's start line on foot, with the deploy screen up. It used to leave
 ## you looking at a wreck with nothing to do, which reads as the game having
 ## stopped.
-func _on_cqb_air_down(_who: Variant = null) -> void:
+func _on_cqb_air_down(who: Variant = null) -> void:
 	var fight := world.cqb
 	if not is_instance_valid(fight):
 		return
-	fight.vehicle_down(0, "aircraft")
+	var his := who as Aircraft
+	if his != null and not his.abandoned:
+		ServiceRecord.died(KillFeed.had_by(his))
+	fight.vehicle_down(0, "aircraft", his)
 	await world.get_tree().create_timer(4.0).timeout
 	if not is_instance_valid(fight) or fight != world.cqb or not world.running:
 		return
@@ -1120,6 +1131,7 @@ func _on_cqb_vehicle_down(who: Node) -> void:
 	if is_instance_valid(world.cqb) and who is Tank:
 		world.cqb.vehicle_down((who as Tank).team, (who as Tank).display_name(), who)
 	if who == world.tank and is_instance_valid(world.cqb):
+		ServiceRecord.died(KillFeed.had_by(world.tank))
 		# it was yours: out of the wreck, back to the start line, and choose
 		# again what to go in as
 		var fight := world.cqb
@@ -1145,7 +1157,8 @@ var _air_earned := {0: 0, 1: 0}
 var _air_up := {0: [], 1: []}
 
 ## What the aircraft below were last asked for ahead of time for: the streaks
-## he carries, and whether the sides have aircraft of their own.
+## he carries, whether the sides have aircraft of their own, and whether their men may
+## send for some as well.
 var _ahead_for := 0
 
 ## Every aircraft that may turn up over this fight, put together one a frame
@@ -1154,16 +1167,20 @@ var _ahead_for := 0
 func _look_ahead() -> void:
 	var fight: CqbMatch = world.cqb
 	var online: bool = world.net != null and world.net.active
-	var now: int = [Killstreaks.streak_pick, fight.air, online, Sim.home_faction].hash()
+	var men: bool = CqbMatch.ai_streaks and not CqbMatch.scripted and not fight.range_mode
+	var now: int = [Killstreaks.streak_pick, fight.air, online, Sim.home_faction, men].hash()
 	if now == _ahead_for:
-		JetFactory.get_ahead()
+		if not JetFactory.get_ahead():
+			# and the signs of the guns, for the kill feed
+			KillFeed.get_ahead()
 		return
 	_ahead_for = now
 	JetFactory.bespeak_none()
-	for k: Dictionary in Killstreaks.STREAK_POOL if online else Killstreaks.chosen_streaks():
-		var of: Dictionary = Killstreaks.airframe_of(String(k["id"]))
-		if not of.is_empty():
-			JetFactory.bespeak(of)
+	for k: Dictionary in Killstreaks.STREAK_POOL if online or men else Killstreaks.chosen_streaks():
+		for side in 2 if men else 1:
+			var of: Dictionary = Killstreaks.airframe_of(String(k["id"]), side)
+			if not of.is_empty():
+				JetFactory.bespeak(of)
 	if fight.air:
 		for id: String in World.NATO_HELIS + World.OPFOR_HELIS + World.NATO_JETS + World.OPFOR_JETS:
 			JetFactory.bespeak(Aircraft.street_load(JetSpec.get_spec(id)))
@@ -1222,9 +1239,9 @@ func _air_one(team: int, n: int, fight: CqbMatch) -> Aircraft:
 		Sim.Ev.GOOD if team == 0 else Sim.Ev.BAD)
 	return a
 
-func _on_cqb_air_lost(_who: Variant, team: int) -> void:
+func _on_cqb_air_lost(who: Variant, team: int) -> void:
 	if is_instance_valid(world.cqb):
-		world.cqb.vehicle_down(team, "aircraft")
+		world.cqb.vehicle_down(team, "aircraft", who if is_instance_valid(who) else null)
 
 
 ## Both sides' aircraft, moved to wherever the town is. The flights are laid

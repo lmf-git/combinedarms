@@ -137,7 +137,11 @@ func _exit_tree() -> void:
 
 func _land(at: Vector3) -> void:
 	var world := get_tree().current_scene
+	# (a canister bursting open: it is the smoke that is meant, not the men it lands among)
+	var was_m: bool = Effects.mute_blast
+	Effects.mute_blast = true
 	Effects.explosion(world, at, 2.0, false)
+	Effects.mute_blast = was_m
 	Sfx.play_at(world, "thump", at, -8.0, randf_range(1.3, 1.6), 400.0)
 	var bank := Node3D.new()
 	add_child(bank)

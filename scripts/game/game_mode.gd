@@ -73,6 +73,7 @@ func start(id: String) -> void:
 	mode = id
 	running = true
 	result = ""
+	ServiceRecord.begin(id)
 	_layout = layout()
 	match mode:
 		"conquest":
@@ -521,6 +522,7 @@ func finish_from_host(win: bool, text: String) -> void:
 
 func _end(win: bool, text: String) -> void:
 	running = false
+	ServiceRecord.finish(win)
 	result = ("VICTORY — " if win else "DEFEAT — ") + text
 	Sim.report(result, Sim.Ev.GOOD if win else Sim.Ev.BAD)
 	finished.emit(win, text)

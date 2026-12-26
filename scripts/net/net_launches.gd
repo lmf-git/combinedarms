@@ -223,7 +223,7 @@ func share_round(r: Node) -> void:
 	elif r is MortarRound:
 		var mr := r as MortarRound
 		d = {"k": "mortar", "from": mr.from, "to": mr.to, "flight": mr.flight,
-			"delay": mr.delay, "blow": mr.blow, "blow_r": mr.blow_r}
+			"delay": mr.delay, "blow": mr.blow, "blow_r": mr.blow_r, "team": link.lt(0)}
 	else:
 		return
 	# (the host's own men throw grenades too: `Soldier._throw`)
@@ -241,10 +241,23 @@ func share_charge(c: Charge) -> void:
 		return
 	_frags += 1
 	c.key = "%d:c%d" % [link.my_id, _frags]
-	var d := {"k": "charge", "kind": c.kind, "xf": c.global_transform, "v": c.vel, "fly": c.flying,
-		"team": link.lt(c.team), "key": c.key, "by": "p:%d" % link.my_id}
+	var d := _charge_as_told(c)
 	_in_ship(d)
 	_send(d)
+
+## (One on the side of a vehicle is told as if it were let go of there: it meets the hull
+## at once, and goes where that goes.)
+func _charge_as_told(c: Charge) -> Dictionary:
+	return {"k": "charge", "kind": c.kind, "xf": c.global_transform, "v": c.vel,
+		"fly": c.flying or c.is_on_something(), "team": link.lt(c.team), "key": c.key,
+		"by": _who_of(c.placer), "n": c.stock}
+
+## Host: somebody has just come into the match. What is lying about in it, whoever's it is.
+func tell_charges(peer: int) -> void:
+	for n in link.world.get_tree().get_nodes_in_group(&"charges"):
+		var c := n as Charge
+		if c != null and c.is_alive() and c.key != "":
+			rpc_id(peer, "net_launch", _charge_as_told(c))
 
 ## Let go of by a man aboard the starship: put in its frame, which is the only
 ## place two machines are sure to agree about (`NetStarship`).
@@ -266,6 +279,29 @@ func share_charge_pop(c: Charge) -> void:
 		return
 	_send({"k": "charge_pop", "key": c.key, "o": c.global_position, "by": "p:%d" % link.my_id})
 
+## One of ours has been taken away again: so are the pictures of it.
+func share_charge_off(c: Charge) -> void:
+	if link.active and c.key != "":
+		_send({"k": "charge_off", "key": c.key, "by": "p:%d" % link.my_id})
+
+## Somebody else's was hit by a round fired here: his to set off.
+func share_charge_shot(c: Charge) -> void:
+	if link.active and c.key != "":
+		_send({"k": "charge_shot", "key": c.key, "by": "p:%d" % link.my_id})
+
+## So much has been had out of a bag or a box on this machine, whoever's it is: every other
+## one's picture of it, and its owner's own, has as much less in it.
+func share_charge_used(c: Charge, amount: float) -> void:
+	if link.active and c.key != "":
+		_send({"k": "charge_used", "key": c.key, "n": amount, "by": "p:%d" % link.my_id})
+
+func _charge_called(key: String) -> Charge:
+	for n in link.world.get_tree().get_nodes_in_group(&"charges"):
+		var c := n as Charge
+		if c != null and c.key == key and key != "":
+			return c
+	return null
+
 ## One of ours was shot and went off early: everyone's picture of it goes off
 ## where it was, rather than flying on to its fuse.
 func share_pop(f: Grenade) -> void:
@@ -277,19 +313,33 @@ func share_pop(f: Grenade) -> void:
 
 ## A strike called here, for everyone else to see: what it was, where, and
 ## where the man who called it was standing and facing -- which is where the
-## run comes in from. See `Killstreaks.call_picture`.
-func share_streak(which: String, at: Vector3, x: Dictionary) -> void:
-	if not link.active:
-		return
-	_send({"k": "streak", "call": which, "at": at, "x": x, "team": link.lt(0),
-		"by": "p:%d" % link.my_id})
+## run comes in from. See `Killstreaks.call_picture`. `name` is whose it is, if it
+## is one of the host's men and not this machine's player.
+func share_streak(which: String, at: Vector3, x: Dictionary, side := 0, name_ := "") -> void:
+	if link.active:
+		_send(_called("streak", side, name_, {"call": which, "at": at, "x": x}))
 
 ## An EMP set off here, for every other machine to run as well
 ## (`Killstreaks.emp_burst`): each takes out what it runs itself.
-func share_emp(at: Vector3) -> void:
-	if not link.active:
-		return
-	_send({"k": "emp", "o": at, "team": link.lt(0), "by": "p:%d" % link.my_id})
+func share_emp(at: Vector3, side := 0, name_ := "") -> void:
+	if link.active:
+		_send(_called("emp", side, name_, {"o": at}))
+
+## And a counter-UAV: the other side's map is noise wherever it is looked at.
+func share_jam(side := 0, name_ := "") -> void:
+	if link.active:
+		_send(_called("jam", side, name_, {}))
+
+## A drone or a gunship (`Killstreaks.came_down`) shot down here comes down everywhere.
+func share_down(what: String, side: int) -> void:
+	if link.active:
+		_send(_called("down", side, "", {"what": what}))
+
+func _called(k: String, side: int, name_: String, d: Dictionary) -> Dictionary:
+	d.merge({"k": k, "team": link.lt(side), "by": "p:%d" % link.my_id})
+	if name_ != "":
+		d["name"] = name_
+	return d
 
 ## The ATTACK HELICOPTER for a player on another machine is flown by the host,
 ## on that player's side, so it is one aircraft on every screen (it reaches
@@ -304,7 +354,10 @@ func net_heli(back: Vector3, host_side: int) -> void:
 		return
 	var fight = link.world.get("cqb")
 	if fight != null and is_instance_valid(fight):
-		fight.streaks.spawn_streak_heli(host_side, back)
+		# (his, though it is flown here: whoever it kills is told to him)
+		var pid: int = multiplayer.get_remote_sender_id()
+		fight.streaks.spawn_streak_heli(host_side, back,
+			fight.streaks.hand(host_side, link.name_of(pid), pid))
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_launch(d: Dictionary) -> void:
@@ -319,23 +372,25 @@ func net_launch(d: Dictionary) -> void:
 	var who := String(d.get("by", "x"))
 	if who == "p:%d" % link.my_id:
 		return                        # our own, passed back
-	if String(d.get("k", "")) == "emp":
-		var efight = world.get("cqb")
-		if efight != null and is_instance_valid(efight):
-			var epid := int(who.split(":")[1]) if who.begins_with("p:") else 0
-			var eteam: int = link.lt(int(d.get("team", 1)))
-			efight.streaks.emp_burst(d.get("o", Vector3.ZERO), eteam,
-				NetLink.live(link.foot_ghosts, epid))
-			Sim.report("%s set off an EMP" % link.name_of(epid),
-				Sim.Ev.GOOD if eteam == 0 else Sim.Ev.BAD)
-			drawn += 1
-		return
-	if String(d.get("k", "")) == "streak":
+	if String(d.get("k", "")) in ["streak", "emp", "jam", "down"]:
 		var fight = world.get("cqb")
 		if fight != null and is_instance_valid(fight):
 			var pid := int(who.split(":")[1]) if who.begins_with("p:") else 0
-			fight.streaks.call_picture(String(d["call"]), d.get("at", Vector3.ZERO), d.get("x", {}),
-				link.name_of(pid), link.lt(int(d.get("team", 0))) == 0)
+			var caller := String(d.get("name", link.name_of(pid)))
+			var theirs: int = link.lt(int(d.get("team", 1)))
+			match String(d["k"]):
+				"streak":
+					fight.streaks.call_picture(String(d["call"]), d.get("at", Vector3.ZERO),
+						d.get("x", {}), caller, theirs == 0)
+				"emp":
+					fight.streaks.emp_burst(d.get("o", Vector3.ZERO), theirs,
+						NetLink.live(link.foot_ghosts, pid) if not d.has("name") else null)
+					Killstreaks.tell_of(theirs, caller, "emp")
+				"jam":
+					fight.streaks.jam(1 - theirs)
+					Killstreaks.tell_of(theirs, caller, "cuav")
+				"down":
+					fight.streaks.came_down(String(d["what"]), theirs, true)
 			drawn += 1
 		return
 	var by := _who_node(who)
@@ -411,6 +466,10 @@ func net_launch(d: Dictionary) -> void:
 				fg.global_position = at
 			fg.let_go()
 		"charge":
+			if _charge_called(String(d.get("key", ""))) != null:
+				return
+			if by is Soldier and bool(d.get("fly", false)):
+				(by as Soldier).ghost_throw()
 			var ch := Charge.new()
 			ch.harmless = true
 			ch.kind = String(d.get("kind", "claymore"))
@@ -420,14 +479,25 @@ func net_launch(d: Dictionary) -> void:
 			ch.vel = d.get("v", Vector3.ZERO)
 			ch.flying = bool(d.get("fly", false))
 			scn.add_child(ch)
+			ch.stock = float(d.get("n", ch.stock))
 			ch.global_transform = d.get("xf", Transform3D(Basis.IDENTITY, at))
 		"charge_pop":
-			var ck := String(d.get("key", ""))
-			for g in scn.get_tree().get_nodes_in_group(&"charges"):
-				var pc := g as Charge
-				if pc != null and pc.key == ck:
-					pc.global_position = at
-					pc.go()
+			var pc := _charge_called(String(d.get("key", "")))
+			if pc != null:
+				pc.global_position = at
+				pc.go()
+		"charge_off":
+			var oc := _charge_called(String(d.get("key", "")))
+			if oc != null:
+				oc.take_away()
+		"charge_used":
+			var uc := _charge_called(String(d.get("key", "")))
+			if uc != null:
+				uc.used(float(d.get("n", 0.0)))
+		"charge_shot":
+			var sc := _charge_called(String(d.get("key", "")))
+			if sc != null and not sc.harmless:
+				sc.go()
 		"frag_pop":
 			var k := String(d.get("key", ""))
 			for g in scn.get_tree().get_nodes_in_group(&"grenades"):
@@ -459,6 +529,7 @@ func net_launch(d: Dictionary) -> void:
 		"mortar":
 			var mo := MortarRound.new()
 			mo.picture = true
+			mo.team = team
 			mo.from = d.get("from", Vector3.ZERO)
 			mo.to = d.get("to", Vector3.ZERO)
 			mo.flight = float(d.get("flight", 12.0))

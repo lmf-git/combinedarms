@@ -43,15 +43,11 @@ func run() -> void:
 	await wait(2.0)
 
 	# the gun
-	say("Lantern", "Two-One, the gun's still up. Our birds are holding south of town.", HQ)
-	say("Sgt. Marsh", "Reyes — get a charge on that Shilka, or put a rocket in its side. We'll cover you.")
-	objective("Destroy the AA gun", aa.global_position)
+	if standing([aa]) > 0:
+		say("Lantern", "Two-One, the gun's still up. Our birds are holding south of town.", HQ)
+		say("Sgt. Marsh", "Reyes — get a charge on that Shilka, or put a rocket in its side. We'll cover you.")
 	move_squad(pt(0, -62))
-	plant(aa.global_position, aa, 3.0, 5.0, aa.hull_radius() + 2.2)
-	await destroyed([aa])
-	c.hud.prompt = ""
-	c.hud.progress = -1.0
-	done()
+	await take_out("Destroy the AA gun", aa)
 	say("Lantern", "Good kill on the triple-A, Two-One! Birds are spinning up.", HQ)
 	if alive(aa_guard) > 0:
 		say("Sgt. Marsh", "Finish the gun crew!")

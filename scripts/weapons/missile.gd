@@ -908,7 +908,7 @@ func _fuse_check(from: Vector3, to: Vector3) -> bool:
 		# the aeroplane a decoy pulled this round off: see `_seduce`
 		if _seduced and n == _seduced_from:
 			continue
-		if n.has_method("is_alive") and not n.is_alive():
+		if not Sim.still_there(n):
 			continue
 		if ("team" in n) and n.team == team and n != target:
 			continue
@@ -1579,8 +1579,7 @@ func _ground_burst(at: Vector3) -> void:
 			KillFeed.cause = ""
 	# and the men standing in it: they are not on the radar picture, and a
 	# rocket that went off at a man's feet left him standing
-	var was_credit: Node = Effects.credit
-	Effects.credit = shooter
+	var was_by: Array = Effects.burst_by(shooter, team)
 	KillFeed.cause = _cause()
 	var was_sp: bool = Effects.spare_player
 	Effects.spare_player = true
@@ -1588,7 +1587,7 @@ func _ground_burst(at: Vector3) -> void:
 		maxf(float(ws.get("lethal", 9.0)), 6.0))
 	Effects.spare_player = was_sp
 	KillFeed.cause = ""
-	Effects.credit = was_credit
+	Effects.burst_over(was_by)
 	if ws.has("burst"):
 		return                     # (no bigger than that: see `_die_body`)
 	var scn = get_tree().current_scene.get("scenery")
@@ -1624,14 +1623,13 @@ func _die_body(big: bool) -> void:
 	# to the blast, a rocket that burst beside a man rather than on him was
 	# credited to whatever `Effects.credit` held -- the man who called the
 	# helicopter in, or nobody -- and the feed said only "explosion".
-	var was_credit: Node = Effects.credit
+	var was_by: Array = Effects.burst_by(shooter, team)
 	var was_cause: String = KillFeed.cause
 	if shooter != null:
-		Effects.credit = shooter
 		KillFeed.cause = _cause()
 	Effects.explosion(get_tree().current_scene, global_position,
 		float(ws.get("burst", 9.0)) if big else 4.0)
-	Effects.credit = was_credit
+	Effects.burst_over(was_by)
 	KillFeed.cause = was_cause
 	if ws["kind"] != "bomb" and Sim.debug_weapons:
 		var near := 9999.0

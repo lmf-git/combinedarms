@@ -66,6 +66,8 @@ func parse_arg(a: String) -> bool:
 	elif a.begins_with("--bridgefallshot="):
 		_bridge_fall = true
 		_bridge_shot = a.substr(17)
+	elif a == "--waytest":
+		_way_test = true
 	else:
 		return false
 	return true
@@ -2086,7 +2088,8 @@ func _run_road_clear() -> void:
 			continue
 		var b: int = id * Obstacles.STRIDE
 		var c := Vector2(Obstacles._ent[b], Obstacles._ent[b + 2])
-		var inside := false
+		# (nor what stands on a paved yard of its own beside one: `--waytest`)
+		var inside: bool = sc.wayside.taken(c, 2.0)
 		for s in sc.sites:
 			if c.distance_to(s["c"]) < float(s["r"]) * 1.2:
 				inside = true
@@ -2114,6 +2117,301 @@ func _run_road_clear() -> void:
 	print("[roadclear] RESULT: %s" % ("ok" if ok else "FAILED"))
 #endregion
 
+
+#region --waytest
+## What stands beside the roads (`Wayside`). That the launch base is level, has a
+## road to it and nothing growing round it, and that the stops keep off the towns
+## and one another. Then at a petrol station: that its shop can be gone into, that
+## a round past a pump leaves it alone and a few into it do not, and that nothing
+## unseen is left there when it is taken down. At a service area: what a roof
+## does without its columns, and a sign with a blast beside it. At one nobody is
+## near: that a blast there is not lost. At the base: that a tank shot through
+## goes up and sets off the next, and that the tower goes over.
+## --jet=foot --preset=ramp --waytest
+var _way_test := false
+var _way_bad: PackedStringArray = []
+
+func tick_way_test() -> void:
+	if _way_test and world.running:
+		_way_test = false
+		_run_way_test()
+
+func _way_say(ok: bool, what: String) -> void:
+	print("[way] %s %s" % ["ok  " if ok else "BAD ", what])
+	if not ok:
+		_way_bad.append(what)
+
+## Every box standing within `r` of `at`.
+func _way_boxes(at: Vector3, r: float) -> Dictionary:
+	var out := {}
+	for id in Obstacles.ids_by(at, r):
+		if not Obstacles.gone(id):
+			out[id] = true
+	return out
+
+func _way_nearest(ws: Wayside, big: bool, from: float) -> int:
+	var best := -1
+	var bd := INF
+	for i in ws.stops.size():
+		var d: float = (ws.stops[i]["at"] as Vector2).length()
+		if bool(ws.stops[i]["big"]) == big and d >= from and d < bd:
+			bd = d
+			best = i
+	return best
+
+func _run_way_test() -> void:
+	var tree := world.get_tree()
+	await tree.create_timer(2.0).timeout
+	var ws: Wayside = world.scenery.wayside
+	_way_plan(ws)
+	await _way_pumps(ws)
+	await _way_roof(ws)
+	await _way_far(ws)
+	if not ws.base.is_empty():
+		await _way_base(ws)
+	await _way_again(ws)
+	print("[way] RESULT: %s" % ("PASS" if _way_bad.is_empty() else "FAIL -- " + "; ".join(_way_bad)))
+	tree.quit()
+
+## The next match, with a petrol station left standing from this one: its pumps are part of it.
+func _way_again(ws: Wayside) -> void:
+	var tree := world.get_tree()
+	var ts: TownSet = world.street_fight.town_set(world.scenery.sites.size() + _way_nearest(ws, false, 4000.0), false)
+	var had: int = ts.barrels.size()
+	world._start("foot", String(Sim.mission))
+	for k in 12:
+		await tree.physics_frame
+	var left := 0
+	for b: Variant in ts.barrels if is_instance_valid(ts) else []:
+		left += int(is_instance_valid(b))
+	_way_say(had > 0 and left == had, "a match later one left as it was has %d of its %d pumps" % [left, had])
+
+func _way_plan(ws: Wayside) -> void:
+	_way_say(not ws.base.is_empty(), "there is a launch base")
+	if not ws.base.is_empty():
+		var off := 0.0
+		for x: float in [-300.0, -150.0, 0.0, 150.0, 300.0]:
+			for z: float in [-250.0, -120.0, 0.0, 120.0, 250.0]:
+				var p: Vector2 = ws.base_at(x, z)
+				off = maxf(off, absf(Sim.survey_height_at(p.x, p.y) - float(ws.base["y"])))
+		_way_say(off < 0.35, "it is level, to %.2f m" % off)
+		var line: PackedVector2Array = ws.base["road"]
+		var on: Dictionary = ws._on_trunk(line[line.size() - 1])
+		var long := 0.0
+		var steep := 0.0
+		for i in line.size() - 1:
+			var run: float = line[i].distance_to(line[i + 1])
+			long += run
+			var a := Sim.survey_height_at(line[i].x, line[i].y)
+			steep = maxf(steep, absf(Sim.survey_height_at(line[i + 1].x, line[i + 1].y) - a) / maxf(run, 1.0))
+		_way_say(not on.is_empty() and (on["p"] as Vector2).distance_to(line[line.size() - 1]) < 1.0 and steep < 0.09,
+			"%.0f m of road from its gate to the trunk road, nowhere steeper than %.1f in a hundred" % [long, steep * 100.0])
+		var about := 0
+		for b in world.scenery._breakable:
+			for t: Transform3D in b["xforms"]:
+				var p := Vector2(t.origin.x, t.origin.z)
+				if p.distance_to(ws.base["c"]) < Wayside.BASE_CLEAR - 135.0 and not ws.in_base(p, 4.0):
+					about += 1
+		_way_say(about == 0, "%d things standing about in the clearing round it" % about)
+	var near := INF
+	var towns := 0
+	for i in ws.stops.size():
+		var c: Vector2 = ws.places[i]["c"]
+		for k in i:
+			near = minf(near, c.distance_to(ws.places[k]["c"]))
+		for t in world.scenery.sites:
+			towns += int(c.distance_to(t["c"]) < float(t["r"]))
+	# its buildings clear of its streets, and the stops' of the road they are on
+	var in_way := 0
+	for s: Array in LaunchBase.STREETS:
+		var street := Rect2(Vector2(s[0], s[1]), Vector2.ZERO).expand(Vector2(s[2], s[3])).grow(float(s[4]) + 1.0)
+		for b: Array in LaunchBase.BLOCKS:
+			in_way += int(street.intersects(Rect2(float(b[0]) - float(b[2]) * 0.5, float(b[1]) - float(b[3]) * 0.5, b[2], b[3])))
+	for s: Dictionary in ws.stops:
+		for b: Array in (Wayside.layout(s)["shops"] as Array):
+			var on: Vector2 = Wayside.stop_at(s, (b[0] as Vector2).x, (b[0] as Vector2).y)
+			in_way += int(on.distance_to(Sim.roads.nearest_trunk_many(PackedVector2Array([on]))[0]) < 9.0 + float(b[2]) * 0.5)
+	_way_say(in_way == 0, "%d buildings in the way of a road" % in_way)
+	_way_say(ws.stops.size() > 60 and near > 400.0 and towns == 0,
+		"%d stops, the nearest two %.0f m apart, %d of them in a town" % [ws.stops.size(), near, towns])
+
+func _way_up(ws: Wayside, i: int) -> WaySet:
+	var xf: Transform3D = Wayside.stop_xf(ws.stops[i])
+	world.crew.spawn_walker(xf * Vector3(-float(Wayside.plot(ws.stops[i])["len"]) * 0.5 - 60.0, 1.2, -14.0))
+	world.player.active = false
+	return world.street_fight.town_set(world.scenery.sites.size() + i, false) as WaySet
+
+func _way_fire(from: Vector3, to: Vector3) -> void:
+	Effects.bullet(world, from, (to - from).normalized() * 800.0, null, 26.0, 0, false, 0.2, 0.0, 0.1, "carbine")
+
+func _way_pumps(ws: Wayside) -> void:
+	var tree := world.get_tree()
+	var i: int = _way_nearest(ws, false, 0.0)
+	# as it was before anything stood there (it may have been near enough to)
+	world.street_fight.drop_town_sets()
+	await tree.physics_frame
+	var c: Vector2 = ws.places[i]["c"]
+	var mid := Vector3(c.x, Sim.height_at(c.x, c.y), c.y)
+	var was: Dictionary = _way_boxes(mid, 70.0)
+	var ts: WaySet = _way_up(ws, i)
+	var lay: Dictionary = Wayside.layout(ws.stops[i])
+	var pumps: Array = lay["canopies"][0][3]
+	_way_say(ts != null and ts.roofs.size() == 1 and ts.barrels.size() == pumps.size() + 1,
+		"a petrol station: %d pumps and the gas, %d roof, %d boxes" % [ts.barrels.size() - 1, ts.roofs.size(), ts._boxes.size()])
+	for k in 12:
+		ts.open_near(mid)
+		await tree.physics_frame
+	_way_say(ts._hollowed.size() == (lay["shops"] as Array).size(), "%d of its %d buildings can be gone into" % [
+		ts._hollowed.size(), (lay["shops"] as Array).size()])
+	var p: FuelPump = ts.barrels[0]
+	var bs: Basis = p.global_transform.basis
+	var at: Vector3 = p.global_position
+	# from whichever side of it nothing is parked on
+	var away: Vector3 = bs.z if Obstacles.segment(at + bs.z * 5.0, at + bs.z * 0.5) >= 1.0 else -bs.z
+	for k in 6:
+		_way_fire(at + bs.x * (p.size().x * 0.5 + 0.12) + away * 5.0, at + bs.x * (p.size().x * 0.5 + 0.12))
+		await tree.create_timer(0.1).timeout
+	_way_say(is_instance_valid(p) and not p.gone and p.hp >= float(FuelPump.HP["pump"]), "six rounds a hand's breadth past a pump leave it alone")
+	var n := 0
+	while n < 12 and is_instance_valid(p) and not p.gone:
+		_way_fire(at + away * 5.0, at)
+		n += 1
+		await tree.create_timer(0.12).timeout
+	_way_say(n >= 2 and n <= 6, "%d rounds into it and it goes up" % n)
+	await tree.create_timer(4.0).timeout
+	var left := 0
+	for b: Variant in ts.barrels:
+		left += int(is_instance_valid(b) and not (b as ExplosiveBarrel).gone)
+	_way_say(left < ts.barrels.size() - 1, "%d of the %d are left after it" % [left, ts.barrels.size()])
+	world.street_fight.drop_town_sets()
+	world.scenery.mend()
+	# (asked at once: somebody is standing there, and it will soon be put up again)
+	await tree.physics_frame
+	var now: Dictionary = _way_boxes(mid, 70.0)
+	var more: PackedStringArray = []
+	var into: Transform3D = Wayside.stop_xf(ws.stops[i]).affine_inverse()
+	var pt: Dictionary = Wayside.plot(ws.stops[i])
+	for id: int in now:
+		# (the country's own rocks round it are put there as somebody comes near)
+		var q: Vector3 = into * Obstacles.centre_of(id)
+		if not was.has(id) and absf(q.x) < float(pt["len"]) * 0.5 and q.z > 8.0 and q.z < float(pt["out"]) + float(pt["half"]):
+			var hv: Vector2 = Obstacles.half_of(id)
+			more.append("%.1f by %.1f, %.1f high%s" % [hv.x * 2.0, hv.y * 2.0, Obstacles.height_of(id), ", a heap" if Obstacles.is_rubble(id) else ""])
+	_way_say(more.is_empty(), "taken down, %d boxes stand there that did not before (%d did) %s" % [more.size(), was.size(), "; ".join(more)])
+
+func _way_roof(ws: Wayside) -> void:
+	var tree := world.get_tree()
+	var i: int = _way_nearest(ws, true, 0.0)
+	var ts: WaySet = _way_up(ws, i)
+	var rf: Dictionary = ts.roofs[0]
+	var cols: PackedInt32Array = rf["cols"]
+	# all of them at one end, and as many more as it takes
+	var order: Array = range(cols.size())
+	order.sort_custom(func(a: int, b: int) -> bool: return (rf["at"][a] as Vector2).x < (rf["at"][b] as Vector2).x)
+	var n := 0
+	for k: int in order:
+		if bool(rf["down"]):
+			break
+		ts._prop_hit(cols[k], Obstacles.centre_of(cols[k]) + Vector3(0, 1.4, 0), Vector3.RIGHT, 1600.0)
+		n += 1
+		await tree.physics_frame
+	_way_say(bool(rf["down"]) and n < cols.size() and n * 2 >= cols.size(), "%d of its %d columns gone and the roof lets go" % [n, cols.size()])
+	var t := 0.0
+	while t < 8.0 and ts.get_node_or_null("RoofFalling") != null:
+		await tree.create_timer(0.1).timeout
+		t += 0.1
+	await tree.create_timer(3.0 + 0.35 * float((rf["pumps"] as Array).size())).timeout
+	var left := 0
+	for k: int in rf["pumps"]:
+		var b: Variant = ts.barrels[k]
+		left += int(is_instance_valid(b) and not (b as ExplosiveBarrel).gone)
+	var roof: Vector3 = rf["mesh"].global_position - Vector3(0, (rf["mid"] as Vector3).y, 0) if is_instance_valid(rf["mesh"]) else Vector3.ZERO
+	_way_say(t > 0.4 and t < 6.0 and left == 0 and roof.y < 2.5, "down in %.1f s, its middle %.1f m up, %d pumps left under it" % [t, roof.y, left])
+	var sign_at := Vector3.INF
+	for id: int in ts._box_mesh:
+		if String((ts._box_mesh[id] as Array)[1]).begins_with("m_sign"):
+			sign_at = Obstacles.centre_of(id)
+	var before: int = _way_toppling()
+	if sign_at.is_finite():
+		Effects.explosion(world, sign_at + Vector3(2.0, 1.0, 0), 8.0, false)
+	await tree.create_timer(0.5).timeout
+	_way_say(_way_toppling() > before, "a blast at its foot and the sign goes over")
+
+func _way_toppling() -> int:
+	var n := 0
+	for r in world.get_tree().get_nodes_in_group("rubble"):
+		n += int(r is Topple)
+	return n
+
+func _way_far(ws: Wayside) -> void:
+	var tree := world.get_tree()
+	var i: int = _way_nearest(ws, false, 7000.0)
+	var lay: Dictionary = Wayside.layout(ws.stops[i])
+	var p: Vector2 = lay["canopies"][0][3][0]
+	var at: Vector3 = Wayside.stop_xf(ws.stops[i]) * Vector3(p.x, 1.0, p.y + 1.2)
+	Effects.explosion(world, at, 9.0)
+	var ts: WaySet = null
+	for k in 60:
+		await tree.create_timer(0.1).timeout
+		for t in TownSet.live:
+			if t is WaySet and (t as WaySet).way == i and not (t as WaySet).building:
+				ts = t
+		if ts != null:
+			break
+	await tree.create_timer(1.5).timeout
+	var left := 0
+	if ts != null:
+		for b: Variant in ts.barrels:
+			left += int(is_instance_valid(b) and not (b as ExplosiveBarrel).gone)
+	_way_say(ts != null and left < ts.barrels.size(), "a rocket at one %.1f km away: %s" % [at.length() / 1000.0,
+		"it stands there with %d of its %d pumps left" % [left, ts.barrels.size()] if ts != null else "nothing came of it"])
+
+func _way_base(ws: Wayside) -> void:
+	var tree := world.get_tree()
+	var sc: Scenery = world.scenery
+	var by: Vector2 = ws.base_at(0.0, 0.0)
+	world.crew.spawn_walker(Vector3(by.x, Sim.height_at(by.x, by.y) + 1.2, by.y))
+	var ts: WaySet = world.street_fight.town_set(sc.sites.size() + ws.stops.size(), false) as WaySet
+	_way_say(ts != null and ts._boxes.size() > 60, "the base: %d boxes of what is about there" % (ts._boxes.size() if ts != null else 0))
+	# the propellant: into one of the tanks until it goes
+	var ids: Array = sc._tanks.keys()
+	_way_say(ids.size() >= 6, "%d tanks of propellant" % ids.size())
+	if not ids.is_empty():
+		var id: int = ids[0]
+		var at: Vector3 = Obstacles.centre_of(id) + Vector3(0, 2.0, 0)
+		var n := 0
+		while n < 40 and not Obstacles.gone(id):
+			sc.furniture_shot(id, at, Vector3.RIGHT, 24.0 * 3.0)
+			n += 1
+		await tree.create_timer(5.0).timeout
+		var gone := 0
+		for k: int in ids:
+			gone += int(Obstacles.gone(k))
+		_way_say(n > 6 and n < 40 and gone >= 3, "one shot through after %d hits; %d of them have gone up five seconds on" % [n, gone])
+	# and the tower
+	var foot: Vector2 = ws.base_at(LaunchBase.ROCKET.x + LaunchBase.TOWER, LaunchBase.ROCKET.y)
+	var there := Vector3(foot.x, Sim.height_at(foot.x, foot.y), foot.y)
+	var tall := func() -> int:
+		var high := 0
+		for k in Obstacles.ids_by(there, 6.0):
+			high += int(not Obstacles.gone(k) and Obstacles.height_of(k) > 40.0)
+		return high
+	var stood: int = tall.call()
+	var before: int = _way_toppling()
+	Effects.explosion(world, there + Vector3(-9.0, 2.0, 0), 30.0)
+	await tree.create_timer(1.0).timeout
+	_way_say(stood > 0 and tall.call() == 0 and _way_toppling() > before, "a bomb at the foot of the tower, and it goes over")
+	# what it comes down on may go over in its turn
+	var falling := 1
+	var t := 1.0
+	while falling > 0 and t < 24.0:
+		await tree.create_timer(0.5).timeout
+		t += 0.5
+		falling = 0
+		for r in tree.get_nodes_in_group("rubble"):
+			falling += int(r is Topple and not (r as Topple)._down)
+	_way_say(falling == 0, "%d things still falling %.0f seconds after" % [falling, t])
+#endregion
 
 #region --farblast
 ## What a burst does to a building nobody is near: a town kilometres from the
@@ -2330,21 +2628,36 @@ func _run_fallshow(dir: String) -> void:
 		print("[fall] RESULT: FAIL -- it did not go over")
 		world.get_tree().quit()
 		return
-	var piece: BuildingShell.TowerFall = sh._f["piece"]
-	var carried := 0
-	for fl in sh._f["secs"][0]["floors"]:
-		carried += 1 if (fl[0] as MeshInstance3D).mesh != null else 0
-	var fallen: FallenRubble = sh._fallen
+	var piece: TowerFall = sh._tower
+	# (the one that failed is broken up where it was)
+	var carried := 1
+	for mv: Variant in piece._floors:
+		carried += 1 if is_instance_valid(mv) and (mv as MeshInstance3D).mesh != null else 0
+	var fallen: FallenRubble = piece.fallen
 	var most := 1
 	var tick := 0
 	var n := 0
 	var landed := -1
+	# Whatever goes down goes down once: the tower was drawn whole again on its own heap, and so
+	# was the block it had come down on, to sink into the ground a second time.
+	var twice := [0]
+	var once_only := func() -> void:
+		var there := {}
+		for b in world.get_children():
+			if not (b is TowerFall.BlockFall):
+				continue
+			var spot: Vector3 = (b as Node3D).global_position.snapped(Vector3(4.0, 1000.0, 4.0))
+			there[spot] = int(there.get(spot, 0)) + 1
+			var again: bool = Vector2((b as Node3D).global_position.x - o.x, (b as Node3D).global_position.z - o.z).length() < 6.0
+			if again or int(there[spot]) > 1:
+				twice[0] = int(twice[0]) + 1
+	world.get_tree().physics_frame.connect(once_only)
 	while tick < 120 * 34 and is_instance_valid(piece):
 		await world.get_tree().physics_frame
 		if not is_instance_valid(piece):
 			break
-		if is_instance_valid(sh) and not sh._f.is_empty():
-			most = maxi(most, (sh._f["secs"] as Array).size())
+		if piece._done < 0.0:
+			most = maxi(most, piece.lens.size())
 		elif landed < 0:
 			landed = tick
 		if tick % 90 == 0 or (landed >= 0 and (tick - landed) % 60 == 0):
@@ -2353,12 +2666,16 @@ func _run_fallshow(dir: String) -> void:
 		tick += 1
 	await world.get_tree().create_timer(0.5).timeout
 	await shot.call("c_after")
+	await world.get_tree().create_timer(1.5).timeout
+	world.get_tree().physics_frame.disconnect(once_only)
 	var heap := false
 	for h in Scenery.Rubble.live:
 		heap = heap or Vector2(h.global_position.x - o.x, h.global_position.z - o.z).length() < 3.0
+	if int(twice[0]) > 0:
+		print("[fall] shown coming down a second time, in %d ticks" % int(twice[0]))
 	print("[fall] %d floors of %d went over as they were; it broke into %d; down in %.1f s, gone into its debris %.1f s after; %d slabs, its heap there %s; %.0f ms to start" % [
 		carried, meshes.size(), most, landed / 120.0, (tick - landed) / 120.0, fallen.pieces.size(), heap, worst / 1000.0])
-	print("[fall] RESULT: %s" % ("PASS" if carried == meshes.size() and carried > 1 and most > 1 and landed > 0
+	print("[fall] RESULT: %s" % ("PASS" if carried == meshes.size() and carried > 1 and most > 1 and landed > 0 and int(twice[0]) == 0
 		and not is_instance_valid(piece) and heap and fallen.pieces.size() > 0 else "FAIL"))
 	world.get_tree().quit()
 
@@ -2384,7 +2701,7 @@ func _run_rubble(dir: String) -> void:
 	var o: Vector3 = sh.frame.origin
 	var fr: FallenRubble = null
 	sh._topple(0)
-	fr = sh._fallen
+	fr = sh._tower.fallen
 	var heap: Scenery.Rubble = null
 	for i in 60:
 		await world.get_tree().create_timer(0.5).timeout

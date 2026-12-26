@@ -22,6 +22,14 @@ const HEALTH := 60.0
 
 var health := HEALTH
 var alive := true
+## The picture of one that another machine runs (`NetSentries`): where it was last heard to be
+## and how it was turned, how many times it has bitten, whose it is and what it is called there.
+var ghost := false
+var net_owner := 0
+var net_key := 0
+var bites := 0
+var _net_at := Vector3.INF
+var _net_yaw := 0.0
 var _life := LIFE
 var _target: Node3D = null
 var _path := PackedVector2Array()
@@ -204,21 +212,47 @@ func display_name() -> String:
 func take_hit(amount: float, _from: Node = null) -> void:
 	if not alive:
 		return
+	if ghost:
+		if Sim.net != null and Sim.net.active:
+			Sim.net.sentries.report_hit(self, amount)
+		return
 	health -= amount
 	if health <= 0.0:
-		alive = false
-		_let_go()
-		Effects.blood(get_tree().current_scene, global_position + Vector3(0, 0.5, 0))
-		# down on its side, legs out and slack
-		rotation.z = PI * 0.5
-		position.y += 0.12
-		for lg in _leg_rig:
-			var j: Array = lg["j"]
-			(j[0] as Node3D).rotation.x = 0.35 if bool(lg["front"]) else -0.2
-			(j[1] as Node3D).rotation.x = 0.1
-			(j[2] as Node3D).rotation.x = 0.0
-		_jaw.rotation.x = 0.2
+		_go_down()
 		get_tree().create_timer(8.0, true, true).timeout.connect(queue_free)
+
+func _go_down() -> void:
+	alive = false
+	_let_go()
+	Effects.blood(get_tree().current_scene, global_position + Vector3(0, 0.5, 0))
+	# down on its side, legs out and slack
+	rotation.z = PI * 0.5
+	position.y += 0.12
+	for lg in _leg_rig:
+		var j: Array = lg["j"]
+		(j[0] as Node3D).rotation.x = 0.35 if bool(lg["front"]) else -0.2
+		(j[1] as Node3D).rotation.x = 0.1
+		(j[2] as Node3D).rotation.x = 0.0
+	_jaw.rotation.x = 0.2
+
+## What its owner's machine says of it.
+func net_picture(at: Vector3, yaw: float, bitten: int, up: bool) -> void:
+	_net_at = at
+	_net_yaw = yaw
+	if bitten != bites:
+		bites = bitten
+		_bite_show = 0.35
+	if not up and alive:
+		_go_down()
+
+func _picture_goes(delta: float) -> void:
+	var was: Vector3 = global_position
+	var off: float = was.distance_to(_net_at)
+	# (a little behind, and quicker the further: what it is told is a tenth of a second old)
+	global_position = _net_at if off > 12.0 else was.move_toward(_net_at, maxf(off * 8.0, 0.5) * delta)
+	_yaw = lerp_angle(_yaw, _net_yaw, clampf(delta * 12.0, 0.0, 1.0))
+	rotation.y = _yaw
+	_animate(delta, minf(was.distance_to(global_position) / maxf(delta, 0.0001), RUN))
 
 func _let_go() -> void:
 	if is_instance_valid(_target):
@@ -226,6 +260,9 @@ func _let_go() -> void:
 
 func _physics_process(delta: float) -> void:
 	if not alive:
+		return
+	if ghost:
+		_picture_goes(delta)
 		return
 	_life -= delta
 	if _life <= 0.0:
@@ -249,8 +286,9 @@ func _physics_process(delta: float) -> void:
 				_bite_cd = BITE_CD
 				var was: String = KillFeed.cause
 				KillFeed.cause = "dogs"
-				_target.take_hit(BITE, owner_node if is_instance_valid(owner_node) else self)
+				_target.take_hit(BITE, self)
 				KillFeed.cause = was
+				bites = (bites + 1) & 0xFFFF
 				if _target.has_method("suppress"):
 					_target.suppress(0.8, here)
 				Sfx.play_at(get_tree().current_scene, "hit_body", here, -6.0, 1.4, 60.0)

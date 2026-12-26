@@ -405,6 +405,10 @@ func _sculpt_step() -> void:
 				head.add_child(mi)
 				_head_sculpt.append(mi)
 				_head_meshes.append(mi)
+				# (not in front of whoever is looking out of it until he is next seen to)
+				_eyes_told = false
+				if looked_out_of:
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 			if mi != null:
 				mi.mesh = made[i]
 	_set_skinned(was_skinned)
@@ -438,7 +442,7 @@ func _stand_in() -> void:
 var _skin_plan: Array = []
 
 func _skin_tick() -> void:
-	if not _gore_pending.is_empty() or (_gore_open and not has_insides):
+	if not _gore_pending.is_empty() or _gore_open:
 		_gore_apply()
 	_skin_wait -= 1
 	if _skin_wait <= 0 or not _skin_plan.is_empty() or FarModel.racked_up() or (_sitting != null and _sitting.done()):
@@ -548,8 +552,8 @@ func _build_skin() -> void:
 var holes: Array = []
 ## The marks on him (`Wounds.mark`), oldest first.
 var marks: Array = []
-## His skeleton and organs are in him (`Insides`): once he is opened up.
-var has_insides := false
+## What is in him to be seen where he is open (`Insides.give`), by its key ("arm-1").
+var insides := {}
 ## Sculpted again (his holes changed) as soon as it can be.
 var _resculpt := false
 
@@ -562,8 +566,7 @@ var inner_damage := {}
 
 ## His insides at joint `key` drawn again, for what has been done to them.
 func refresh_insides(key: String) -> void:
-	if has_insides:
-		Insides.redraw(Insides.find(self, key), inner_damage.get(key, []))
+	Insides.redraw(insides.get(key), inner_damage.get(key, []))
 
 func resculpt() -> void:
 	_resculpt = true
@@ -888,6 +891,31 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0), look := {
 		bearded = "fair" if (l["hair_col"] as Color).get_luminance() > 0.35 else "dark"
 	far_key = "|".join([suit.to_html(), helmet.to_html(), patch.to_html(), str(female), str(snappedf(fat, 0.5)),
 		str(snappedf(mus, 0.5)), bearded, String(l["arm_l"]), String(l["arm_r"]), String(l["leg_l"]), String(l["leg_r"])])
+
+## The plate of the JUGGERNAUT's suit over the uniform he has on: straight after `build`, before
+## anything has been made of how he looks.
+const PLATE := Color(0.075, 0.08, 0.085)
+func plate() -> void:
+	# back and breast over the carrier, a collar up to the jaw, a skirt over the hips
+	torso.add_child(_cap(0.215, 0.36, Vector3(0.0, 0.27, 0.0), PLATE, Vector3(1.14, 1.0, 0.86)))
+	torso.add_child(_bit(Vector3(0.26, 0.24, 0.07), Vector3(0.0, 0.31, -0.165), PLATE.lightened(0.06)))
+	torso.add_child(_cap(0.105, 0.24, Vector3(0.0, 0.485, 0.0), PLATE, Vector3(1.25, 1.0, 1.1), Vector3(0.0, 0.0, PI * 0.5)))
+	hips.add_child(_cap(0.185, 0.36, Vector3(0.0, 0.0, 0.0), PLATE, Vector3(1.06, 1.0, 0.86), Vector3(0.0, 0.0, PI * 0.5)))
+	for sh: Node3D in [arm_l, arm_r]:
+		sh.add_child(_ball(0.100, Vector3(0.0, -0.035, 0.0), PLATE.lightened(0.04), Vector3(1.0, 1.35, 1.05)))
+	for fo: Node3D in [fore_l, fore_r]:
+		fo.add_child(_cap(0.056, 0.20, Vector3(0.0, -0.14, 0.0), PLATE))
+	for hp: Node3D in [leg_l, leg_r]:
+		hp.add_child(_cap(0.104, 0.34, Vector3(0.0, -0.21, -0.012), PLATE))
+	for kn: Node3D in [shin_l, shin_r]:
+		kn.add_child(_cap(0.076, 0.32, Vector3(0.0, -0.20, -0.012), PLATE))
+		kn.add_child(_ball(0.074, Vector3(0.0, 0.0, -0.02), PLATE.lightened(0.04)))
+	# the visor down over his face
+	var shield := _ball(0.128, Vector3(0.0, 0.10, -0.028), PLATE.lightened(0.02), Vector3(0.94, 1.08, 0.96))
+	head.add_child(shield)
+	_head_meshes.append(shield)
+	MeshKit.thin(self, INSIDE_HIM)
+	far_key += "|plate"
 
 ## Under this across, a part of him is inside the shadow of the rest: the balls
 ## his limbs bend on, his ears, his hands at any distance they are drawn like this.
@@ -1256,6 +1284,7 @@ func _gore_apply() -> void:
 		var b: Vector3 = j.to_global((g[1] as Vector3) + (g[2] as Vector3) * 0.12)
 		Insides.damage(self, Organs.trace_in(frs, a, b), float(g[3]))
 	if _gore_open:
+		_gore_open = false
 		Insides.give(self)
 
 ## The name of joint `j` as a bone (`BodySkin`).
@@ -1534,13 +1563,31 @@ func lowest_foot() -> float:
 		lo = minf(lo, local.y - 0.045)
 	return 0.0 if lo > 8.0 else lo
 
+## Somebody is looking out of his eyes; and when he was last seen to for it.
+var looked_out_of := false
+var _eyes_at := 0.0
+var _eyes_told := false
+
 ## Hide just the head (and neck) so the same body and animation can be used in
 ## first person. The chest, arms and legs stay: the eye is in the head, clear of
 ## them, so looking down shows your own body and the weapon sits on it.
 ##
 ## Hidden by drawing it into the shadow pass only: still there for the sun, so
 ## the shadow on the ground has a head on it, and nothing in front of the eye.
+##
+## And what is inside him not at all, of his head and his trunk: his skin is
+## thinned out that near the lens and they were not, so that whoever had been
+## shot looked down into his own ribs, and out through his skull.
 func set_head_visible(v: bool) -> void:
+	# (told every frame, for a player. It is done when it changes, and a few times
+	# a second for whatever has been hung on him since.)
+	if looked_out_of != v and absf(_clock - _eyes_at) < 0.2 and _eyes_told:
+		return
+	_eyes_at = _clock
+	_eyes_told = true
+	if looked_out_of == v:
+		looked_out_of = not v
+		Insides.mind_the_eyes(self)
 	var mode := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if v \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 	for m in _head_meshes:
@@ -2012,7 +2059,6 @@ var last_part := ""
 ## it was, to throw what came off from; INF if there was nothing to take.
 func sever(part: String) -> Vector3:
 	drop_skin()
-	Insides.give(self)
 	match part:
 		"head":
 			if lost.has("head") or not is_instance_valid(head):
@@ -2025,6 +2071,7 @@ func sever(part: String) -> Vector3:
 					c.queue_free()
 			head.add_child(_ball(0.07, Vector3(0, 0.0, 0), BLOOD, Vector3(1.0, 0.5, 1.0)))
 			head.add_child(_cap(0.022, 0.07, Vector3(0, 0.02, 0.01), BONE))
+			open_up()
 			return at
 		"fore_l", "fore_r", "arm_l", "arm_r":
 			var key: String = "fore_" + part.substr(part.length() - 1)
@@ -2038,20 +2085,9 @@ func sever(part: String) -> Vector3:
 					(c as Node3D).visible = false
 			fo.add_child(_ball(0.055, Vector3.ZERO, BLOOD))
 			fo.add_child(_cap(0.018, 0.08, Vector3(0, -0.035, 0), BONE))
+			open_up()
 			return at2
 	return Vector3.INF
-
-## Hand the current pose over to a physics ragdoll and remove this figure.
-func make_ragdoll(velocity: Vector3) -> Node3D:
-	# the ragdoll is dressed in his parts: shown again first
-	drop_skin()
-	var rd := Ragdoll.new()
-	rd.spawn_from(global_transform, velocity)
-	var parent := get_parent()
-	if parent:
-		parent.add_child(rd)
-	queue_free()
-	return rd
 
 # ============================================================================
 # The armed rig.
@@ -2171,12 +2207,19 @@ var in_lean := 0.0
 ## Blind fire from cover: x the weapon held out round the side of it (-1
 ## left, +1 right), y up over the top of it, with him still behind it.
 var in_blind := Vector2.ZERO
+## 1 with a stun grenade just gone off in front of him: bent over, his face turned away and
+## -- unless he is shooting all the same -- the arm that is not on the grip over his eyes.
+var in_dazed := 0.0
+var _dazed_s := 0.0
 ## The aim's heading against his body's (radians, + left): in cover his back
 ## stays to the wall and the weapon goes round to where he is looking -- all
 ## the way, held up over his head, blind; only so far otherwise.
 var in_aim_yaw := 0.0
 ## How far through a reload, 0 to 1, or negative when not reloading.
 var in_reload := -1.0
+## How many rounds this one puts in: as many as there is room for, or as he has.
+## -1 for somebody who does not say.
+var in_take := -1
 ## The aim held through a reload, 0 to 1: the weapon is kept up in front of him.
 var in_kept := 0.0
 ## Which part of it he is at, for a weapon whose drum swings out to load
@@ -2339,6 +2382,14 @@ func equip(g: Dictionary, quiet := false) -> void:
 		add_child(weapon_mount)
 	if is_instance_valid(gun_node):
 		gun_node.queue_free()
+	# Which of its chambers have something in them, and which have not even a fired case, is
+	# as it was when he has it in his hands again. A launcher put away in the middle of being
+	# loaded had, taken up again, a case in every tube without a round, and at the next reload
+	# out came the lot: cases of rounds he had never fired.
+	if _chambers != null:
+		_emptied[String(gun["id"])] = Vector2i(_chambers.bare, posmod(_cyl_turns, GunModel.Chambers.N))
+	elif not _breech.is_empty():
+		_emptied[String(gun["id"])] = Vector2i(1 if _case_out else 0, 0)
 	# its own copy: the table's entries are shared, and some are read-only
 	gun = Firearm.seat_hand(g.duplicate())
 	g = gun
@@ -2364,9 +2415,22 @@ func equip(g: Dictionary, quiet := false) -> void:
 	_mag_fresh = false
 	_crane_n = gun_node.get_node_or_null("Crane") as Node3D
 	_cyl_n = gun_node.get_node_or_null("Crane/Cylinder") as Node3D
-	_cyl_turns = 0
+	var was: Vector2i = _emptied.get(String(g["id"]), Vector2i.ZERO)
+	_cyl_turns = was.y
 	_rev_out = false
-	_drum = GunModel.DrumAction.new(gun_node) if g.get("swing_drum", false) else null
+	_rev_in = false
+	_chambers = GunModel.Chambers.new(_cyl_n, was.x) if _cyl_n != null and _cyl_n.has_node(^"Cases") else null
+	_drum = GunModel.DrumAction.new(gun_node, _chambers) if g.get("swing_drum", false) else null
+	_breech = []
+	if g.get("break", false) and _crane_n != null:
+		_case_out = was.x == 1
+		for m: Mesh in [GunModel.DrumAction.Model.grenade(), GunModel.DrumAction.Model.spent_case()]:
+			var mi := MeshKit.mi(m, "InBreech")
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.position = BREECH
+			mi.visible = false
+			_crane_n.add_child(mi)
+			_breech.append(mi)
 	_held_item(g)
 	_bipod = 0.0
 	_draw = 1.0
@@ -2751,7 +2815,8 @@ func _procedural_legs(delta: float, speed: float) -> void:
 	_drop = lerpf(_drop, need, _k(delta, 30.0))
 	for i in 2:
 		if down[i] and not _was_down[i]:
-			weight.land(-1.0 if i == 0 else 1.0, clampf(jog * 0.5 + run * 0.5, 0.0, 1.0))
+			weight.land(-1.0 if i == 0 else 1.0, clampf(jog * 0.5 + run * 0.5, 0.0, 1.0),
+				absf(in_move.y) / maxf(in_move.length(), 0.01))
 		_was_down[i] = down[i]
 	hips.position.y = HIP_Y - _drop
 	_loco_body(_loco)
@@ -3358,6 +3423,13 @@ func animate(delta: float) -> void:
 		hips.position += _flp * (1.0 - ps_l)
 		if ps_l <= 0.0:
 			head.transform.basis = Basis.from_euler(_flh) * head.transform.basis
+	_dazed_s = move_toward(_dazed_s, in_dazed, delta * (7.0 if in_dazed > _dazed_s else 2.5))
+	if _dazed_s > 0.0 and ps_l <= 0.0:
+		var reel: float = _dazed_s * (0.8 + 0.2 * sin(_clock * 2.6))
+		torso.transform.basis = Basis(Vector3.RIGHT, -0.30 * reel) \
+			* Basis(Vector3.BACK, sin(_clock * 1.9) * 0.07 * _dazed_s) * torso.transform.basis
+		head.transform.basis = Basis(Vector3.UP, 0.30 * _dazed_s) \
+			* Basis(Vector3.RIGHT, -0.42 * reel) * head.transform.basis
 	if in_action == "slide":
 		hips.position.y = 0.36
 	# the eye settles to where this stance puts it, with only a breath of the
@@ -3439,6 +3511,13 @@ func animate(delta: float) -> void:
 	_place_weapon(delta, look, moving, speed)
 	_swing_bipod(delta)
 	_hold_weapon()
+	if _dazed_s > 0.0 and in_action == "" and ps_l <= 0.0:
+		# off the weapon, and the forearm across his eyes
+		var tt := torso.global_transform.affine_inverse()
+		var held: Vector3 = tt * (weapon_mount.global_transform * _grip_l())
+		var eyes: Vector3 = tt * (head.global_transform * EYE_AT)
+		_two_bone(arm_l, fore_l, held.lerp(eyes + Vector3(0.13, 0.02, -0.07),
+			_dazed_s * (1.0 - _ready_s)), ARM_1, ARM_2, Vector3(-0.9, 0.35, -0.5))
 	if in_action == "throw":
 		# The support hand: off the weapon, to the pouch, back past the ear,
 		# and through. The rifle stays in the other one.
@@ -3724,9 +3803,6 @@ var _mag_box := AABB()
 ## is inside an M4's magazine, in front of an AK's and nowhere near an MP7's
 ## (in its grip), so the hand went through whichever it was.
 func _mag_hold() -> Vector3:
-	if gun.get("break", false):
-		# the open breech, tipped down in front of the receiver
-		return Vector3(0.0, -0.012, -0.050)
 	if gun.get("shells", false):
 		# under the loading port, a shell pushed up into it
 		return Vector3(0.0, -0.075, -0.10)
@@ -3785,23 +3861,10 @@ func _reload_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
 		if p < 0.70:
 			return [_arc(pouch, nock, Vector3(-0.08, 0.06, 0.0), smoothstep(0.40, 0.70, p)), null, "arrow"]
 		return [_arc(nock, fore, aside, smoothstep(0.70, 1.0, p)), Vector3.ZERO, ""]
-	if gun.get("revolver", false):
-		# the thumb to the cylinder to push it out, the ejector rod pressed,
-		# down to the pouch for the speedloader, it into the chambers, and
-		# back as the cylinder is closed
-		var cyl := Vector3(-0.032, -0.004, -0.017)
-		if p < 0.14:
-			return [_arc(fore, cyl, aside, smoothstep(0.0, 0.14, p)), Vector3.ZERO, ""]
-		if p < 0.30:
-			return [cyl, Vector3.ZERO, ""]
-		if p < 0.46:
-			return [_arc(cyl, pouch, aside, smoothstep(0.30, 0.46, p)), Vector3.ZERO, ""]
-		if p < 0.62:
-			return [_arc(pouch, cyl + Vector3(0.0, 0.0, 0.035), aside, smoothstep(0.46, 0.62, p)), Vector3.ZERO,
-				"loader"]
-		if p < 0.76:
-			return [cyl, Vector3.ZERO, ""]
-		return [_arc(cyl, fore, aside, smoothstep(0.76, 1.0, p)), Vector3.ZERO, ""]
+	if _chambers != null:
+		return _cylinder_hand(p, fore, pouch)
+	if not _breech.is_empty():
+		return _breech_hand(p, fore, pouch)
 	if gun.get("shells", false):
 		if p < 0.22:
 			return [_arc(fore, hold, aside, smoothstep(0.0, 0.22, p)), Vector3.ZERO, ""]
@@ -3828,6 +3891,85 @@ func _reload_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
 		return [hold + o, o, "mag"]
 	return [_arc(hold, fore, aside, smoothstep(0.72, 1.0, p)), Vector3.ZERO, ""]
 
+## The same at a revolver. The fingers push the cylinder out and the thumb goes
+## to the rod in front of it, and the fired cases come out of the back; to the
+## pouch for a loader, its rounds lined up behind the chambers that want them
+## and pushed home; the loader let go of, and the cylinder shut with the palm.
+func _cylinder_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
+	var aside := Vector3(-0.045, -0.06, 0.0)
+	var cyl: Transform3D = _crane_n.transform * _cyl_n.transform
+	var flank: Vector3 = cyl.origin + Vector3(-0.031, -0.006, 0.0)
+	var rod: Vector3 = cyl.origin + Vector3(-0.024, -0.014, -0.036 + 0.014 * smoothstep(0.19, 0.27, p))
+	if p < 0.12:
+		return [_arc(fore, flank, aside, smoothstep(0.0, 0.12, p)), Vector3.ZERO, ""]
+	if p < 0.29:
+		return [flank.lerp(rod, smoothstep(0.13, 0.19, p)), Vector3.ZERO, ""]
+	if p < 0.41:
+		return [_arc(rod, pouch, aside, smoothstep(0.29, 0.41, p)), Vector3.ZERO, ""]
+	var heads: Vector3 = cyl * Vector3(0.0, 0.0, _chambers.at(0).z)
+	if p < LOADED_AT:
+		var behind: Vector3 = heads + cyl.basis.z * LINED_UP
+		var at: Vector3 = _arc(pouch, behind, aside, smoothstep(0.41, 0.54, p)) if p < 0.54 \
+			else behind.lerp(heads, smoothstep(0.54, LOADED_AT, p))
+		_pose_loader(Transform3D(cyl.basis, at))
+		return [at + cyl.basis.z * KNOB, Vector3.ZERO, "loader"]
+	if p < 0.90:
+		return [_arc(heads + cyl.basis.z * KNOB, flank, Vector3(-0.03, 0.0, 0.0), smoothstep(LOADED_AT, 0.74, p)),
+			Vector3.ZERO, ""]
+	return [_arc(flank, fore, aside, smoothstep(0.90, 1.0, p)), Vector3.ZERO, ""]
+
+## When a loader's rounds are home; how far behind the cylinder it is lined up;
+## and how far behind their heads he has hold of it.
+const LOADED_AT := 0.62
+const LINED_UP := 0.037
+const KNOB := 0.021
+
+## The loader, square to the cylinder wherever that is swung and turned to, with
+## a round in it for each chamber that this reload fills and no more.
+func _pose_loader(xf: Transform3D) -> void:
+	if not is_instance_valid(_held):
+		return
+	_held.transform = xf
+	var left: int = GunModel.Chambers.left_in(self)
+	var n: int = fresh(left)
+	var mm: MultiMesh = (_held.get_node("Rounds") as MultiMeshInstance3D).multimesh
+	mm.visible_instance_count = n
+	for i in n:
+		var at: Vector3 = _chambers.at(GunModel.Chambers.at_place(left + i, _cyl_turns))
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(at.x, at.y, 0.0)))
+
+## How many rounds a reload puts into one that turns, with `left` in it still.
+func fresh(left: int) -> int:
+	var room: int = GunModel.Chambers.N - left
+	return room if in_take < 0 else clampi(in_take, 0, room)
+
+## The same at one that breaks open: the hand tips the barrel down on its hinge
+## and goes to the pouch, a round is lined up with the breech and pushed into
+## it, and the barrel is shut.
+func _breech_hand(p: float, fore: Vector3, pouch: Vector3) -> Array:
+	var aside := Vector3(-0.07, -0.05, 0.03)
+	# (on the fore-end, which goes with the barrel)
+	var on: Vector3 = _crane_n.transform * (fore - _crane_n.position)
+	if p < 0.15 or p >= 0.80:
+		return [on, Vector3.ZERO, ""]
+	if p < 0.33:
+		return [_arc(on, pouch, aside, smoothstep(0.15, 0.33, p)), Vector3.ZERO, ""]
+	var mouth: Transform3D = _crane_n.transform * Transform3D(Basis.IDENTITY, BREECH)
+	if p < IN_BREECH_AT:
+		var u: float = smoothstep(0.50, IN_BREECH_AT, p)
+		var behind: Vector3 = mouth.origin + mouth.basis.z * 0.106
+		var at: Vector3 = _arc(pouch, behind, aside, smoothstep(0.33, 0.50, p)) if p < 0.50 \
+			else behind.lerp(mouth.origin, u)
+		if is_instance_valid(_held):
+			_held.transform = Transform3D(mouth.basis, at)
+		return [at + mouth.basis.z * lerpf(-0.022, 0.012, u), Vector3.ZERO, "round"]
+	return [_arc(mouth.origin + mouth.basis.z * 0.012, on, aside, smoothstep(IN_BREECH_AT, 0.80, p)), Vector3.ZERO, ""]
+
+## Where the base of a round in the breech is, in the barrel's own frame about
+## its hinge; and when it is home.
+const BREECH := Vector3(0.0, 0.030, -0.0015)
+const IN_BREECH_AT := 0.60
+
 ## A clip of rounds, in the weapon's frame: the bottom one of them where the
 ## clip stands in its guides, bullets forward; from one to the next; and where
 ## the top round of a full magazine lies under the bolt.
@@ -3839,7 +3981,8 @@ var _well_mm: MultiMesh = null
 
 ## How many rounds of the clip there is room for.
 func _clip_take() -> int:
-	return clampi(int(gun.get("mag", 5)) - maxi(in_rounds, 0), 1, int(gun.get("clip", 5)))
+	var room: int = clampi(int(gun.get("mag", 5)) - maxi(in_rounds, 0), 1, int(gun.get("clip", 5)))
+	return room if in_take < 0 else clampi(in_take, 1, room)
 
 ## How far the thumb has run them down off the clip.
 func _clip_push(p: float) -> float:
@@ -3940,7 +4083,7 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	kept = kept * kept * (3.0 - 2.0 * kept) * r
 	if kept > 0.0:
 		var up := Vector3(0.030, -sight - 0.050, -0.40) if hand else Vector3(0.055, -sight - 0.030, ads.z - 0.17)
-		if _drum != null or gun.has("clip"):
+		if _chambers != null or gun.has("clip") or not _breech.is_empty():
 			# (these are brought up to be looked down into as it is: below)
 			up = hip.lerp(up, 0.45)
 		off = off.lerp(up, kept)
@@ -4016,6 +4159,22 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 			roll_r += 0.12 * up_k
 			pitch_r += 0.10 * up_k
 			yaw_r += 0.14 * up_k
+		elif _chambers != null or not _breech.is_empty():
+			# up in front of him, and what is open turned to his eye: its muzzle to the sky
+			# while the cases drop out of it, and down for the rounds to go in
+			var p: float = clampf(in_reload, 0.0, 1.0)
+			var up_k: float = smoothstep(0.0, 0.12, p) * (1.0 - smoothstep(0.88, 1.0, p))
+			var sky: float = smoothstep(0.13, 0.20, p) * (1.0 - smoothstep(0.29, 0.40, p))
+			if _breech.is_empty():
+				off += Vector3(-0.050, 0.050, -0.030) * up_k
+				roll_r -= 0.16 * up_k
+				yaw_r += 0.10 * up_k
+				pitch_r += lerpf(-0.24, 0.42, sky) * up_k
+			else:
+				off += Vector3(-0.055, 0.010, -0.120) * up_k
+				roll_r -= 0.30 * up_k
+				yaw_r += 0.12 * up_k
+				pitch_r += lerpf(0.16, 0.34, sky) * up_k
 		else:
 			off += Vector3(-0.03, -0.055, 0.02) * dip * (1.0 - kept)
 			# (a long one kept up is not tipped up as well, its muzzle would be in the way,
@@ -4328,12 +4487,33 @@ func _work_action() -> void:
 	elif gun.get("break", false) and is_instance_valid(_crane_n):
 		_work_break()
 
-## A break-open launcher: the barrel tipped down on its hinge to load, and
-## shut again.
-const BREAK_OPEN := 0.62
+## A break-open launcher: the barrel tipped down on its hinge, the fired case
+## drawn out of it and dropped, a round put in, and shut again.
+const BREAK_OPEN := 0.78
+## [the round in its breech, the fired case], on the barrel; and that case thrown
+## out already.
+var _breech: Array = []
+var _case_out := false
 func _work_break() -> void:
 	var p: float = clampf(in_reload, 0.0, 1.0) if in_reload >= 0.0 else 0.0
 	_crane_n.rotation = Vector3(-BREAK_OPEN * smoothstep(0.02, 0.14, p) * (1.0 - smoothstep(0.82, 0.92, p)), 0.0, 0.0)
+	var live: Node3D = _breech[0]
+	var spent: Node3D = _breech[1]
+	if in_reload < 0.0:
+		spent.position = BREECH
+		live.visible = in_rounds != 0
+		if in_rounds != 0:
+			_case_out = false
+	else:
+		live.visible = p >= IN_BREECH_AT
+		var out: float = smoothstep(0.13, 0.21, p)
+		spent.position = BREECH + Vector3(0.0, 0.0, 0.050 * out)
+		if p >= 0.21 and not _case_out:
+			_case_out = true
+			var bas: Basis = spent.global_transform.basis.orthonormalized()
+			drop_case(spent.global_position, bas * Vector3(randf_range(-0.2, 0.2), 0.3, 0.8), bas,
+				GunModel.DrumAction.Model.spent_case())
+	spent.visible = not live.visible and not _case_out
 
 ## Shots since the magazine in it went in: what is left in it, for a man
 ## whose count nobody here has been told (another player's).
@@ -4383,76 +4563,70 @@ func _feed_rounds(t: float, span: float) -> void:
 
 ## A grenade launcher's drum, while he has one (`drum_action.gd`).
 var _drum: GunModel.DrumAction = null
+## What is in the chambers of a weapon that turns to fire, while he has one; and
+## of those he has put away, by the weapon's id, which had nothing in them and how
+## far round it was.
+var _chambers: GunModel.Chambers = null
+var _emptied := {}
 
-## A case let go of at `at`, in the world, going `v` besides his own way.
+## A case let go of, its base at `at` in the world, going `v` besides his own way.
 func drop_case(at: Vector3, v: Vector3, bas: Basis, mesh: Mesh) -> void:
 	if not is_inside_tree() or not visible:
 		return
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null or cam.global_position.distance_squared_to(global_position) > EJECT_NEAR * EJECT_NEAR:
 		return
-	Effects.casing(get_tree().current_scene, at, v + _vel_s, bas, Vector3.ONE, Color.WHITE, null, floor_fn, mesh)
+	Effects.casing(get_tree().current_scene, at + bas * mesh.get_aabb().get_center(), v + _vel_s, bas, Vector3.ONE,
+		Color.WHITE, null, floor_fn, mesh)
 
 ## A revolver's cylinder and its crane (`GunModel`, `revolver.gd`).
 var _crane_n: Node3D = null
 var _cyl_n: Node3D = null
-## Chambers the cylinder has turned on since it was last loaded.
+## Chambers the cylinder has turned on since it was full.
 var _cyl_turns := 0
-## This reload: the empties are out (thrown once, as the ejector goes in).
+## This reload: the fired ones are out, and the fresh ones in and the loader
+## that brought them let go of.
 var _rev_out := false
+var _rev_in := false
 const CRANE_OPEN := 1.35
 
 ## The cylinder turns a chamber, the next one up under the hammer as it is
 ## cocked by the trigger -- a sixth of a turn, anticlockwise from behind; and
-## to reload the crane swings out to the left, the ejector throws the six
-## out, a speedloader puts six in, and it swings home.
+## to reload the crane swings out to the left, the rod throws out those that
+## have been fired, a loader puts one in each chamber that has none, and it
+## swings home.
 func _work_revolver(t: float) -> void:
 	var turn: float = float(_cyl_turns - 1) + smoothstep(0.03, 0.16, t) if _cyl_turns > 0 else 0.0
-	_cyl_n.rotation = Vector3(0.0, 0.0, turn * TAU / 6.0)
-	var rounds := _cyl_n.get_node_or_null("Rounds") as Node3D
+	_cyl_n.rotation = Vector3(0.0, 0.0, fposmod(turn * GunModel.Chambers.STEP, TAU))
+	var left: int = GunModel.Chambers.left_in(self)
+	var p: float = clampf(in_reload, 0.0, 1.0) if in_reload >= 0.0 else 0.0
+	_crane_n.rotation = Vector3(0.0, 0.0,
+		CRANE_OPEN * smoothstep(0.02, 0.14, p) * (1.0 - smoothstep(0.76, 0.90, p)))
 	if in_reload < 0.0:
 		_rev_out = false
-		if is_instance_valid(_crane_n):
-			_crane_n.rotation = Vector3.ZERO
-		if rounds != null:
-			rounds.position = Vector3.ZERO
-			rounds.visible = true
-		return
-	var p: float = clampf(in_reload, 0.0, 1.0)
-	if is_instance_valid(_crane_n):
-		_crane_n.rotation = Vector3(0.0, 0.0,
-			CRANE_OPEN * smoothstep(0.0, 0.14, p) * (1.0 - smoothstep(0.76, 0.90, p)))
-	if rounds == null:
-		return
-	# the ejector rod pushed: all six come back out of the chambers ...
-	rounds.position = Vector3(0.0, 0.0, 0.024 * smoothstep(0.18, 0.27, p) * (0.0 if p >= 0.6 else 1.0))
+		_rev_in = false
+	_chambers.push(0.024 * smoothstep(0.19, 0.27, p) if not _rev_out else 0.0)
 	if p >= 0.27 and not _rev_out:
 		_rev_out = true
-		_throw_empties(rounds)
-	# ... and none in it until the speedloader is let go into it
-	rounds.visible = p < 0.27 or p >= 0.62
-	if p >= 0.62:
-		_cyl_turns = 0
-		_cyl_n.rotation = Vector3.ZERO
+		var bas: Basis = _chambers.way()
+		for at in _chambers.clear(_cyl_turns, left):
+			drop_case(at, bas * Vector3(randf_range(-0.3, 0.3), randf_range(-0.3, 0.3), randf_range(0.3, 0.7))
+				+ Vector3(0.0, randf_range(-0.9, -0.3), 0.0), bas, GunModel.spent_brass(String(gun["id"])))
+	if p >= LOADED_AT and not _rev_in:
+		_rev_in = true
+		if is_instance_valid(_held):
+			var hx: Transform3D = _held.global_transform
+			drop_case(hx.origin + hx.basis.z * 0.004, hx.basis * Vector3(-0.25, 0.0, 0.35), hx.basis.orthonormalized(),
+				_loader())
+	_chambers.draw(_cyl_turns, left, fresh(left) if p >= LOADED_AT else 0)
 
-## The six out of the cylinder, dropping clear (`Effects.casing`).
-func _throw_empties(rounds: Node3D) -> void:
-	var mi := rounds as MultiMeshInstance3D
-	if mi == null or mi.multimesh == null or not is_inside_tree() or not visible:
-		return
-	var vp := get_viewport()
-	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
-	if cam == null or cam.global_position.distance_squared_to(global_position) > EJECT_NEAR * EJECT_NEAR:
-		return
-	var c: Dictionary = Firearm.CAL.get(String(gun.get("id", "")), Firearm.CAL["carbine"])
-	var d: float = float(c["d"])
-	var sz := Vector3(d * 1.3, d * 1.3, float(c["len"]) * 1.15)
-	var xf: Transform3D = mi.global_transform
-	for i in mi.multimesh.instance_count:
-		var at: Vector3 = xf * (mi.multimesh.get_instance_transform(i).origin + Vector3(0, 0, -sz.z * 0.5))
-		var v: Vector3 = Vector3(randf_range(-0.4, 0.4), randf_range(-1.2, -0.4), randf_range(-0.2, 0.5)) + _vel_s
-		Effects.casing(get_tree().current_scene, at, v, xf.basis.orthonormalized(), sz, Color(0.80, 0.62, 0.30),
-			null, floor_fn)
+## A loader with nothing in it: a disc and the knob that lets go of the rounds.
+static func _loader() -> Mesh:
+	return MeshKit.once(&"speedloader", func() -> Mesh:
+		var st := MeshKit.begin()
+		MeshKit.cone(st, 0.0180, 0.0185, 0.012, 0.0016, Vector3.ZERO, 18)
+		MeshKit.cone(st, 0.0075, 0.0085, 0.027, 0.012, Vector3.ZERO, 12)
+		return MeshKit.finish(st, MeshKit.mat(Color(0.075, 0.075, 0.08), 0.6, 0.15)))
 
 ## What the support hand brings from the pouch while reloading: a shell for a
 ## gun loaded a shell at a time, in its load's colour; six rounds in a
@@ -4465,21 +4639,18 @@ func _held_item(g: Dictionary) -> void:
 	_held = null
 	_well_mm = null
 	if g.get("revolver", false):
+		# (which rounds are in it, and where: `_pose_loader`)
 		_held = Node3D.new()
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.mesh = GunModel.cartridge(String(g["id"]))
-		mm.instance_count = 6
-		for i in 6:
-			var a: float = PI * 0.5 + TAU * float(i) / 6.0
-			mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(cos(a), sin(a), 0.0) * 0.0125))
+		mm.instance_count = GunModel.Chambers.N
+		mm.set_instance_transform(0, Transform3D.IDENTITY)
 		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "Rounds"
 		mmi.multimesh = mm
 		_held.add_child(mmi)
-		var st := MeshKit.begin()
-		MeshKit.cone(st, 0.019, 0.019, 0.012, 0.002, Vector3.ZERO, 14)
-		MeshKit.cone(st, 0.008, 0.008, 0.026, 0.012, Vector3.ZERO, 10)
-		_held.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.08, 0.08, 0.085), 0.6, 0.2)), "Loader"))
+		_held.add_child(MeshKit.mi(_loader(), "Loader"))
 	elif g.has("clip"):
 		# a stripper clip: the rounds one over another on a strip of steel
 		_held = Node3D.new()
@@ -4519,11 +4690,7 @@ func _held_item(g: Dictionary) -> void:
 	elif g.get("bow", false):
 		_held = MeshKit.mi(Arrows.mesh(), "Arrow")
 	elif g.get("break", false):
-		# a 40 mm round: the grenade's ogive standing out of a short case
-		var gs := MeshKit.begin()
-		MeshKit.cone(gs, 0.0205, 0.0205, 0.0, -0.045, Vector3.ZERO, 12)
-		MeshKit.cone(gs, 0.0200, 0.006, -0.045, -0.095, Vector3.ZERO, 12)
-		_held = MeshKit.mi(MeshKit.finish(gs, MeshKit.mat(Color(0.55, 0.50, 0.25), 0.5, 0.5)), "Grenade")
+		_held = MeshKit.mi(GunModel.DrumAction.Model.grenade(), "Grenade")
 	elif Firearm.shell_gun(g) and g.get("shells", false):
 		_held = MeshKit.mi(GunModel.shotshell(Firearm.shell_col(g)), "Shell")
 	if _held == null:
@@ -4534,8 +4701,9 @@ func _held_item(g: Dictionary) -> void:
 		(c as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if _held is GeometryInstance3D:
 		(_held as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	if g.has("clip"):
-		gun_node.add_child(_held)     # square to the weapon (`_pose_clip`)
+	if g.has("clip") or _chambers != null or not _breech.is_empty():
+		# square to the weapon (`_pose_clip`), or to what of it is open (`_pose_loader`, `_breech_hand`)
+		gun_node.add_child(_held)
 	elif not _hand_l.is_empty() and is_instance_valid(_hand_l.get("palm")):
 		(_hand_l["palm"] as Node3D).add_child(_held)
 		# across the fingers, a little off the palm
@@ -4635,15 +4803,16 @@ func _hold_weapon() -> void:
 			"round":
 				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), 0.020, gb * Vector3(0.5, 1.0, 0.0).normalized()]
 			"shell", "loader", "clip", "arrow":
-				var rr: float = {"shell": 0.012, "loader": 0.018, "clip": 0.010, "arrow": 0.006}[String(r[2])]
-				if gun.get("break", false):
-					rr = 0.020
+				var rr: float = {"shell": 0.012, "loader": 0.012, "clip": 0.010, "arrow": 0.006}[String(r[2])]
 				hold = [gn * at, gb * Vector3(0.0, 0.0, 1.0), rr, gb * Vector3(0.0, 1.0, 0.0)]
+				if String(r[2]) == "loader":
+					# by the knob at the back of it, from below and to the left
+					hold[3] = gb * Vector3(0.55, 0.85, 0.0).normalized()
 				if String(r[2]) == "clip":
 					# from over the top of it, the palm down
 					hold[3] = gb * Vector3(0.35, -1.0, 0.0).normalized()
 		if is_instance_valid(_held):
-			_held.visible = String(r[2]) in ["shell", "loader", "clip", "arrow"]
+			_held.visible = String(r[2]) in ["shell", "loader", "clip", "arrow", "round"]
 		_pose_clip(p, at)
 		var tgt: Vector3 = gn * at
 		if not hold.is_empty():

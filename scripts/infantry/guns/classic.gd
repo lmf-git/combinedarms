@@ -258,11 +258,15 @@ static func _m79(k: GunModel.Kit, g: Dictionary) -> void:
 	# to load (`Pilot._work_break`), and the leaf sight on it goes with it
 	var br := k.at("crane")
 	k.pivots["crane"] = Vector3(0, -0.030, -0.03)
-	GunModel.tube(br, 0.026, 0.026, -0.03, -ln, Vector3(0, 0.0, 0), 14)
+	# (open from end to end, and the breech in the back of it is what he looks
+	# down into to load it: it was a bar, and the grenade went nowhere)
+	GunModel.DrumAction.Model.pipe(br, 0.0208, 0.026, -0.03, -ln, Vector3.ZERO, 22, k.at("breech"))
 	GunModel.blk(br, Vector3(0.004, 0.014, 0.004), Vector3(0, 0.032, -ln + 0.02))
 	_wood_stock(f, b, -0.02, 0.020, 0.024)
-	# a short fore-end under the barrel
-	GunModel.slab(f, GunModel._p([-0.04, -0.020, -0.20, -0.020, -0.20, -0.040, -0.05, -0.044]), 0.022)
+	# a short fore-end under the barrel, and on it: it tips with it (it stayed
+	# where it was, and the barrel went down through the wood)
+	k.mats["fore"] = k.mats["furn"]
+	GunModel.slab(k.at("fore"), GunModel._p([-0.04, -0.020, -0.20, -0.020, -0.20, -0.040, -0.05, -0.044]), 0.022)
 	GunModel.trigger_guard(m, -0.052)
 	# the leaf sight, flipped up
 	GunModel.slab(br, GunModel._p([-0.10, 0.026, -0.098, 0.090, -0.108, 0.090, -0.112, 0.026]), 0.010)

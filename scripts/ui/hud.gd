@@ -291,6 +291,46 @@ func _draw_oob() -> void:
 	_txt(Vector2(0, vp.y * 0.30 + 58.0), "%d" % int(ceil(oob_left)), 22,
 		Color(1.0, 0.85, 0.8, flash), HORIZONTAL_ALIGNMENT_CENTER, vp.x)
 
+## A small warhead on its way down to where he is, whoever sent for it: how long there is, and
+## round the middle of the view the way out from under it and how far that is. (Its mark is on
+## the map. With only the map to say so, "get clear of the mark" was no use to anybody who
+## had not sent for it himself.)
+func _draw_warhead() -> void:
+	var fight: Variant = get_tree().current_scene.get("cqb")
+	var me: Node3D = marks._me()
+	if not is_instance_valid(fight) or me == null:
+		return
+	var nk: Array = (fight as CqbMatch).streaks.warhead_over(me.global_position)
+	if nk.is_empty():
+		return
+	var vp := get_viewport_rect().size
+	var out: Vector3 = me.global_position - (nk[1] as Vector3)
+	out.y = 0.0
+	var go: float = float(nk[2]) * Killstreaks.CLEAR_OF_IT - out.length()
+	# (never so faint that it cannot be read against a bright sky, and on something dark)
+	var col := Color(1.0, 0.52, 0.30, 0.9 + 0.1 * sin(Time.get_ticks_msec() * 0.009))
+	var dark := Color(0.05, 0.02, 0.01, 0.62)
+	draw_rect(Rect2(vp.x * 0.5 - 190.0, vp.y * 0.25 - 27.0, 380.0, 62.0), dark)
+	_txt(Vector2(0.0, vp.y * 0.25), "NUCLEAR WARHEAD IN %d" % ceili(float(nk[0])), 24, col,
+		HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+	_txt(Vector2(0.0, vp.y * 0.25 + 24.0), "%d m to get clear of it" % ceili(go), 16, col,
+		HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+	var eye: Camera3D = _live_camera()
+	if riding_round() or not is_instance_valid(eye):
+		return
+	var f: Vector3 = -eye.global_transform.basis.z
+	if out.length() < 1.0:
+		out = f
+	var way := Vector2.UP.rotated(atan2(out.x, -out.z) - atan2(f.x, -f.z))
+	var tip: Vector2 = vp * 0.5 + way * 170.0
+	var side: Vector2 = way.orthogonal() * 17.0
+	draw_primitive(PackedVector2Array([tip + way * 6.0, tip - way * 30.0 + side * 1.42, tip - way * 30.0 - side * 1.42]),
+		PackedColorArray([dark, dark, dark]), PackedVector2Array())
+	draw_line(tip - way * 30.0, tip - way * 58.0, dark, 16.0)
+	draw_primitive(PackedVector2Array([tip, tip - way * 26.0 + side, tip - way * 26.0 - side]),
+		PackedColorArray([col, col, col]), PackedVector2Array())
+	draw_line(tip - way * 26.0, tip - way * 54.0, col, 9.0)
+
 ## Standing in smoke, that is all there is to see: under everything the HUD draws,
 ## and lit as the smoke is.
 func _draw_smoke() -> void:
@@ -317,6 +357,7 @@ func _draw_all() -> void:
 		_draw_shot_cam()
 	_draw_smoke()
 	_draw_oob()
+	_draw_warhead()
 	# The objective marker belongs on every page too, and before anything
 	# returns: the whole point of planting one on the map is that you can see it
 	# from the cockpit, the chase camera, a driver's seat and a bridge.
@@ -451,7 +492,8 @@ func _draw_shot_cam() -> void:
 	draw_rect(Rect2(at, Vector2(15.0, 10.0)), col, false, 1.4)
 	draw_circle(at + Vector2(7.5, 5.0), 2.4, col, false, 1.4)
 	draw_colored_polygon([at + Vector2(16.5, 5.0), at + Vector2(22.0, 1.0), at + Vector2(22.0, 9.0)], col)
-	_txt(at + Vector2(29.0, 10.0), "WEAPON CAMERA (Y)", 11, col)
+	_txt(at + Vector2(29.0, 10.0), "WEAPON CAMERA (%s)" % (
+		"ALT+Y" if is_instance_valid(walker) and walker.has_equipment() else "Y"), 11, col)
 
 ## Where the barrel is really pointing: on the first thing it is lined up with. Through the
 ## sight that is the cross as soon as the gun has caught up with it, and there is no ring; from
@@ -2261,6 +2303,9 @@ func _draw_log(vp: Vector2) -> void:
 	var w: float = clampf(vp.x * 0.30, 220.0, 440.0)
 	var x: float = vp.x - w - 16.0
 	var y: float = _draw_kills(vp, 90.0)
+	if y > 90.0:
+		# (a line of text stands on its `y`: the first of them was half under the last box of the kill feed)
+		y += 15.0
 	for l in log_lines:
 		var a: float = clampf(1.0 - (l["age"] - 5.0) / 2.0, 0.0, 1.0)
 		if a <= 0.0:
@@ -2295,9 +2340,11 @@ func _draw_kills(vp: Vector2, y0: float) -> float:
 			continue
 		var victim: String = kl["v"]
 		var killer: String = kl["k"]
-		var vw: float = _font.get_string_size(victim, HORIZONTAL_ALIGNMENT_LEFT, -1, PT).x
-		var kw: float = 0.0 if killer == "" else \
-			_font.get_string_size(killer, HORIZONTAL_ALIGNMENT_LEFT, -1, PT).x
+		if not kl.has("wide"):
+			kl["wide"] = Vector2(_font.get_string_size(victim, HORIZONTAL_ALIGNMENT_LEFT, -1, PT).x,
+				0.0 if killer == "" else _font.get_string_size(killer, HORIZONTAL_ALIGNMENT_LEFT, -1, PT).x)
+		var vw: float = (kl["wide"] as Vector2).x
+		var kw: float = (kl["wide"] as Vector2).y
 		var wsplit: Array = KillFeed.split(String(kl["w"]))
 		var weapon: String = wsplit[0]
 		var walled: bool = wsplit[1]
@@ -2503,3 +2550,30 @@ func _draw_mode(vp: Vector2) -> void:
 		_txt(Vector2(0, vp.y * 0.34), str(st["result"]), 30,
 			GREEN if str(st["result"]).begins_with("VICTORY") else RED,
 			HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+		_draw_report(vp)
+
+## Under how it went for his side, how it went for him (`ServiceRecord`): two columns of it, with
+## what he has never done better in green.
+const REPORT_ROW := 25.0
+const REPORT_COL := 300.0
+var _report: Array = []
+var _report_of := {}
+
+func _draw_report(vp: Vector2) -> void:
+	var book: ServiceRecord = ServiceRecord.book
+	if book == null or book.now.is_empty() or book.on():
+		return
+	if not is_same(_report_of, book.now):
+		_report_of = book.now
+		_report = book.report()
+	var down: int = ceili(_report.size() * 0.5)
+	var at := Vector2(vp.x * 0.5 - REPORT_COL - 20.0, vp.y * 0.34 + 26.0)
+	draw_rect(Rect2(at - Vector2(16.0, 0.0), Vector2(REPORT_COL * 2.0 + 72.0, REPORT_ROW * down + 48.0)), Color(0.0, 0.0, 0.0, 0.55))
+	for i in _report.size():
+		var row: Array = _report[i]
+		var p: Vector2 = at + Vector2(0.0 if i < down else REPORT_COL + 40.0, 26.0 + REPORT_ROW * (i % down))
+		_txt(p, String(row[0]), 14, DIM)
+		_txt(p, String(row[1]), 15, GREEN if row[2] else WHITE, HORIZONTAL_ALIGNMENT_RIGHT, REPORT_COL)
+	if _report.any(func(r: Array) -> bool: return r[2]):
+		_txt(at + Vector2(0.0, 38.0 + REPORT_ROW * down), "IN GREEN: YOUR BEST YET", 12, GREEN,
+			HORIZONTAL_ALIGNMENT_CENTER, REPORT_COL * 2.0 + 40.0)

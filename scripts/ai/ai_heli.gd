@@ -19,6 +19,9 @@ var patrol_t := -1.0
 ## Called up from out of town and on its way in: flying, not fighting, and
 ## its time on station not yet started.
 var inbound := false
+## The CHOPPER GUNNER of one of the men: down among the roofs and right in on whoever it is
+## after, with the gun going for longer at a time.
+var close_in := false
 ## The way in, from `Nav`: see `AirLeg`.
 var leg := AirLeg.new()
 ## Close enough to the fight to count as there.
@@ -82,13 +85,16 @@ func _pilot(delta: float) -> void:
 			_fly(via if flat > 1500.0 else home, want_h, 30.0 if low else 58.0, delta)
 			return
 		inbound = false
-		Sim.report("%s on station for %d seconds — it hunts on its own" % [name, int(patrol_t)],
-			Sim.Ev.GOOD)
+		if team == 0:
+			Sim.report("%s on station for %d seconds — it hunts on its own" % [name, int(patrol_t)],
+				Sim.Ev.GOOD)
+		else:
+			Sim.report("their gunship is over the town", Sim.Ev.BAD)
 	if patrol_t >= 0.0 and not _leaving:
 		patrol_t -= delta
 		if patrol_t <= 0.0:
 			_leaving = true
-			Sim.report("%s off station" % name, Sim.Ev.INFO)
+			Sim.report("%s off station" % (String(name) if team == 0 else "their gunship is"), Sim.Ev.INFO)
 	if _leaving:
 		# away, low and fast, and gone once it is out of everyone's sight
 		var out: Vector3 = global_position + (global_position - home).normalized() * 3000.0
@@ -133,14 +139,15 @@ func _pilot(delta: float) -> void:
 		ENGAGE:
 			if foe:
 				goal = foe.global_position
-				want_alt = maxf(Sim.height_at(goal.x, goal.z) + (90.0 if foe is Soldier else 160.0),
+				var man: bool = _is_man(foe)
+				want_alt = maxf(Sim.height_at(goal.x, goal.z) + (90.0 if man else 160.0) * (0.6 if close_in else 1.0),
 					foe.global_position.y - 120.0) + stack
 				var d := global_position.distance_to(foe.global_position)
 				# a man is worked from closer in than a vehicle, with the chin gun
-				var stand: float = 700.0 if foe is Soldier else 1600.0
+				var stand: float = 700.0 if man else 1600.0
 				if arena != null:
 					# over the town, close enough for the gun and the rockets
-					stand = 320.0 if foe is Soldier else 900.0
+					stand = (320.0 if man else 900.0) * (0.6 if close_in else 1.0)
 				if d >= stand and lane != Vector3.ZERO and not _mates.is_empty():
 					# in to its own side of him, and the nose onto him once there
 					goal = foe.global_position + lane * stand * 0.8
@@ -254,7 +261,7 @@ func _find_enemy() -> Node3D:
 		_foe_look_t -= get_physics_process_delta_time()
 		if _foe_look_t <= 0.0:
 			_foe_look_t = 0.4
-			var at: Vector3 = Soldier.chest_of(_foe) if _foe is Soldier \
+			var at: Vector3 = Soldier.chest_of(_foe) if _is_man(_foe) \
 				else _foe.global_position + Vector3(0, 2.0, 0)
 			if Firearm.can_see(global_position, at):
 				_foe_seen = _life_t
@@ -267,6 +274,11 @@ func _find_enemy() -> Node3D:
 		_foe_seen = _life_t
 		_foe_look_t = 0.4
 	return _foe
+
+## Somebody on foot: one of the men, or a player on this machine or on another. It worked the men
+## with its gun and its rockets, and a player as it would another helicopter: with its nose.
+static func _is_man(n: Node3D) -> bool:
+	return n is Soldier or n is Walker or n is NetMan
 
 ## A Variant: what it was holding may have been freed since, and a freed
 ## object handed to a typed argument is an error before it can be looked at.
@@ -289,7 +301,10 @@ func _lay_gun(at: Vector3, delta: float) -> bool:
 	_scatter_t -= delta
 	if _scatter_t <= 0.0:
 		_scatter_t = randf_range(0.5, 0.9)
-		_scatter = Vector3(randfn(0.0, 0.6), 0.0, randfn(0.0, 0.6))
+		# (a player has a burst or two go past him first)
+		var out: float = 0.6 if not (_foe is Walker or _foe is NetMan) \
+			else maxf(5.0 - 0.9 * (_life_t - _foe_since), 1.0)
+		_scatter = Vector3(randfn(0.0, out), 0.0, randfn(0.0, out))
 	var to: Vector3 = at + _scatter - global_position
 	var dist: float = to.length()
 	if dist < 0.5:
@@ -338,7 +353,7 @@ func _scan_enemy() -> Node3D:
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or n == self:
 			continue
-		if not ("team" in n) or n.team == team:
+		if not Sim.foe(n, team):
 			continue
 		if n.has_method("is_alive") and not n.is_alive():
 			continue
@@ -395,11 +410,11 @@ func _shoot(foe: Node3D, delta: float) -> void:
 	# A man: the chin gun laid on him -- a burst, a pause -- as long as he is
 	# somewhere the turret will reach. Waiting for the nose to come within
 	# five degrees of a man under a hovering helicopter, it never fired.
-	if foe is Soldier:
+	if _is_man(foe):
 		var laid: bool = _lay_gun(Soldier.chest_of(foe), delta)
 		var dm: float = global_position.distance_to(foe.global_position)
 		_burst_t += delta
-		if laid and dm < 1100.0 and fmod(_burst_t, 2.2) < 0.8:
+		if laid and dm < 1100.0 and fmod(_burst_t, 2.2) < (1.3 if close_in else 0.8):
 			fire_gun(get_tree().current_scene)
 		# and over a fight, a pair of rockets into him now and then
 		var rel_s: Vector3 = foe.global_position - global_position

@@ -9,6 +9,8 @@ extends SentryTurret
 ## way it was set down, has a belt of `POST_BELT`, and a barrel that gets too
 ## hot to fire if it is held down for long.
 ##
+## One of the men can have the use of it instead (`Soldier.man_post`): the one who sent for it.
+##
 ## A sentry in every other way: it is shot at and takes hits as one, its kills
 ## go in the feed as its own, and every other machine draws it turning and
 ## firing as this one does (`NetSentries`). The sandbags are solid: rounds
@@ -43,8 +45,13 @@ const SIGHT_Y := 0.215
 const SIGHT_EYE := 0.42
 const IronSights := preload("res://scripts/infantry/guns/iron_sights.gd")
 
-## Who is on it, if anybody.
+## Who is on it, if anybody: the player, or one of the men.
 var gunner: Walker = null
+var man: Soldier = null:
+	get:
+		return man if is_instance_valid(man) else null
+## How fast one of them brings it round.
+const SWING := 1.9
 var heat := 0.0
 var overheated := false
 var _since_shot := 9.0
@@ -106,7 +113,7 @@ static func near(at: Vector3, side: int) -> GunPost:
 	for n in tree.get_nodes_in_group("sentries"):
 		var gp := n as GunPost
 		if gp == null or gp.ghost or not gp.alive or gp.team != side or gp.rounds <= 0 \
-				or is_instance_valid(gp.gunner) or gp.is_queued_for_deletion():
+				or is_instance_valid(gp.gunner) or gp.man != null or gp.is_queued_for_deletion():
 			continue
 		var d: float = Vector2(at.x - gp.global_position.x, at.z - gp.global_position.z).length()
 		if d < best_d:
@@ -304,13 +311,17 @@ func _exit_tree() -> void:
 		for id in _boxes:
 			Obstacles.remove(int(id))
 	_boxes.clear()
-	if is_instance_valid(gunner):
-		gunner.leave_post()
+	_all_off()
 
 func _destroyed(by: Node) -> void:
 	super(by)
+	_all_off()
+
+func _all_off() -> void:
 	if is_instance_valid(gunner):
 		gunner.leave_post()
+	if man != null:
+		man.leave_post()
 
 func _physics_process(delta: float) -> void:
 	if _action > 0.0:
@@ -327,7 +338,7 @@ func _physics_process(delta: float) -> void:
 		overheated = false
 	if is_instance_valid(gunner) and (not gunner.is_alive() or gunner.post != self):
 		gunner = null
-	if gunner == null:
+	if gunner == null and man == null:
 		# left alone it sags a little on its cradle where it was last laid
 		_pitch = move_toward(_pitch, -0.06, delta * 0.5)
 		_apply()
@@ -357,9 +368,8 @@ func steady(on: bool) -> void:
 ## the crosshair whatever the gap between his eye and the bore.
 func work(w: Walker, trigger: bool) -> void:
 	lay(w)
-	if not trigger or _cd > 0.0 or rounds <= 0 or overheated or not is_instance_valid(_muzzle):
+	if not trigger or not ready_to_fire():
 		return
-	var world := get_tree().current_scene
 	var from: Vector3 = _muzzle.global_position
 	var dir: Vector3 = -_gun.global_transform.basis.z
 	if is_instance_valid(w.cam):
@@ -368,22 +378,58 @@ func work(w: Walker, trigger: bool) -> void:
 		var d: float = Firearm.sight_range(eye, look, 900.0)
 		if d > 4.0:
 			dir = (eye + look * d - from).normalized()
+	_one_round(w, dir, 1.0)
+	w.post_kick()
+	if overheated:
+		Sim.report("the barrel's too hot — let it cool", Sim.Ev.BAD)
+	if rounds <= 0:
+		Sim.report("the gun's belt is spent", Sim.Ev.INFO)
+		alive = false
+		w.leave_post()
+
+func ready_to_fire() -> bool:
+	return alive and _cd <= 0.0 and rounds > 0 and not overheated and is_instance_valid(_muzzle)
+
+func _one_round(by: Node, dir: Vector3, dmg_scale: float) -> void:
 	var was: String = KillFeed.cause
 	KillFeed.cause = "hmg"
-	Firearm.fire(world, w, team, gun_spec(), from, dir, POST_SPREAD * (1.0 + heat * 2.5),
-		1.0, false, Vector3.ZERO, _muzzle)
+	Firearm.fire(get_tree().current_scene, by, team, gun_spec(), _muzzle.global_position, dir,
+		POST_SPREAD * (1.0 + heat * 2.5), dmg_scale, false, Vector3.ZERO, _muzzle)
 	KillFeed.cause = was
 	rounds -= 1
 	_cycled()
 	_cd = POST_CYCLE
 	heat += HEAT_SHOT
 	_since_shot = 0.0
-	w.post_kick()
 	if heat >= 1.0:
 		heat = 1.0
 		overheated = true
-		Sim.report("the barrel's too hot — let it cool", Sim.Ev.BAD)
+
+## The way from its pivot to `at`, as its bearing and how high.
+func _way_to(at: Vector3) -> Vector2:
+	var to: Vector3 = at - (global_position + Vector3(0.0, PIVOT_Y + 0.05, 0.0))
+	return Vector2(atan2(-to.x, -to.z), atan2(to.y, Vector2(to.x, to.z).length()))
+
+## Does it turn far enough to be laid on `at`?
+func bears(at: Vector3) -> bool:
+	var way: Vector2 = _way_to(at)
+	return absf(wrapf(way.x - facing, -PI, PI)) < POST_ARC and way.y > PITCH_MIN and way.y < PITCH_MAX
+
+## One of the men brings it round towards `at`: how far off it he still is.
+func swing(at: Vector3, delta: float) -> float:
+	var way: Vector2 = _way_to(at)
+	# (round by the front: it does not go past the ends of its traverse)
+	var now: float = wrapf(_yaw - facing, -PI, PI)
+	var want: float = clampf(wrapf(way.x - facing, -PI, PI), -POST_ARC, POST_ARC)
+	_yaw = facing + move_toward(now, want, SWING * delta)
+	_pitch = move_toward(_pitch, clampf(way.y, PITCH_MIN, PITCH_MAX), SWING * 0.6 * delta)
+	_apply()
+	return Vector2(wrapf(way.x - _yaw, -PI, PI), way.y - _pitch).length()
+
+## And lets go a round, out by `err`.
+func shoot(who: Soldier, err: float, dmg_scale: float) -> void:
+	var b := Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
+	_one_round(who, (b * Vector3(randfn(0.0, err), randfn(0.0, err), -1.0)).normalized(), dmg_scale)
 	if rounds <= 0:
-		Sim.report("the gun's belt is spent", Sim.Ev.INFO)
 		alive = false
-		w.leave_post()
+		who.leave_post()

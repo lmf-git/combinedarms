@@ -192,7 +192,7 @@ func resync() -> void:
 func _move_to(to: Transform3D) -> void:
 	var was: Transform3D = frame
 	var nxt: Transform3D = _heaved(to)
-	var xf: Transform3D = nxt * was.affine_inverse()
+	var xf: Transform3D = Obstacles.between(was, nxt)
 	var still: bool = xf.origin.length_squared() < 1e-8 and xf.basis.is_equal_approx(Basis())
 	# who is aboard is asked before she moves, against where they are with her
 	var riders: Array = [] if still else _riders()

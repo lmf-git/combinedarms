@@ -44,6 +44,11 @@ var _due: Array = []
 var _rubble: FallenRubble = null
 var _t := 0.0
 var _gen := -1
+## Where the eye was when it last looked round (in the boot frame). With it still there, near enough,
+## there is nothing out there that was not there before: near three hundred tiles were gone through
+## five times a second for a man stood still in a town.
+var _looked := Vector3.INF
+const MOVED := 6.0
 
 func _enter_tree() -> void:
 	current = self
@@ -60,6 +65,7 @@ static func mend() -> void:
 	if current != null and is_instance_valid(current):
 		for k in current._tiles.keys():
 			current._drop(k)
+		current._looked = Vector3.INF
 		if is_instance_valid(current._rubble):
 			current._rubble.queue_free()
 		current._rubble = null
@@ -191,6 +197,8 @@ static func _off_places(w: Vector3, r: float) -> bool:
 		for s in Scenery.current.sites:
 			if Vector2(b.x, b.z).distance_to(s["c"] as Vector2) < float(s["r"]) * 1.15 + r:
 				return false
+		if Scenery.current.wayside.bare(Vector2(b.x, b.z), r):
+			return false
 	return true
 
 ## Nothing built there, and no road through it.
@@ -245,23 +253,34 @@ func _physics_process(delta: float) -> void:
 		var key: Vector2i = _due.pop_back()
 		_tiles[key] = {"node": null, "mms": {}, "boxes": {}}
 		_draw(key)
+		if _looked != Vector3.INF:
+			_solid(key, _is_near(key, _looked))
+
+## Is tile `key` near enough to an eye at `eb` (the boot frame) for what stands on it to be solid?
+static func _is_near(key: Vector2i, eb: Vector3) -> bool:
+	return Vector2((float(key.x) + 0.5) * TILE, (float(key.y) + 0.5) * TILE).distance_to(
+		Vector2(eb.x, eb.z)) < SOLID + TILE
 
 ## Which tiles there should be, from where the eye is now: what is out of view
 ## let go, what has come into it put down to be laid out, and what is near
 ## made solid.
 func _look_round() -> void:
-	_due.clear()
 	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam == null:
+	var eye: Vector3 = cam.global_position if cam != null else Vector3.ZERO
+	if cam == null or Sim.altitude(eye) > 20000.0:
+		_due.clear()
+		_looked = Vector3.INF
 		return
-	var eye: Vector3 = cam.global_position
-	if Sim.altitude(eye) > 20000.0:
+	if Obstacles.generation == _gen and _looked != Vector3.INF \
+			and Sim.world_to_boot(eye).distance_squared_to(_looked) < MOVED * MOVED:
 		return
+	_due.clear()
 	if Obstacles.generation != _gen:
 		_gen = Obstacles.generation
 		for k in _tiles.keys():
 			(_tiles[k] as Dictionary)["boxes"] = {}
 	var eb: Vector3 = Sim.world_to_boot(eye)
+	_looked = eb
 	var r: int = ceili(VIEW / TILE)
 	var cx: int = floori(eb.x / TILE)
 	var cz: int = floori(eb.z / TILE)
@@ -286,9 +305,7 @@ func _look_round() -> void:
 			_drop(k)
 	# solid near, not far
 	for k in _tiles:
-		var mid2 := Vector2((float(k.x) + 0.5) * TILE, (float(k.y) + 0.5) * TILE)
-		var near: bool = mid2.distance_to(Vector2(eb.x, eb.z)) < SOLID + TILE
-		_solid(k, near)
+		_solid(k, _is_near(k, eb))
 
 func _draw(key: Vector2i) -> void:
 	var t: Dictionary = _tiles[key]

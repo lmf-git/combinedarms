@@ -153,13 +153,15 @@ func _init() -> void:
 	top_level = true
 
 ## Stand it on the ground at a world point, nose up.
-func setup(at: Vector3, which := "orbital") -> void:
+## `at`, where its pad is, and `lift`, how far over the ground there what it stands
+## on holds it.
+func setup(at: Vector3, which := "orbital", lift := 0.0) -> void:
 	kind = which if KINDS.has(which) else "orbital"
 	stages = KINDS[kind]["stages"]
 	for st in stages:
 		_prop.append(float(st["prop"]))
 	var ground: float = maxf(Sim.height_at(at.x, at.z), Sim.sea_at(at.x, at.z))
-	var p: Vector3 = Sim.world_to_space(Vector3(at.x, ground + _below(), at.z))
+	var p: Vector3 = Sim.world_to_space(Vector3(at.x, ground + lift + _below(), at.z))
 	_s = Orbit.make(p, Vector3.ZERO)
 	var up: Vector3 = p.normalized()
 	# nose up, belly to the east: pitching "down" from here leans it eastward

@@ -425,9 +425,30 @@ struct Piece {
     uz: f32,
     len: f32,
     half: f32,
+    /// Half the width out to the back of its kerb.
+    kerb: f32,
     round_a: bool,
     round_b: bool,
+    what: What,
 }
+
+/// What a piece is painted as.
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    /// A road or a street: kerbs, a centre line, edge lines on a wide one.
+    Road,
+    /// A yard: asphalt and a narrow kerb all round it, square at the ends, and
+    /// no lines. Where it runs into a road the two are one surface.
+    Yard,
+    /// A line of paint, on whatever asphalt is under it.
+    Mark,
+}
+
+/// The end flags of a yard and of a painted line (`publish_road_pieces`).
+const FLAG_YARD: u8 = 5;
+const FLAG_MARK: u8 = 6;
+/// A yard's kerb.
+const YARD_KERB: f32 = 0.9;
 
 static PIECES: std::sync::RwLock<Vec<Piece>> = std::sync::RwLock::new(Vec::new());
 
@@ -521,8 +542,8 @@ pub fn street_clear(ax: f32, az: f32, bx: f32, bz: f32, half: f32) -> Vec<f32> {
 
 /// Take the network to paint: a flat run of eight a leg, as the ribbons were
 /// given it -- ax, az, bx, bz, half width, design a, design b, and the end
-/// flag (3 for a street's approach to a road it climbs to meet). How many
-/// pieces that came to.
+/// flag (3 for a street's approach to a road it climbs to meet, 5 for a yard, 6
+/// for a painted line). How many pieces that came to.
 pub fn publish_road_pieces(legs: &[f32]) -> usize {
     let c = corridor();
     let out: Vec<Piece> = legs
@@ -536,10 +557,21 @@ pub fn publish_road_pieces(legs: &[f32]) -> usize {
                 return v.into_iter();
             }
             let (ux, uz) = (dx / len, dz / len);
+            let flag = q[7].round() as u8;
+            let what = match flag {
+                FLAG_YARD => What::Yard,
+                FLAG_MARK => What::Mark,
+                _ => What::Road,
+            };
+            if what != What::Road {
+                let kerb = if what == What::Yard { half + YARD_KERB } else { half };
+                v.push(Piece { ax, az, ux, uz, len, half, kerb, round_a: false, round_b: false, what });
+                return v.into_iter();
+            }
             let spans = if half > 6.0 {
                 vec![(0.0, 1.0)]
             } else {
-                street_spans(c, ax, az, bx, bz, half, q[7].round() as u8)
+                street_spans(c, ax, az, bx, bz, half, flag)
             };
             for (t0, t1) in spans {
                 if (t1 - t0) * len < 0.05 {
@@ -552,8 +584,10 @@ pub fn publish_road_pieces(legs: &[f32]) -> usize {
                     uz,
                     len: (t1 - t0) * len,
                     half,
+                    kerb: half * KERB_OUT,
                     round_a: t0 <= 0.0,
                     round_b: t1 >= 1.0,
+                    what,
                 });
             }
             v.into_iter()
@@ -587,11 +621,14 @@ pub fn road_paint(n: usize, half: f32, cx: f32, cz: f32, lines: bool) -> Vec<u8>
     let mut rows: Vec<Vec<u32>> = vec![Vec::new(); n];
     let mut xr: Vec<(f32, f32)> = Vec::with_capacity(pieces.len());
     for (i, p) in pieces.iter().enumerate() {
-        let r = p.half * KERB_OUT + px * 2.0;
+        let r = p.kerb + px * 2.0;
         let (bx, bz) = (p.ax + p.ux * p.len, p.az + p.uz * p.len);
         let (x0, x1) = (p.ax.min(bx) - r, p.ax.max(bx) + r);
         let (z0, z1) = (p.az.min(bz) - r, p.az.max(bz) + r);
         xr.push((x0, x1));
+        if p.what == What::Mark && !lines {
+            continue;
+        }
         if x1 < cx - half || x0 > cx + half || z1 < cz - half || z0 > cz + half {
             continue;
         }
@@ -629,6 +666,7 @@ pub fn road_paint(n: usize, half: f32, cx: f32, cz: f32, lines: bool) -> Vec<u8>
             hits.clear();
             let mut asphalt = -1e9f32;
             let mut outer = -1e9f32;
+            let mut paint = -1e9f32;
             for &pi in bucket {
                 let (x0, x1) = xr[pi as usize];
                 if wx < x0 || wx > x1 {
@@ -642,28 +680,33 @@ pub fn road_paint(n: usize, half: f32, cx: f32, cz: f32, lines: bool) -> Vec<u8>
                 // with the ends round or square
                 let (sd, sk) = if along < 0.0 && p.round_a {
                     let d = (along * along + lat * lat).sqrt();
-                    (p.half - d, p.half * KERB_OUT - d)
+                    (p.half - d, p.kerb - d)
                 } else if along > p.len && p.round_b {
                     let o = along - p.len;
                     let d = (o * o + lat * lat).sqrt();
-                    (p.half - d, p.half * KERB_OUT - d)
+                    (p.half - d, p.kerb - d)
                 } else {
                     let ends = along.min(p.len - along);
-                    (
-                        (p.half - lat.abs()).min(ends),
-                        (p.half * KERB_OUT - lat.abs()).min(ends),
-                    )
+                    // (a street cut short has no kerb across its end: it is a
+                    // mouth. A yard has one all round.)
+                    let past = if p.what == What::Yard { p.kerb - p.half } else { 0.0 };
+                    ((p.half - lat.abs()).min(ends), (p.kerb - lat.abs()).min(ends + past))
                 };
+                if p.what == What::Mark {
+                    paint = paint.max(sd);
+                    continue;
+                }
                 asphalt = asphalt.max(sd);
                 outer = outer.max(sk);
-                if sd > -range {
+                // whose lines are drawn, and whose are broken by whose, is
+                // between roads: a yard beside one takes nothing out of it
+                if sd > -range && p.what == What::Road {
                     hits.push((sd, p.half, lat, along, pi));
                 }
             }
             // the kerb is inside some road's kerb line and outside every
             // road's asphalt
             let kerb = outer.min(-asphalt);
-            let mut paint = -1e9f32;
             if lines && asphalt > -range {
                 // the widest road here, nearest its own centreline
                 let mut own: Option<&(f32, f32, f32, f32, u32)> = None;
@@ -715,6 +758,8 @@ pub fn road_paint(n: usize, half: f32, cx: f32, cz: f32, lines: bool) -> Vec<u8>
                 }
                 // and never off the asphalt
                 paint = paint.min(asphalt);
+            } else {
+                paint = -1e9;
             }
             let o = i * 4;
             row[o] = enc(asphalt);

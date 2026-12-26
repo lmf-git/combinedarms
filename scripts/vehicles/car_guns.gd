@@ -283,7 +283,7 @@ func _pick_target() -> Node3D:
 			if whose[i] == tank.team or whose[i] < 0:
 				continue
 			var n: Variant = nodes[i]
-			if not is_instance_valid(n) or n == tank or n is Aircraft:
+			if not is_instance_valid(n) or n == tank or n is Aircraft or n is Quadcopter:
 				continue
 			if (n as Node).has_method("is_alive") and not n.is_alive():
 				continue

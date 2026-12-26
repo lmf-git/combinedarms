@@ -79,7 +79,10 @@ static func _edited(id: int) -> void:
 	_fresh.append(id)
 	var b: int = id * STRIDE
 	var reach: float = sqrt(_ent[b + 3] * _ent[b + 3] + _ent[b + 5] * _ent[b + 5])
-	edits.append(Rect2(_ent[b] - reach, _ent[b + 2] - reach, reach * 2.0, reach * 2.0))
+	_changed(Rect2(_ent[b] - reach, _ent[b + 2] - reach, reach * 2.0, reach * 2.0))
+
+static func _changed(where: Rect2) -> void:
+	edits.append(where)
 	if edits.size() > EDITS_KEEP:
 		var drop: int = EDITS_KEEP >> 1
 		edits = edits.slice(drop)
@@ -356,6 +359,17 @@ static func remove(id: int) -> void:
 	if id >= 0 and id < _dead.size():
 		_dead[id] = GONE
 		_edited(id)
+
+## Boxes `ids`, all of them within `reach` of `at`, out of the field as the one change. A storey of
+## a building is three hundred, and whoever keeps a picture of the field looked at the ground it
+## stands on as many times over.
+static func remove_all(ids: PackedInt32Array, at: Vector3, reach: float) -> void:
+	if ids.is_empty():
+		return
+	for id in ids:
+		_dead[id] = GONE
+	_fresh.append_array(ids)
+	_changed(Rect2(at.x - reach, at.z - reach, reach * 2.0, reach * 2.0))
 
 ## Boxes `ids` out of the field for the length of a question or two -- a thing
 ## asking what is under it, which is not itself -- and `unhush` back in it as
@@ -705,6 +719,38 @@ static func add_ramp(mid: Vector3, yaw: float, half_w: float, half_l: float,
 		y0 + dy, y1 + dy, 0.0, 1.0]))
 	_file_ramp(id)
 	return id
+
+## The flights within `r` of `p`, those in the frames near it too, as slabs lying along
+## them, for whoever comes down one falling: [how it lies, half its size, which it is] for
+## each. (To anybody on his feet a flight is a floor and nothing else.)
+static func flights_near(p: Vector3, r: float) -> Array:
+	var out: Array = []
+	if _ramp_cells.is_empty():
+		return out
+	_flights_at(p, r, Transform3D.IDENTITY, out)
+	for fid: int in _frames_near(p, r):
+		var f: Array = _frames[fid]
+		_flights_at(to_frame(fid, p), r, (f[0] as Transform3D) * Transform3D(Basis.IDENTITY, -(f[2] as Vector3)), out)
+	return out
+
+const FLIGHT_T := 0.12
+
+static func _flights_at(p: Vector3, r: float, out_of: Transform3D, out: Array) -> void:
+	for id: int in _ramp_cells.get(_key(int(floor(p.x / CELL)), int(floor(p.z / CELL))), PackedInt32Array()):
+		var k: int = id * RSTRIDE
+		if _ramp[k + 9] == 0.0:
+			continue
+		var x := Vector3(_ramp[k + 2], 0.0, _ramp[k + 3])
+		var way := Vector3(-_ramp[k + 3], 0.0, _ramp[k + 2])
+		var d := Vector3(p.x - _ramp[k], 0.0, p.z - _ramp[k + 1])
+		if absf(d.dot(x)) > _ramp[k + 4] + r or absf(d.dot(way)) > _ramp[k + 5] + r \
+				or p.y > maxf(_ramp[k + 6], _ramp[k + 7]) + r or p.y < minf(_ramp[k + 6], _ramp[k + 7]) - r:
+			continue
+		var run: Vector3 = way * _ramp[k + 5] * 2.0 + Vector3(0.0, _ramp[k + 7] - _ramp[k + 6], 0.0)
+		var z: Vector3 = run.normalized()
+		var y: Vector3 = z.cross(x)
+		var mid := Vector3(_ramp[k], (_ramp[k + 6] + _ramp[k + 7]) * 0.5, _ramp[k + 1])
+		out.append([out_of * Transform3D(Basis(x, y, z), mid - y * FLIGHT_T), Vector3(_ramp[k + 4], FLIGHT_T, run.length() * 0.5), id])
 
 static func _file_ramp(id: int) -> void:
 	var r: int = id * RSTRIDE
@@ -1195,12 +1241,10 @@ func follow(eye_in: Vector3) -> void:
 		if id >= 0 and _near_row[i] != _ent.slice(id * STRIDE, (id + 1) * STRIDE):
 			_near_of.erase(id)
 			_near_on[i] = -2
-	var others: Array = []
 	for e: Vector2i in _changes(_near_on, want):
 		var sb: StaticBody3D = _near[e.x]
 		_near_of.erase(_near_on[e.x])
 		_near_on[e.x] = e.y
-		others.append(sb)
 		if e.y < 0:
 			_put_away(sb)
 			continue
@@ -1213,11 +1257,6 @@ func follow(eye_in: Vector3) -> void:
 		sb.position = Vector3(row[0], row[1], row[2])
 		sb.rotation = Vector3(0.0, atan2(-row[7], row[6]), 0.0)
 		sb.process_mode = Node.PROCESS_MODE_INHERIT
-	# A box put down round a body already lying there -- a car, a hedge, a
-	# wall he fell against, given a body as the viewer came near -- threw him
-	# out of it in one step, into the air with nothing gone off.
-	if not others.is_empty():
-		Ragdoll.unstick(others)
 
 ## Whether any box near enough to have a body has changed since the pool was last
 ## gone over; asked five times a second at most.
@@ -1262,14 +1301,6 @@ static func _put_away(sb: StaticBody3D) -> void:
 	PhysicsServer3D.body_set_state(sb.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, Transform3D(Basis(), off))
 	sb.position = off
 	sb.process_mode = Node.PROCESS_MODE_DISABLED
-
-## The bodies that stand for boxes within `r` of `p` each way on the flat.
-static func bodies_near(p: Vector3, r: float) -> Array:
-	var out: Array = []
-	for id in _ids_in(Vector2(p.x - r, p.z - r), Vector2(p.x + r, p.z + r)):
-		if _near_of.has(id):
-			out.append(_near_of[id])
-	return out
 
 ## Every span of every road bridge as a box: [centre, basis, length]. The deck
 ## is drawn station to station, each end panel lapping `Sim.roads.BRIDGE_LAP` past
@@ -1439,6 +1470,19 @@ static func set_frame(fid: int, xf: Transform3D) -> void:
 static func drop_frame(fid: int) -> void:
 	if fid >= 0 and fid < _frames.size():
 		(_frames[fid] as Array)[5] = false
+
+## How whoever is aboard what was at `was` and is at `now` is to be moved with it. Where it
+## has not turned, by its way and nothing else: the turn there never was, worked out from the
+## two of them in single precision, comes to a ten-millionth or so, the same one every tick,
+## and that far from the middle of the world everybody went along the deck of a ship lying at
+## anchor at three centimetres a second.
+static func between(was: Transform3D, now: Transform3D) -> Transform3D:
+	var off: float = maxf((now.basis.x - was.basis.x).abs()[(now.basis.x - was.basis.x).abs().max_axis_index()],
+		maxf((now.basis.y - was.basis.y).abs()[(now.basis.y - was.basis.y).abs().max_axis_index()],
+			(now.basis.z - was.basis.z).abs()[(now.basis.z - was.basis.z).abs().max_axis_index()]))
+	if off < 3e-7:
+		return Transform3D(Basis.IDENTITY, now.origin - was.origin)
+	return now * was.affine_inverse()
 
 static func frame_of(id: int) -> int:
 	return int(_fr_of.get(id, -1))

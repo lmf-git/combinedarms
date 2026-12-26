@@ -84,6 +84,7 @@ func on_crew_down(who: Node) -> void:
 		if is_instance_valid(world.zombie_land):
 			world.zombie_land.car_lost()
 			return
+		ServiceRecord.died(KillFeed.had_by(world.tank))
 		offer_redeploy()
 
 ## LAUNCH, or REDEPLOY when the hangar is up for that.

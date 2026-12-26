@@ -96,7 +96,7 @@ func _ground(t: Terrain) -> void:
 	_put(patch, t._mat, true)
 	_put(patch, t._holed, true)
 
-## A tower on its way down, a wall with a crack in it, a pane, a cloud of dust.
+## A tower on its way down and what it goes to, a wall with a crack in it, a pane, a cloud of dust.
 func _buildings() -> void:
 	var block: MultiMeshInstance3D = BuildingShell.block_drawn(Vector3.ONE, Color())
 	block.material_override = Facade.falling_material()
@@ -104,6 +104,9 @@ func _buildings() -> void:
 	_put(_scrap([Mesh.ARRAY_TEX_UV]), BuildingShell._cracks())
 	for office in [false, true]:
 		_put(Glass._window_mesh(true, 1.0, 1.0), Glass.material(office))
+	# and what stands along the roads
+	for what: String in ["paint", "concrete", "lit"]:
+		_put(_scrap([Mesh.ARRAY_COLOR]), WaysideMeshes.look(what), true)
 	CollapseDust._setup()
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -116,6 +119,12 @@ func _buildings() -> void:
 	puffs.material_override = CollapseDust._mat
 	puffs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_stage.add_child(puffs)
+	var bits: MultiMesh = mm.duplicate()
+	bits.mesh = Breakage._plate_mesh()
+	var broken := MultiMeshInstance3D.new()
+	broken.multimesh = bits
+	broken.material_override = Breakage.look()
+	_stage.add_child(broken)
 
 ## Guns, shells, bombs, and the biggest of them.
 func _bursts() -> void:
@@ -148,6 +157,8 @@ func _rounds() -> void:
 	for kind: String in ["frag"] + Grenade.LOBS:
 		_put(Grenade.look(kind), null, true)
 	_put(Killstreaks.warhead(false), null, true)
+	for m: Mesh in [Quadcopter.rotor(), Quadcopter._shell(), Quadcopter._lamp(true), Quadcopter._lamp(false)]:
+		_put(m, null)
 	_put(Walker.canopy(), null, true)
 	_put(_scrap([Mesh.ARRAY_COLOR, Mesh.ARRAY_INDEX]), CarWreck.burnt_paint(), true)
 	# these are moved by a program of their own, thrown away the same way

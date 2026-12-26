@@ -26,6 +26,7 @@ const RADIUS := 0.30
 ## How far the blast reaches, and how far it sets off another drum.
 const BLAST := 6.0
 const CHAIN := 5.5
+var chain := CHAIN
 
 static var _mesh: ArrayMesh = null
 
@@ -69,6 +70,29 @@ static func _build_mesh() -> ArrayMesh:
 func hit_radius() -> float:
 	return Vector2(RADIUS, HEIGHT * 0.5).length() + 0.04
 
+## What there is of it to hit, in its own frame: its box, and a little over.
+func _shape() -> AABB:
+	return AABB(Vector3(-RADIUS, -HEIGHT * 0.5, -RADIUS), Vector3(RADIUS * 2.0, HEIGHT, RADIUS * 2.0)).grow(0.05)
+
+## Where on its way from `a` to `b` a round meets it, as a share of that: -1 if it
+## goes by. (The ball that holds a drum reaches a foot out past its sides, and a
+## round in passing set it off.)
+func crossed(a: Vector3, b: Vector3) -> float:
+	var inv: Transform3D = global_transform.affine_inverse()
+	var la: Vector3 = inv * a
+	var lb: Vector3 = inv * b
+	var at: Variant = _shape().intersects_segment(la, lb)
+	if at == null:
+		return -1.0
+	return la.distance_to(at as Vector3) / maxf(la.distance_to(lb), 0.001)
+
+## Its box goes when it does: a town taken down left the boxes of its drums where
+## they had stood, in everybody's way and nowhere to be seen, for good.
+func _exit_tree() -> void:
+	if box >= 0:
+		Obstacles.remove(box)
+		box = -1
+
 func is_alive() -> bool:
 	return not gone
 
@@ -104,15 +128,14 @@ func _burst(hurt: bool, by: Node) -> void:
 	var world := get_tree().current_scene
 	var at := global_position
 	var was_cause: String = KillFeed.cause
-	var was_credit: Node = Effects.credit
 	var was_mute: bool = Effects.mute_blast
 	KillFeed.cause = "explosion"
-	Effects.credit = by if is_instance_valid(by) else null
+	var was_by: Array = Effects.burst_by(by, KillFeed.team_of(by if is_instance_valid(by) else null))
 	Effects.mute_blast = not hurt
 	Effects.explosion(world, at, BLAST, true, false)
 	Effects.he_impact(world, at, 2.4, 260.0 if hurt else 0.0, by if is_instance_valid(by) else null)
 	Effects.mute_blast = was_mute
-	Effects.credit = was_credit
+	Effects.burst_over(was_by)
 	KillFeed.cause = was_cause
 	if hurt:
 		# the drums beside it go up a moment after, one after another
@@ -121,7 +144,7 @@ func _burst(hurt: bool, by: Node) -> void:
 			if other == null or other == self or other.gone:
 				continue
 			var d: float = other.global_position.distance_to(at)
-			if d < CHAIN:
+			if d < chain:
 				var t := get_tree().create_timer(0.12 + d * 0.04)
 				# held weakly: either may be freed before the timer is
 				var other_w: WeakRef = weakref(other)

@@ -546,7 +546,7 @@ func shell_input(e: InputEvent) -> void:
 				world.actions.open_for(world.player)
 		elif k == KEY_K and world.running:
 			world.missions.strategic_strike()
-		elif k == KEY_Y and world.running:
+		elif k == KEY_Y and world.running and not _equipment_first():
 			# not F: that is the flap lever
 			world.weapon_cam_on = not world.weapon_cam_on
 			if not world.weapon_cam_on and is_instance_valid(world.cam):
@@ -868,3 +868,8 @@ func sync_presence() -> void:
 		seat = "@Choosing what to go in as"
 	Sim.presence_seat = seat
 
+## On foot Y is what he has in hand to put down, for as long as he has any of it, and the weapon camera with
+## ALT. (It used to be the two of them at once: every claymore set down switched the camera over as well.)
+func _equipment_first() -> bool:
+	return world.on_foot and is_instance_valid(world.walker) and world.walker.has_equipment() \
+		and not Sim.held(&"freelook")

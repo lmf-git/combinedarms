@@ -22,14 +22,16 @@ func _init() -> void:
 func _ready() -> void:
 	add_to_group("hittable")
 	add_to_group("drones")
-	var m: Dictionary = JetFactory.build(JetSpec.get_spec("mq9"))
+	var m: Dictionary = JetFactory.build(Killstreaks.airframe_of("uav", team))
 	for g in m["gear"]:
 		(g as Node3D).visible = false
 	add_child(m["root"])
 
-func station(over: Vector3) -> void:
+## Put up over `over`, `bearing` the place on its circle it starts from: the same one on every
+## machine that draws it.
+func station(over: Vector3, bearing := 0.0) -> void:
 	_mid = over
-	_a = randf() * TAU
+	_a = bearing
 	_fly(0.0)
 	reset_physics_interpolation()
 
@@ -51,8 +53,8 @@ func _fly(delta: float) -> void:
 	linear_velocity = Vector3(-sin(_a), 0.0, cos(_a)) * SPEED
 	global_position = at
 	look_at(at + linear_velocity, Vector3.UP)
-	# banked into its circle
-	rotate_object_local(Vector3.FORWARD, -atan(SPEED * SPEED / (9.81 * RADIUS)))
+	# banked into its circle, which is to the right (it leant out of it)
+	rotate_object_local(Vector3.FORWARD, atan(SPEED * SPEED / (9.81 * RADIUS)))
 
 func _physics_process(delta: float) -> void:
 	if alive:
@@ -64,9 +66,15 @@ func take_hit(amount: float, _from: Node = null) -> void:
 	health -= amount
 	if health > 0.0:
 		return
+	go_down()
+	_tell_down()
+
+func _tell_down() -> void:
+	if is_instance_valid(arena):
+		arena.streaks.came_down("uav", team)
+
+func go_down() -> void:
 	alive = false
 	remove_from_group("hittable")
 	Effects.explosion(get_tree().current_scene, global_position, 9.0)
-	if is_instance_valid(arena):
-		arena.streaks.uav_lost()
 	queue_free()

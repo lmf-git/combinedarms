@@ -113,27 +113,16 @@ func run() -> void:
 	await reach(_site.spot("door"), 6.0)
 	await cleared(bunker)
 	done()
-	objective("Wreck the launch console", console.global_position)
-	plant(console.global_position, console, 4.0, 3.0, 3.0)
-	await destroyed([console])
+	await take_out("Wreck the launch console", console, 4.0, 3.0, 3.0)
 	_clock_on = false
 	c.hud.countdown = ""
 	c.clear_fail_conditions()
 	c.fail_when(func() -> bool: return alive(lead) == 0, "Sgt. Marsh was killed.")
-	c.hud.prompt = ""
-	c.hud.progress = -1.0
-	done()
 	say("Lantern", "...The count's stopped. Their net has gone dead. Two-One, you did it.", HQ)
 	say("Sgt. Marsh", "Charges on the launchers on the way out, lads. Nobody comes back here and starts again.")
 	await talk()
 	for t in tels:
-		if is_instance_valid(t) and t.is_alive():
-			objective("Destroy the launcher", t.global_position)
-			plant(t.global_position, t, 3.0, 5.0, t.hull_radius() + 2.5)
-			await destroyed([t])
-			c.hud.prompt = ""
-			c.hud.progress = -1.0
-			done()
+		await take_out("Destroy the launcher", t, 3.0, 5.0, 2.5)
 	checkpoint()
 	var out: Vector3 = _sp(40.0, 112.0)
 	wave(8, _sp(-80.0, -160.0), _sp(0.0, -20.0), ["ak", "ak", "smg", "law", "dmr"])

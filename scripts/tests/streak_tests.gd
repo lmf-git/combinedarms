@@ -16,6 +16,8 @@ func parse_arg(a: String) -> bool:
 		_drop_shot = a.substr(11)
 	elif a == "--streaktest":
 		_streak_test = true
+	elif a == "--aistreaktest":
+		_side_test = true
 	elif a == "--helistreak":
 		_heli_streak = true
 	elif a == "--helipair":
@@ -24,6 +26,180 @@ func parse_arg(a: String) -> bool:
 	else:
 		return false
 	return true
+
+
+#region --aistreaktest
+## What the men of both sides send for (`SideStreaks`): what is a step towards it and what is not,
+## and then every one of them called in by either side in a fight that is going on, and seen
+## to be there; the gunship shot down; and none of what they kill put down to the player.
+## --preset=cqb:foot --cqbtown=1 --teams=16v16 --aistreaktest
+var _side_test := false
+
+## Is there anything to be seen of what `side` has just sent for?
+func _side_there(cq: CqbMatch, side: int, id: String) -> bool:
+	var ks: Killstreaks = cq.streaks
+	match id:
+		"uav":
+			return is_instance_valid(ks.uavs[side]) and float(ks.uav_left[side]) > 0.0
+		"cuav":
+			return float(Killstreaks.jammed[1 - side]) > 0.0
+		"emp":
+			return float(Killstreaks.emp_t[1 - side]) > 0.0
+		"gunship":
+			return ks.gunships[side] is AIGunship
+		"heli", "chopper":
+			return ks.streak_helis().any(func(h: Node) -> bool:
+				return h.team == side and h.get_meta("streak") == id)
+		"mortar":
+			return ks.rounds.any(func(r: Variant) -> bool: return is_instance_valid(r) and r.team == side)
+		"jugg":
+			return cq.soldiers.any(func(s: Soldier) -> bool: return s.team == side and s.suited)
+		"tacnuke":
+			return ks.nukes.any(func(n: Array) -> bool: return int(n[8]) == side)
+		"dogs":
+			return cq.get_tree().get_nodes_in_group("sentries").any(func(n: Node) -> bool:
+				return n is AttackDog and n.team == side)
+		"sentry":
+			return cq.side_streaks.made is SentryTurret or cq.get_tree().get_nodes_in_group("sentries").any(
+				func(n: Node) -> bool: return n is SentryTurret and n.team == side)
+		"hmg":
+			var post := cq.side_streaks.made as GunPost
+			return post != null and post.man != null and post.man.team == side
+		"armour":
+			return cq.side_streaks.made is VehicleDrop and (cq.side_streaks.made as VehicleDrop).vehicle.team == side
+	var made: Node = cq.side_streaks.made
+	if made is SupplyCrate:
+		return (made as SupplyCrate).team == side and (made as SupplyCrate).kind == id
+	return made is CalledIn and (made as CalledIn).team == side
+
+## The place in town that is furthest from anybody of `side`'s.
+func _far_from_all(cq: CqbMatch, side: int) -> Vector3:
+	var best := Vector3.ZERO
+	var most := -1.0
+	for i in 25:
+		var p := Vector3(cq.centre.x + float(i % 5 - 2) * 50.0, 0.0, cq.centre.y + float(floori(i / 5.0) - 2) * 50.0)
+		var near := INF
+		for n in cq.friends_of(side):
+			if is_instance_valid(n) and n.is_alive():
+				near = minf(near, SideStreaks._flat((n as Node3D).global_position, p))
+		if near > most:
+			most = near
+			best = p
+	return best
+
+func _run_side_test() -> void:
+	var bad: Array = []
+	var tree: SceneTree = world.get_tree()
+	for i in 20:
+		await tree.physics_frame
+	world.street_fight._on_cqb_deploy("foot")
+	for i in 10:
+		await tree.physics_frame
+	var cq: CqbMatch = world.cqb
+	var ss: SideStreaks = cq.side_streaks
+	(world.walker as Walker).health = 1.0e9
+	cq.set_away(true)
+	CqbMatch.kill_goal = CqbMatch.NO_LIMIT
+
+	# --- earning: by their own hands, and only by those
+	CqbMatch.ai_streaks = true
+	var one: Soldier = null
+	for s: Soldier in cq.soldiers:
+		if s.team == 0:
+			one = s
+	ss.put_down(one, 1)
+	var after_man: int = ss.kills[0]
+	for who: Node in [cq.streaks.hand(0, one.callsign), world.walker, null]:
+		ss.put_down(who, 1)
+	ss.put_down(one, 0)
+	if after_man != 1 or int(ss.kills[0]) != 1:
+		bad.append("a man's kill counted %d, and a strike's, the player's, nobody's and one of his own %d more"
+			% [after_man, int(ss.kills[0]) - after_man])
+	var takes: int = ss.need[0]
+	var due: String = ss.next[0]
+	for k in takes - 1:
+		ss.put_down(one, 1)
+	print("[aistreaks] %d kills for: %s, then %d for: %s" % [takes, due, int(ss.need[0]), ss.next[0]])
+	if ss.ready[0] != [[due, 0.0]] or int(ss.kills[0]) != 0:
+		bad.append("%d kills did not earn it: %s" % [takes, ss.ready[0]])
+	CqbMatch.ai_streaks = false
+	ss.put_down(one, 1)
+	if int(ss.kills[0]) != 0:
+		bad.append("switched off, and still counting")
+	CqbMatch.ai_streaks = true
+
+	# --- each of them, by either side
+	var ids: Array = []
+	for k in Killstreaks.STREAK_POOL:
+		if not SideStreaks.NOT_THEIRS.has(String(k["id"])) and String(k["id"]) != "tacnuke":
+			ids.append(String(k["id"]))
+	# (what takes longest to get here first; and an EMP before that, which brings a gunship down)
+	for id: String in ["heli", "gunship", "emp"]:
+		ids.erase(id)
+		ids.push_front(id)
+	var all_sent := func(which: Array) -> bool:
+		return range(2).all(func(sd: int) -> bool:
+			return which.all(func(id: String) -> bool: return (ss.called[sd] as Array).has(id)))
+	var t := 0.0
+	var down := {0: "", 1: ""}
+	for round_of: Array in [ids, ["tacnuke"]]:
+		for side in 2:
+			ss.ready[side] = round_of.map(func(id: String) -> Array: return [id, 0.0])
+			(ss.called[side] as Array).clear()
+		var seen := {0: 0, 1: 0}
+		var last: bool = round_of.size() == 1
+		var limit: float = t + (60.0 if last else 150.0)
+		while t < limit and not (all_sent.call(round_of) and (last or down == {0: "down", 1: "down"})):
+			await tree.physics_frame
+			if last:
+				# three of the others known to be together, well away from its own
+				for side in 2:
+					var p: Vector3 = _far_from_all(cq, side)
+					cq._contacts[side] = [[p, 0.0], [p + Vector3(14.0, 0.0, 0.0), 0.0], [p - Vector3(14.0, 0.0, 0.0), 0.0]]
+			t += 1.0 / Engine.physics_ticks_per_second
+			ss._apart = 0.0
+			for side in 2:
+				# (none of them let go for want of a use: the test has the time)
+				ss._gap[side] = minf(float(ss._gap[side]), 0.5)
+				for r: Array in ss.ready[side]:
+					r[1] = 0.0
+				var had: Array = ss.called[side]
+				if had.size() > int(seen[side]):
+					seen[side] = had.size()
+					var id: String = had.back()
+					var there: bool = _side_there(cq, side, id)
+					print("[aistreaks] %5.1f s  %s  %-8s %s" % [t, ["ours  ", "theirs"][side], id, "" if there else "NOTHING TO BE SEEN"])
+					if not there:
+						bad.append("%s's %s: nothing to be seen of it" % [["our side", "their side"][side], id])
+					# (seen: over with, or the rest would have to wait a minute for it)
+					if id in ["cuav", "emp"]:
+						Killstreaks.jammed[1 - side] = 0.0
+						Killstreaks.emp_t[1 - side] = 0.0
+				# their gunships, a few seconds after they are over the town
+				var gs := cq.streaks.gunships[side] as AIGunship if is_instance_valid(cq.streaks.gunships[side]) else null
+				if gs != null and gs.over_town() and gs._along > AIGunship.PACE * 15.0 and down[side] == "":
+					gs.take_hit(AIGunship.HEALTH + 1.0, world.walker)
+					down[side] = "up" if is_instance_valid(cq.streaks.gunships[side]) else "down"
+				elif gs == null and down[side] == "" and (ss.called[side] as Array).has("gunship"):
+					down[side] = "down"             # (by somebody of the others with missiles)
+			# (there are never more than three helicopters of theirs about, for minutes at a time: the
+			# two that have been seen make way for the two that wait)
+			if t > 12.0:
+				for h: Node in cq.streaks.streak_helis():
+					if h.get_meta("streak") == "heli":
+						h.queue_free()
+		for side in 2:
+			for id: String in round_of:
+				if not (ss.called[side] as Array).has(id):
+					bad.append("%s never sent for: %s" % [["our side", "their side"][side], id])
+	print("[aistreaks] gunships shot down: ours %s, theirs %s" % [down[0], down[1]])
+	if down != {0: "down", 1: "down"}:
+		bad.append("a gunship hit hard enough did not come down: %s" % down)
+	if cq.kills != 0:
+		bad.append("%d of what they killed put down to the player" % cq.kills)
+	print("[aistreaks] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	tree.quit()
+#endregion
 
 
 #region --sentrytest
@@ -39,6 +215,9 @@ func tick_sentry() -> void:
 	if _hmg_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
 		_hmg_test = false
 		_run_hmg_test()
+	if _side_test and is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		_side_test = false
+		_run_side_test()
 
 func _run_sentry_test() -> void:
 	for i in 20:
@@ -448,11 +627,12 @@ func _run_drop_test() -> void:
 	var foe_heli: AIHeli = cq.streaks.spawn_streak_heli(1, -fwd)
 	foe_heli.global_position = here + fwd * 200.0 + Vector3(0, 120, 0)
 	foe_heli.inbound = false
-	cq.streaks._pic_team = 1
-	cq.streaks._picturing = true
+	var theirs := Killstreaks.Call.new()
+	theirs.side = 1
+	theirs.picture = true
+	cq.streaks._for = theirs
 	cq.streaks.add_nuke(30.0, here + fwd * 60.0, 300.0, false)
-	cq.streaks._picturing = false
-	cq.streaks._pic_team = 0
+	cq.streaks._for = null
 	var nukes_before: int = cq.streaks.nukes.size()
 	await world.get_tree().physics_frame
 	cq.streaks.bank["emp"] = 1

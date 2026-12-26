@@ -108,6 +108,7 @@ func save_state() -> Dictionary:
 			var it: Dictionary = items[id]
 			list.append([int(id), String(it["what"]), SurvivalSave.vec(it["at"]), int(it["rounds"])])
 		out[k] = {"t": float(trec["t"]), "c": [(trec["c"] as Vector2).x, (trec["c"] as Vector2).y],
+			"r": float(trec.get("r", TownSet.HALF)),
 			"seen": (trec["seen"] as Dictionary).keys(), "items": list}
 	return {"next": next_id, "towns": out}
 
@@ -128,6 +129,7 @@ func load_state(d: Dictionary) -> void:
 			next_id = maxi(next_id, id + 1)
 		var cv: Array = trec.get("c", [0.0, 0.0])
 		towns[String(k)] = {"t": float(trec.get("t", 0.0)), "c": Vector2(float(cv[0]), float(cv[1])),
+			"r": float(trec.get("r", TownSet.HALF)),
 			"seen": seen, "ids": ids}
 
 ## Item `id` has been picked up: gone from the world and from the town's
@@ -223,6 +225,8 @@ func _stock_new(ts: TownSet) -> void:
 			trec["seen"][bk] = true
 		var hv: Vector2 = room[1]
 		var kind: String = "shop" if hv.x * hv.y > 160.0 and _rng.randf() < 0.4 else "house"
+		if ts is WaySet:
+			kind = (ts as WaySet).stocked_as(room[0])
 		_fill(room, kind, put, ts.key())
 	# and those taken down since, so the count can catch up
 	for h in ts._hollowed:
@@ -275,7 +279,7 @@ func _stock(ts: TownSet) -> void:
 			items.erase(id)
 			if Sim.net != null and Sim.net.active and Sim.net.is_host:
 				Sim.net.survival.loot_gone(int(id))
-	trec = {"t": now, "c": ts.centre, "seen": {}, "ids": []}
+	trec = {"t": now, "c": ts.centre, "r": ts.own_r, "seen": {}, "ids": []}
 	towns[key] = trec
 	for r in rooms:
 		trec["seen"][_bkey(r[0])] = true
@@ -305,6 +309,8 @@ func _stock(ts: TownSet) -> void:
 			kind = "police"
 		elif hv.x * hv.y > 160.0 and _rng.randf() < 0.4:
 			kind = "shop"
+		if ts is WaySet:
+			kind = (ts as WaySet).stocked_as(rooms[i][0])
 		_fill(rooms[i], kind, put, key)
 	# the army's trucks, with what the army left in them
 	for pr in ts.props:
@@ -408,7 +414,7 @@ func inside_spot(near: Vector3, r: float) -> Vector3:
 		if not is_instance_valid(t) or (t as TownSet).building:
 			continue
 		var ts: TownSet = t
-		if Vector2(near.x - ts.centre.x, near.z - ts.centre.y).length() > TownSet.HALF + r:
+		if Vector2(near.x - ts.centre.x, near.z - ts.centre.y).length() > (ts as TownSet).own_r + r:
 			continue
 		var rooms: Array = rooms_of(ts)
 		if rooms.is_empty():

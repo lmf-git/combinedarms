@@ -446,6 +446,7 @@ func _lay(ti: int, i: int, j: int, key: String, gen: int, cleared: PackedFloat32
 	var sc_range: Vector2 = SCALE[ti]
 	var cand := PackedFloat32Array()
 	var sites: Array = Scenery.current.sites if Scenery.current != null else []
+	var way: Wayside = Scenery.current.wayside if Scenery.current != null else null
 	for k in n:
 		var b: Vector2 = boot[k]
 		var p: Vector2 = pts[k]
@@ -456,6 +457,9 @@ func _lay(ti: int, i: int, j: int, key: String, gen: int, cleared: PackedFloat32
 			continue
 		# the carriageway and its kerbs, before the crown is known
 		if roads[k] < 13.0:
+			continue
+		# the launch base's clearing, and the plots along the roads
+		if way != null and way.bare(b):
 			continue
 		var slope: float = slopes[k]
 		if slope < 0.55:

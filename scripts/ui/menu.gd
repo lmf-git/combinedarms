@@ -260,6 +260,10 @@ func _ready() -> void:
 		CqbMatch.by_points = i == 1
 		(to_win.get_parent() as Control).visible = i == 0
 		(to_hold.get_parent() as Control).visible = i == 1
+	# who else gets anything for his kills
+	var theirs := _cqb_pick("KILLSTREAKS", ["EVERYBODY", "ONLY YOU"])
+	theirs.select(0 if CqbMatch.ai_streaks else 1)
+	theirs.item_selected.connect(func(i: int): CqbMatch.ai_streaks = i == 0)
 	what_for.select(1 if CqbMatch.by_points else 0)
 	played.call(what_for.selected)
 	what_for.item_selected.connect(played)
@@ -341,7 +345,7 @@ func _ready() -> void:
 	btns.add_child(_launch)
 	_resume = Button.new()
 	_resume.text = "RESUME"
-	_resume.custom_minimum_size = Vector2(150, 52)
+	_resume.custom_minimum_size = Vector2(116, 52)
 	_resume.pressed.connect(func(): resume_requested.emit())
 	_resume.visible = false
 	btns.add_child(_resume)
@@ -405,17 +409,23 @@ func _ready() -> void:
 	# who you are: face, build, clothes, what you carry (`CharacterScreen`)
 	var who := Button.new()
 	who.text = "CHARACTER"
-	who.custom_minimum_size = Vector2(140, 52)
+	who.custom_minimum_size = Vector2(118, 52)
 	who.pressed.connect(open_character)
 	btns.add_child(who)
+	# what you have done (`ServiceRecord`)
+	var record := Button.new()
+	record.text = "RECORD"
+	record.custom_minimum_size = Vector2(92, 52)
+	record.pressed.connect(func() -> void: RecordPage.over(get_tree()))
+	btns.add_child(record)
 	var settings := Button.new()
 	settings.text = "SETTINGS"
-	settings.custom_minimum_size = Vector2(130, 52)
+	settings.custom_minimum_size = Vector2(104, 52)
 	settings.pressed.connect(func(): settings_requested.emit())
 	btns.add_child(settings)
 	var quit := Button.new()
 	quit.text = "QUIT"
-	quit.custom_minimum_size = Vector2(110, 52)
+	quit.custom_minimum_size = Vector2(76, 52)
 	quit.pressed.connect(func(): get_tree().quit())
 	btns.add_child(quit)
 
@@ -744,7 +754,7 @@ func _fill_start() -> void:
 	_start_pick.clear()
 	if space:
 		_start_opts.append({"where": "orbit", "label": "In orbit, %d km up" % int(LaunchVehicle.ORBIT_START_H / 1000.0)})
-		_start_opts.append({"where": "pad", "label": "On the launch pad by the field"})
+		_start_opts.append({"where": "pad", "label": "On the pad at the launch base"})
 	elif drives:
 		if Scenery.current != null:
 			var sites: Array = Scenery.current.sites

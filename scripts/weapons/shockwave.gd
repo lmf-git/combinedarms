@@ -78,6 +78,7 @@ func _ready() -> void:
 	cyl.cap_bottom = false
 	_band_mat = ShaderMaterial.new()
 	_band_mat.shader = _band_sh
+	_band_mat.render_priority = Puffs.OVER
 	_band = MeshInstance3D.new()
 	_band.mesh = cyl
 	_band.material_override = _band_mat
@@ -91,6 +92,7 @@ func _ready() -> void:
 	sph.rings = 12
 	_dome_mat = ShaderMaterial.new()
 	_dome_mat.shader = _dome_sh
+	_dome_mat.render_priority = Puffs.OVER
 	_dome = MeshInstance3D.new()
 	_dome.mesh = sph
 	_dome.material_override = _dome_mat

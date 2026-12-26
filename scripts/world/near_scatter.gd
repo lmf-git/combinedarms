@@ -34,11 +34,23 @@ var _live: Dictionary = {}
 var _free: PackedInt32Array = PackedInt32Array()
 var _gen := -1
 var _t := 0.0
+## Where he was at the last look, how long ago that was, and what of it is still to be gone through: a tile
+## of the woods a tick, and the world's own scatter. It was all of it in one, four times a second,
+## whether he had moved or not: up to four thousandths of a second of whichever frame it fell in.
+var _at := Vector3.INF
+var _since := 0.0
+var _todo: Array = []
+const MOVED := 2.5
+const ANYWAY := 1.5
 ## For the tests: how many are standing, and how many entries were ever made.
 var made := 0
 
 func _physics_process(delta: float) -> void:
 	_t -= delta
+	_since += delta
+	if not _todo.is_empty() and Obstacles.generation == _gen:
+		_step()
+		return
 	if _t > 0.0:
 		return
 	_t = EVERY
@@ -48,10 +60,10 @@ func _physics_process(delta: float) -> void:
 		_live.clear()
 		_free = PackedInt32Array()
 		_ours.clear()
+		_at = Vector3.INF
 	var c: Variant = _centre()
-	if c == null:
-		return
-	refresh(c as Vector3)
+	if c != null and (_since > ANYWAY or (c as Vector3).distance_squared_to(_at) > MOVED * MOVED):
+		_look(c as Vector3)
 
 ## Where he is: on foot, or driving. In the air nothing is near enough.
 func _centre() -> Variant:
@@ -69,14 +81,28 @@ func _centre() -> Variant:
 		return (t as Node3D).global_position
 	return null
 
+## All of it at once.
 func refresh(c: Vector3) -> void:
-	var want: Dictionary = {}
-	_gather_undergrowth(c, want)
-	_gather_scenery(c, want)
+	_look(c)
+	while not _todo.is_empty():
+		_step()
+
+func _look(c: Vector3) -> void:
+	_at = c
+	_since = 0.0
+	_todo = [null]
+	var ug: Undergrowth = Undergrowth.current
+	if ug != null and is_instance_valid(ug):
+		for key: Variant in ug._tiles:
+			var t: Dictionary = ug._tiles[key]
+			if not t.has("kinds"):
+				continue
+			var lo: Vector2 = t["lo"]
+			var hi: Vector2 = t["hi"]
+			if c.x > lo.x - REACH and c.x < hi.x + REACH and c.z > lo.y - REACH and c.z < hi.y + REACH:
+				_todo.append(t["kinds"])
 	# let go of what he has left behind
 	for key in _live.keys():
-		if want.has(key):
-			continue
 		var at: Vector2 = Vector2(float((key as Vector2i).x), float((key as Vector2i).y)) * 0.1
 		if at.distance_to(Vector2(c.x, c.z)) < LET_GO:
 			continue
@@ -85,7 +111,16 @@ func refresh(c: Vector3) -> void:
 		_free.append(id)
 		_kinds.erase(id)
 		_live.erase(key)
-	# and take what he has come to
+
+## The next of it, and what he has come to in it taken.
+func _step() -> void:
+	var c: Vector3 = _at
+	var want: Dictionary = {}
+	var kinds: Variant = _todo.pop_back()
+	if kinds == null:
+		_gather_scenery(c, want)
+	else:
+		_gather_undergrowth(c, kinds as Array, want)
 	for key in want:
 		if _live.has(key):
 			continue
@@ -121,37 +156,26 @@ func standing() -> int:
 static func _key(x: float, z: float) -> Vector2i:
 	return Vector2i(roundi(x * 10.0), roundi(z * 10.0))
 
-func _gather_undergrowth(c: Vector3, want: Dictionary) -> void:
-	var ug: Undergrowth = Undergrowth.current
-	if ug == null or not is_instance_valid(ug):
-		return
-	var c2 := Vector2(c.x, c.z)
-	for key in ug._tiles:
-		var t: Dictionary = ug._tiles[key]
-		if not t.has("kinds"):
+## What there is of one tile of the woods (its `kinds`) round `c`.
+func _gather_undergrowth(c: Vector3, kinds: Array, want: Dictionary) -> void:
+	for kb: Array in kinds:
+		var kind: String = kb[0]
+		if kind == "bush":
 			continue
-		var lo: Vector2 = t["lo"]
-		var hi: Vector2 = t["hi"]
-		if c2.x < lo.x - REACH or c2.x > hi.x + REACH or c2.y < lo.y - REACH or c2.y > hi.y + REACH:
-			continue
-		for kb in t["kinds"]:
-			var kind: String = kb[0]
-			if kind == "bush":
+		var buf: PackedFloat32Array = kb[1]
+		for r in range(0, buf.size(), 12):
+			var x: float = buf[r + 3]
+			if absf(x - c.x) > REACH:
 				continue
-			var buf: PackedFloat32Array = kb[1]
-			for r in range(0, buf.size(), 12):
-				var x: float = buf[r + 3]
-				var z: float = buf[r + 11]
-				if absf(x - c.x) > REACH or absf(z - c.z) > REACH:
-					continue
-				if Vector2(x - c.x, z - c.z).length() > REACH:
-					continue
-				var sc: float = Vector3(buf[r], buf[r + 4], buf[r + 8]).length()
-				var sy: float = Vector3(buf[r + 1], buf[r + 5], buf[r + 9]).length()
-				# a stone a car rolls over is not in the way of anything
-				if kind == "rock" and 2.0 * sy < 0.7:
-					continue
-				want[_key(x, z)] = [kind, Vector3(x, buf[r + 7], z), sc, sy]
+			var z: float = buf[r + 11]
+			if absf(z - c.z) > REACH or Vector2(x - c.x, z - c.z).length() > REACH:
+				continue
+			var sc: float = Vector3(buf[r], buf[r + 4], buf[r + 8]).length()
+			var sy: float = Vector3(buf[r + 1], buf[r + 5], buf[r + 9]).length()
+			# a stone a car rolls over is not in the way of anything
+			if kind == "rock" and 2.0 * sy < 0.7:
+				continue
+			want[_key(x, z)] = [kind, Vector3(x, buf[r + 7], z), sc, sy]
 
 func _gather_scenery(c: Vector3, want: Dictionary) -> void:
 	var sc_node: Scenery = Scenery.current

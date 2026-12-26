@@ -736,13 +736,14 @@ func _ai_think(delta: float) -> void:
 			var whose: PackedInt32Array = Sim.hit_team if pass_i == 0 else Sim.man_team
 			var nodes: Array = Sim.hit_nodes if pass_i == 0 else Sim.man_nodes
 			for i in pos.size():
-				if whose[i] == team:
+				# (nor what is nobody's: `Sim.foe`)
+				if whose[i] == team or whose[i] < 0:
 					continue
 				var d: float = here.distance_to(pos[i])
 				if d >= reach:
 					continue
 				var n: Variant = nodes[i]
-				if not is_instance_valid(n) or n == self:
+				if not is_instance_valid(n) or n == self or n is Quadcopter:
 					continue
 				# what it is to this crew, as well as how near: see `threat_to_armour`.
 				# The one the gun is on already, unless another is a good deal more: it
@@ -780,13 +781,18 @@ func _ai_think(delta: float) -> void:
 					continue
 				best = score
 				_ai_target = n
+				_ai_foot = pass_i == 1
 		if not is_instance_valid(had) or had != _ai_target:
 			_ai_err = Vector3(randfn(0.0, 1.0), randfn(0.0, 0.6), randfn(0.0, 1.0))
+			_ai_on_t = 0.0
+			_ai_out = MAN_MISS
+			_ai_burst = 0
 	if _ai_target == null or not is_instance_valid(_ai_target):
 		return
 	# an air defence vehicle's radar on what it is laying on
 	if _air_def and _ai_target is Aircraft:
 		(_ai_target as Aircraft).spike(self)
+	_ai_on_t += delta
 	var tp: Vector3 = _ai_target.global_position
 	if _indirect:
 		if "linear_velocity" in _ai_target:
@@ -830,8 +836,9 @@ func _ai_think(delta: float) -> void:
 	var from: Vector3 = _mantlet.global_position
 	var mark: Vector3 = lay_for(tp, tv)
 	var rng: float = from.distance_to(mark)
-	# no crew is perfect: about a mil and a quarter, a new error for each target
-	mark += _ai_err * (rng * 0.00125)
+	# no crew is perfect: about a mil and a quarter, a new error for each target (and see
+	# `MAN_MISS`)
+	mark += _ai_err * (rng * (_ai_out if _ai_foot else 0.00125))
 	var want: Vector3 = (mark - from).normalized()
 	_lay_on(want)
 	aim_yaw = turret_yaw
@@ -843,6 +850,21 @@ func _ai_think(delta: float) -> void:
 	var near: float = global_position.distance_to(_ai_target.global_position)
 	var main: bool = off < fine and _gun_cd <= 0.0
 	var coax: bool = has_coax() and off < maxf(fine, 0.03) and near < 1400.0
+	# It takes a moment to make out what it is, and longer to make out a man, unless he is
+	# giving himself away.
+	if not flying_t:
+		var look: float = 0.7
+		if _ai_foot:
+			look = 0.4 + near / 130.0
+			if float(_ai_target.get("loud") if "loud" in _ai_target else 0.0) > 0.0:
+				look *= 0.5
+		if _ai_on_t < look:
+			return
+	if _ai_foot:
+		main = main and _worth_a_shell(tp)
+		if _ai_rest > 0.0:
+			_ai_rest -= delta
+			return
 	if not main and not coax:
 		return
 	# And there is a way for it to go: from the gun and not from the sight over it, and
@@ -862,11 +884,42 @@ func _ai_think(delta: float) -> void:
 				_ai_scan = 1.5
 			return
 		_ai_shut = 0.0
-	if main:
+	if main and (flying_t or not _on_ours(tp)):
 		fire_main(get_tree().current_scene)
 		_ai_err = Vector3(randfn(0.0, 1.0), randfn(0.0, 0.6), randfn(0.0, 1.0))
-	if coax:
-		fire_coax(get_tree().current_scene)
+	if coax and fire_coax(get_tree().current_scene) and _ai_foot:
+		# at a man in bursts, each laid afresh and nearer to him than the last
+		if _ai_burst <= 0:
+			_ai_burst = randi_range(6, 14)
+		_ai_burst -= 1
+		if _ai_burst <= 0:
+			_ai_rest = randf_range(0.5, 1.3)
+			_ai_out = maxf(_ai_out * 0.6, 0.0016)
+			_ai_err = Vector3(randfn(0.0, 1.0), randfn(0.0, 0.6), randfn(0.0, 1.0))
+
+## At a man on foot: how long the crew has had whoever it is on, how far out its rounds go
+## (as a share of the range), and what is left of the burst, and of the pause after it. The
+## gun was laid on a man as finely as on a tank, the moment he showed, and the trigger held
+## down: one that outlived the other side's armour killed a man every other second.
+const MAN_MISS := 0.007
+var _ai_foot := false
+var _ai_on_t := 0.0
+var _ai_out := MAN_MISS
+var _ai_burst := 0
+var _ai_rest := 0.0
+
+## Is what is on foot at `at` worth one out of the main gun? Somebody with something that
+## kills armour is, and a few of them together; a rifleman by himself is the machine gun's.
+func _worth_a_shell(at: Vector3) -> bool:
+	if threat_to_armour(_ai_target) > 1.5:
+		return true
+	var near := 0
+	var burst: float = maxf(float(VehicleSpec.KINDS[kind].get("blast", 0.0)) * 0.8, 5.0)
+	Sim.hit_scan()
+	for i in Sim.man_pos.size():
+		if Sim.man_team[i] != team and Sim.man_pos[i].distance_to(at) < burst:
+			near += 1
+	return near >= 3
 
 ## Whether there is a way from the gun to what the crew is on, as of its last look, when it
 ## is next asked, and how long there has not been one.
@@ -878,7 +931,32 @@ func _way_open(at: Vector3) -> bool:
 	var from: Vector3 = _muzzle.global_position
 	# (over the ground as the round goes, a little higher than the straight line)
 	var rise := Vector3(0.0, from.distance_to(at) * 0.004, 0.0)
-	return Firearm.can_see(from, at) and Sim.ground_line(from + rise, at + rise) >= 1.0
+	if not Firearm.can_see(from, at) or Sim.ground_line(from + rise, at + rise) < 1.0:
+		return false
+	# nor with one of its own standing in it
+	Sim.hit_scan()
+	for i in Sim.hit_pos.size():
+		if Sim.hit_team[i] == team and Sim.hit_nodes[i] != self and Sim.hit_nodes[i] is Tank \
+				and Geometry3D.get_closest_point_to_segment(Sim.hit_pos[i], from, at).distance_squared_to(Sim.hit_pos[i]) < 49.0 \
+				and not (Sim.hit_nodes[i] as Tank).hull_cross(from, at).is_empty():
+			return false
+	return true
+
+## Would a shell that burst at `at` have some of its own side in it? The coaxial gun does for
+## a man with one of ours beside him; at armour it is fired unless they are right on top of it.
+func _on_ours(at: Vector3) -> bool:
+	var burst: float = float(VehicleSpec.KINDS[kind].get("blast", 0.0))
+	var cannon: bool = vclass() == "ifv" or vclass() == "spaag"
+	# (what each reaches: `GunShell._burst`, `Effects.he_impact`)
+	var men: float = burst * (1.3 if cannon else 0.85) * (1.0 if _ai_foot else 0.5)
+	Sim.hit_scan()
+	for i in Sim.man_pos.size():
+		if Sim.man_team[i] == team and Sim.man_pos[i].distance_to(at) < men:
+			return true
+	for i in (0 if cannon else Sim.hit_pos.size()):
+		if Sim.hit_team[i] == team and Sim.hit_nodes[i] != self and Sim.hit_pos[i].distance_to(at) < burst * 1.9:
+			return true
+	return false
 
 ## Where the barrel has to point to hit something at `p` that goes at `v`: as far on as
 ## that will be when the round gets there, and as much over it as the round falls. Worked
@@ -2016,9 +2094,11 @@ func _bump_others(state: PhysicsDirectBodyState3D, r_hull: float) -> void:
 	for j in Sim.man_nodes.size():
 		var m: Variant = Sim.man_nodes[j]
 		# (a gun behind sandbags is not to be pushed along: the bags stop a vehicle)
-		if is_instance_valid(m) and not (m is Walker) and not (m is GunPost) \
+		if is_instance_valid(m) and not (m is Walker or m is GunPost or m is Quadcopter) \
 				and Sim.man_pos[j].distance_squared_to(me) < (span + 1.0) * (span + 1.0):
 			_bump_man(state, m as Node3D, r_hull)
+	if absf(speed) > 0.5 and not Ragdoll.live.is_empty():
+		Ragdoll.driven_into(self, span)
 
 ## Out of `push` (from the other towards here), and the closing speed along it
 ## taken off -- shared with `other` by mass, if it can move.
@@ -2308,6 +2388,9 @@ func _forces_tank(state: PhysicsDirectBodyState3D) -> void:
 				var dr: Door = Door.by_box[id]
 				if is_instance_valid(dr):
 					dr.smash(linear_velocity * 0.8)
+				id = -1
+			# nor the legs of a crane to a tank
+			if id >= 0 and not is_civil() and SteelFrame.rammed(id, state.linear_velocity, self):
 				id = -1
 			if id >= 0:
 				var push: Vector3 = Obstacles.push_out(id, sp, r_hull)
@@ -2671,7 +2754,7 @@ static func threat_to_aircraft(n: Variant) -> float:
 		var l: String = (n as Soldier).launcher
 		if l == "stinger":
 			return 3.0
-		if l == "law" or l == "javelin":
+		if l in ["law", "rpg", "javelin"]:
 			return 2.0
 	return 1.0
 
@@ -3176,6 +3259,15 @@ const REACH := 12.0
 func is_alive() -> bool:
 	return alive and not crew_dead
 
+## Said once: for the driver, or for the whole of it -- and not again when what is left of
+## the first goes up.
+var _died_sent := false
+
+func _say_dead() -> void:
+	if not _died_sent:
+		_died_sent = true
+		died.emit(self)
+
 # ------------------------------------------------------------- in a hold
 ## A light vehicle driven up a transport's open ramp goes into its hold the
 ## way a man walking up it does (`Walker.enter_frame`): it stops being a
@@ -3441,9 +3533,14 @@ func crew_cross(from: Vector3, to: Vector3) -> Vector2:
 func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 	if idx < 0 or idx >= crew.size() or not bool(crew[idx]["alive"]) or not is_alive():
 		return
-	if Sim.net != null and Sim.net.active and not Sim.net.is_host \
-			and (has_meta("net_id") or has_meta("zone_asset") or has_meta("net_unit")):
-		take_hit(health + 50.0, by)
+	if is_picture():
+		Effects.blood(get_tree().current_scene, at)
+		if has_meta(&"net_unit"):
+			Sim.net.units.report_hit(self, 0.0, KillFeed.weapon_of(by), false, idx)
+		elif has_meta(&"net_id"):
+			Sim.net.report_ground_damage(self, 0.0, by, idx)
+		else:
+			take_hit(health + 50.0, by)
 		return
 	# The player's own seat: a round through it is a wound, not the end. It
 	# was the end -- the first round through the driver's door killed "the
@@ -3468,7 +3565,7 @@ func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 		in_steer = 0.0
 		in_brake = false
 		remove_from_group("boardable")
-		died.emit(self)
+		_say_dead()
 		return
 	crew[idx]["alive"] = false
 	FlightDeck.slump(crew[idx]["node"] as Node3D)
@@ -3485,7 +3582,7 @@ func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 	in_steer = 0.0
 	in_brake = false
 	remove_from_group("boardable")
-	died.emit(self)
+	_say_dead()
 
 ## Show the driver while there is one.
 func _show_crew() -> void:
@@ -3697,6 +3794,8 @@ func take_hit(amount: float, from: Node = null) -> void:
 		return
 	if from != null and is_instance_valid(from):
 		last_by = from
+		if has_meta(&"net_by"):
+			remove_meta(&"net_by")
 	last_cause = KillFeed.weapon_of(from)
 	# a car's bonnet or boot lid, at the end the shot came from (`CarLids`)
 	var lids: Node = get_node_or_null("Chassis/Lids")
@@ -3707,14 +3806,47 @@ func take_hit(amount: float, from: Node = null) -> void:
 	# Whoever simulates this vehicle decides whether it just died. A ghost of a
 	# remote player's tank, or a garrison the host owns, reports the hit instead
 	# of applying it, and learns the outcome from replicated state.
-	if Sim.net != null and Sim.net.active and not Sim.net.is_host \
-			and (has_meta("net_id") or has_meta("zone_asset")):
-		Sim.net.report_ground_damage(self, amount)
-		return
-	if Sim.net != null and Sim.net.active and not Sim.net.is_host and has_meta("net_unit"):
-		Sim.net.units.report_hit(self, amount, last_cause)
+	if is_picture():
+		if has_meta(&"net_unit"):
+			Sim.net.units.report_hit(self, amount, last_cause)
+		else:
+			Sim.net.report_ground_damage(self, amount, from)
 		return
 	apply_damage(amount)
+
+## Is this only a picture, of a vehicle that is run on another machine? Another player's is one on
+## every machine but his own: on the host it was not taken for one, and what the host and his men did
+## to it was done to the picture -- a wreck on his screen, and not a scratch on the tank.
+func is_picture() -> bool:
+	return Sim.net != null and Sim.net.active and (has_meta(&"net_id")
+		or (not Sim.net.is_host and (has_meta(&"net_unit") or has_meta(&"zone_asset"))))
+
+## What its own machine says of the vehicle this is a picture of: how much of its strength it has
+## left, so that what smokes there smokes here, and whoever has a repair tool knows what there is to
+## mend; and whether there is anybody left alive to drive it.
+func net_state(left: float, no_crew: bool) -> void:
+	if not alive:
+		return
+	health = clampf(left, 0.01, 1.0) * full_health()
+	if damage_fx != null:
+		damage_fx.refresh()
+	if no_crew and not crew_dead:
+		crew_dead = true
+		if not crew.is_empty() and bool(crew[0]["alive"]):
+			crew[0]["alive"] = false
+			FlightDeck.slump(crew[0]["node"] as Node3D)
+
+func full_health() -> float:
+	return float(VehicleSpec.KINDS[kind]["hp"])
+
+## So much of its strength back, from somebody with a repair tool at its side: told to whoever
+## runs it as a hit is, and whoever hit it last still has.
+func mend(amount: float) -> void:
+	var was_by: Variant = last_by
+	var was_cause: String = last_cause
+	take_hit(-amount)
+	last_by = was_by if is_instance_valid(was_by) else null
+	last_cause = was_cause
 
 ## Kilograms of explosive in it -- its rounds, its missiles -- as the ground
 ## feels them: none in a car; for a fighting vehicle what its shells and
@@ -3740,7 +3872,7 @@ func apply_damage(amount: float) -> void:
 	if not alive:
 		return
 	unpark()
-	health -= amount
+	health = minf(health - amount, maxf(health, full_health()))
 	if health > 0.0:
 		smoke.struck(amount, last_by)
 	if damage_fx != null:
@@ -3769,15 +3901,16 @@ func apply_damage(amount: float) -> void:
 		var was_mute: bool = Effects.mute_blast
 		if has_meta("street_key") and (not cargo.hurts if cargo != null else CarSync.applying):
 			Effects.mute_blast = true
-		var was_credit: Node = Effects.credit
-		if cargo != null and last_by != null:
-			Effects.credit = last_by
+		# (nor does a picture's: the vehicle itself hurts whoever is by it, on every machine)
+		if is_picture():
+			Effects.mute_blast = true
+		var was_by: Array = Effects.burst_by(last_by, KillFeed.team_of(last_by))
 		# (a tanker's fireball is drawn by `TankerLoad.Fireball`)
 		Effects.boom_k = 0.12 if cargo != null else 1.0
 		Effects.explosion(world, global_position + Vector3(0, 1.5, 0),
 			ball, true, false, hole, false)
 		Effects.boom_k = 1.0
-		Effects.credit = was_credit
+		Effects.burst_over(was_by)
 		Effects.mute_blast = was_mute
 		# the benches and fence panels round it do go over
 		if Scenery.current != null and is_instance_valid(Scenery.current):
@@ -3785,7 +3918,7 @@ func apply_damage(amount: float) -> void:
 		Craters.wreck(global_position, mass, linear_velocity.length(), explosive_aboard(), fuel)
 		remove_from_group("boardable")
 		_wreck()
-		died.emit(self)
+		_say_dead()
 
 ## What is left after the ammunition goes up. The turret comes off — that is
 ## what a hull full of propellant actually does, and it is the one silhouette

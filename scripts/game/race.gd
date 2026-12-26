@@ -533,6 +533,7 @@ func _build_rings() -> void:
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.render_priority = Puffs.OVER
 		mi.material_override = m
 		add_child(mi)
 		var p: Vector3 = course[checkpoints[i]]

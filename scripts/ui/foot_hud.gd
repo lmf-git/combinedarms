@@ -35,6 +35,128 @@ func _draw_grenade(w: Walker, eye: Camera3D, c: Vector2) -> void:
 	h.draw_primitive(PackedVector2Array([tip, tip - way * 12.0 + side, tip - way * 12.0 - side]),
 		PackedColorArray([col, col, col]), PackedVector2Array())
 
+## What somebody has left lying in front of him (`Charge`), near enough to matter and not
+## behind anything: theirs with a warning on it, his own side's so that he can tell. (A mine
+## is in the ground: he has to be nearly on it.)
+func _draw_charges(w: Walker, eye: Camera3D) -> void:
+	for n in h.get_tree().get_nodes_in_group(&"charges"):
+		var c := n as Charge
+		if c == null or c.flying or not c.is_alive():
+			continue
+		if c.is_kit():
+			_draw_kit(c, w, eye)
+			continue
+		var at: Vector3 = c.middle()
+		var far: float = eye.global_position.distance_to(at)
+		var sees: float = 4.5 if c.kind == "mine" else 9.0
+		if far > sees or Obstacles.segment(eye.global_position, at) < 0.98:
+			continue
+		var p: Vector2 = MarksHud.on_glass(h, eye, w.scope_view, at)
+		if p == Vector2.INF:
+			continue
+		p.y -= 30.0
+		var theirs: bool = c.team != w.side
+		var col: Color = Color(1.0, 0.30, 0.22) if theirs else Color(0.35, 0.72, 1.0)
+		col.a = clampf((sees - far) / 1.5, 0.0, 0.95)
+		var r: float = 11.0 if theirs else 7.0
+		h.draw_polyline(PackedVector2Array([p + Vector2(0.0, -r), p + Vector2(r, 0.0), p + Vector2(0.0, r),
+			p + Vector2(-r, 0.0), p + Vector2(0.0, -r)]), col, 1.8)
+		if theirs:
+			h.draw_line(p + Vector2(0.0, -5.5), p + Vector2(0.0, 1.5), col, 2.4)
+			h.draw_line(p + Vector2(0.0, 3.5), p + Vector2(0.0, 5.5), col, 2.4)
+
+## `col` closing in from the edges of the glass, `deep` of the way to the middle of it: one small picture,
+## clear in the middle and full at the rim, stretched over the lot. (It was four rectangles with a hard
+## edge to them, and the more he was hurt the more it was a picture frame.)
+func _closing(vp: Vector2, col: Color, deep: float) -> void:
+	# (`CLEAR` of the picture's half is clear: held out past the glass until as much of it is left as is wanted)
+	var out: float = maxf((1.0 - deep) / CLEAR, 1.0)
+	h.draw_texture_rect(_rim(), Rect2(vp * 0.5 * (1.0 - out), vp * out), false, Color(col, minf(col.a * lerpf(1.0, 1.5, 1.0 - deep), 1.0)))
+
+const CLEAR := 0.45
+static var _rim_of: ImageTexture = null
+static func _rim() -> ImageTexture:
+	if _rim_of == null:
+		const W := 96
+		const H := 54
+		var im := Image.create_empty(W, H, false, Image.FORMAT_LA8)
+		for y in H:
+			for x in W:
+				# (rounded at the corners, as an eye sees it)
+				var u: float = absf((float(x) + 0.5) / float(W) * 2.0 - 1.0)
+				var v: float = absf((float(y) + 0.5) / float(H) * 2.0 - 1.0)
+				var far: float = pow(pow(u, 3.0) + pow(v, 3.0), 1.0 / 3.0)
+				im.set_pixel(x, y, Color(1.0, 1.0, 1.0, smoothstep(CLEAR, 1.12, far)))
+		_rim_of = ImageTexture.create_from_image(im)
+	return _rim_of
+
+## What he has in front of him while he flies his drone: the frame of its picture, what is left in
+## it, how high it is and how far off, the keys, and snow over the lot when it is nearly out of
+## reach or they are jamming it.
+func _draw_drone(q: Quadcopter, vp: Vector2, c: Vector2) -> void:
+	var ink := Color(0.86, 0.95, 1.0, 0.85)
+	var half := Vector2(vp.x * 0.33, vp.y * 0.34)
+	for sx: float in [-1.0, 1.0]:
+		for sy: float in [-1.0, 1.0]:
+			var p: Vector2 = c + Vector2(half.x * sx, half.y * sy)
+			h.draw_line(p, p - Vector2(34.0 * sx, 0.0), ink, 2.0)
+			h.draw_line(p, p - Vector2(0.0, 34.0 * sy), ink, 2.0)
+	for k in 4:
+		var u := Vector2.RIGHT.rotated(float(k) * PI * 0.5)
+		h.draw_line(c + u * 7.0, c + u * 19.0, ink, 1.6)
+	var full: float = clampf(q.battery / Quadcopter.BATTERY, 0.0, 1.0)
+	var tint: Color = h.RED if full < 0.15 else h.AMBER if full < 0.35 else ink
+	# (inside the frame: under it is what he has killed, and his gun)
+	var at: Vector2 = c + Vector2(-half.x + 12.0, half.y - 14.0)
+	h._txt(at, "DRONE", 14, ink, HORIZONTAL_ALIGNMENT_LEFT, 70.0)
+	h._box(Rect2(at + Vector2(62.0, -11.0), Vector2(90.0, 11.0)), tint, 1.4)
+	h.draw_rect(Rect2(at + Vector2(64.0, -9.0), Vector2(86.0 * full, 7.0)), tint)
+	h._txt(at + Vector2(162.0, 0.0), "%d s" % ceili(q.battery), 14, tint, HORIZONTAL_ALIGNMENT_LEFT, 60.0)
+	var d: Vector3 = q.global_position - q._home()
+	var far: float = Vector2(d.x, d.z).length()
+	h._txt(c + Vector2(half.x - 342.0, half.y - 14.0), "ALT %d m    %d m from you" % [
+		roundi(q.global_position.y - Sim.height_at(q.global_position.x, q.global_position.z)), roundi(far)], 14,
+		h.AMBER if far > Quadcopter.FADES else ink, HORIZONTAL_ALIGNMENT_RIGHT, 330.0)
+	var y: String = Sim.keys.label(&"equipment", "Y")
+	h._txt(c + Vector2(-half.x, half.y + 22.0), "WASD, SPACE and C fly it     RMB closer     %s mark     %s your own eyes     %s held: it comes home" % [
+		Sim.keys.label(&"mark", "J"), y, y], 12, Color(ink, 0.7), HORIZONTAL_ALIGNMENT_CENTER, half.x * 2.0)
+	var lost: float = 1.0 - q.link()
+	if lost > 0.03:
+		for k in int(lost * 70.0):
+			h.draw_rect(Rect2(randf() * vp.x, randf() * vp.y, randf_range(30.0, 320.0), randf_range(1.0, 3.0)),
+				Color(0.8, 0.85, 0.9, randf_range(0.05, 0.35) * minf(lost * 1.6, 1.0)))
+		h._txt(c + Vector2(-100.0, -half.y + 22.0), "WEAK SIGNAL", 14, h.AMBER, HORIZONTAL_ALIGNMENT_CENTER, 200.0)
+
+## A bag, a box or a beacon: his own side's seen from across the street and through walls, so
+## that he can find them -- his own beacon from anywhere -- and one of theirs as anything else
+## lying about is, near and in view.
+func _draw_kit(c: Charge, w: Walker, eye: Camera3D) -> void:
+	var at: Vector3 = c.middle() + Vector3(0.0, 0.55, 0.0)
+	var far: float = eye.global_position.distance_to(at)
+	var ours: bool = c.team == w.side
+	var sees: float = 9.0 if not ours else INF if c.mine and c.kind == "beacon" else 45.0
+	if far > sees or not ours and Obstacles.segment(eye.global_position, at) < 0.98:
+		return
+	var p: Vector2 = MarksHud.on_glass(h, eye, w.scope_view, at)
+	if p == Vector2.INF:
+		return
+	var col := Color(0.45, 0.95, 0.62) if ours else Color(1.0, 0.30, 0.22)
+	col.a = clampf((sees - far) / 6.0, 0.0, 0.9) if is_finite(sees) else 0.75
+	h.draw_circle(p, 10.0, Color(0.0, 0.0, 0.0, 0.42 * col.a))
+	match c.kind:
+		"medic":
+			h.draw_rect(Rect2(p + Vector2(-6.0, -2.0), Vector2(12.0, 4.0)), col)
+			h.draw_rect(Rect2(p + Vector2(-2.0, -6.0), Vector2(4.0, 12.0)), col)
+		"ammo":
+			for k in 3:
+				h.draw_rect(Rect2(p + Vector2(-6.0 + 4.5 * float(k), -5.0), Vector2(3.0, 10.0)), col)
+		"beacon":
+			h.draw_line(p + Vector2(0.0, 6.0), p + Vector2(0.0, -2.0), col, 2.0)
+			h.draw_arc(p + Vector2(0.0, -2.0), 3.5, -PI * 0.85, -PI * 0.15, 8, col, 1.5)
+			h.draw_arc(p + Vector2(0.0, -2.0), 6.5, -PI * 0.85, -PI * 0.15, 10, col, 1.5)
+	if c.mine and c.kind == "beacon" and far > 20.0:
+		h._txt(p + Vector2(-40.0, 23.0), "%d m" % int(far), 11, col, HORIZONTAL_ALIGNMENT_CENTER, 80.0)
+
 func draw() -> void:
 	var vp := h.get_viewport_rect().size
 	var c := vp * 0.5
@@ -68,11 +190,22 @@ func draw() -> void:
 		h.marks.compass(eye)
 	if is_instance_valid(eye) and eye.current:
 		_draw_grenade(w, eye, c)
+		if Charge.live > 0:
+			_draw_charges(w, eye)
+	if w.watched > 0.0:
+		# one of their drones has him in its picture
+		var tint := Color(1.0, 0.36, 0.26, clampf(w.watched / 0.6, 0.0, 1.0) * 0.95)
+		var seen_at := Vector2(c.x - 92.0, vp.y * 0.80)
+		h.draw_arc(seen_at + Vector2(0.0, 5.0), 11.0, PI * 1.17, PI * 1.83, 10, tint, 1.8)
+		h.draw_arc(seen_at + Vector2(0.0, -5.0), 11.0, PI * 0.17, PI * 0.83, 10, tint, 1.8)
+		h.draw_circle(seen_at, 2.6, tint)
+		h._txt(seen_at + Vector2(18.0, 5.0), "THEIR DRONE SEES YOU", 14, tint, HORIZONTAL_ALIGNMENT_LEFT, 220.0)
 	if not (is_instance_valid(eye) and eye.current):
 		# Riding a round on the weapon camera: his sight is not what is on
 		# the screen, and a scope tube or a crosshair over the ride marks
 		# nothing.
-		pass
+		if w.flying():
+			_draw_drone(w.quad, vp, c)
 	elif w.glassing():
 		# Field glasses: two tubes side by side, and what is outside them is
 		# the inside of them. The outline is the two circles run together.
@@ -234,24 +367,10 @@ func draw() -> void:
 	# hurt: the edges of the world close in
 	var blood: float = clampf(1.0 - w.health / 60.0, 0.0, 1.0)
 	if blood > 0.0:
-		var edge := Color(0.55, 0.0, 0.0, 0.34 * blood)
-		var band: float = vp.y * 0.16
-		h.draw_rect(Rect2(0, 0, vp.x, band), edge)
-		h.draw_rect(Rect2(0, vp.y - band, vp.x, band), edge)
-		h.draw_rect(Rect2(0, band, band, vp.y - band * 2.0), edge)
-		h.draw_rect(Rect2(vp.x - band, band, band, vp.y - band * 2.0), edge)
+		_closing(vp, Color(0.50, 0.0, 0.0, 0.62 * blood), 0.20 + 0.14 * blood)
 	# pinned down: the edges go dark and the middle is all there is
 	if w.suppression > 0.02:
-		var dark := Color(0.0, 0.0, 0.0, 0.5 * w.suppression)
-		var rim: float = vp.y * (0.10 + 0.14 * w.suppression)
-		h.draw_rect(Rect2(0, 0, vp.x, rim), dark)
-		h.draw_rect(Rect2(0, vp.y - rim, vp.x, rim), dark)
-		h.draw_rect(Rect2(0, rim, rim, vp.y - rim * 2.0), dark)
-		h.draw_rect(Rect2(vp.x - rim, rim, rim, vp.y - rim * 2.0), dark)
-		h.draw_rect(Rect2(0, 0, vp.x, rim * 0.5), dark)
-		h.draw_rect(Rect2(0, vp.y - rim * 0.5, vp.x, rim * 0.5), dark)
-		h.draw_rect(Rect2(0, rim * 0.5, rim * 0.5, vp.y - rim), dark)
-		h.draw_rect(Rect2(vp.x - rim * 0.5, rim * 0.5, rim * 0.5, vp.y - rim), dark)
+		_closing(vp, Color(0.0, 0.0, 0.0, 0.85 * w.suppression), 0.18 + 0.30 * w.suppression)
 	# a stun grenade: nothing but white, and then the world coming back
 	var dazed: float = w.flash_left()
 	if dazed > 0.0:
@@ -308,8 +427,26 @@ func draw() -> void:
 	elif w.ammo == 0:
 		h._txt(Vector2(vp.x - 330.0, vp.y - 54.0), "EMPTY — R" if w.spare > 0 else "OUT — SWITCH WEAPON",
 			14, h.RED, HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
-	h._txt(Vector2(vp.x - 330.0, vp.y - 32.0), "GRENADES %d   %s %d   %s %d" % [w.grenades, String(Grenade.NAMES[w.lob]), w.lobs, String(Charge.NAMES.get(w.equip, "")), w.equip_n], 14,
-		Color(0.75, 0.8, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
+	var left: String = str(w.equip_n)
+	if w.equip == "quad":
+		left = "%d%%%s" % [roundi(w.quad.battery / Quadcopter.BATTERY * 100.0) if w.quad != null else w.equip_n,
+			" UP" if w.quad != null else ""]
+	# (as much as there is room for beside the line of keys)
+	var carried: String = "GRENADES %d   %s %d   %s %s" % [w.grenades, String(Grenade.NAMES[w.lob]), w.lobs,
+		String(Charge.NAMES.get(w.equip, "")), left]
+	h._txt(Vector2(vp.x - 370.0, vp.y - 32.0), carried, 14 if carried.length() < 40 else 12,
+		Color(0.75, 0.8, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 340.0)
+	# a repair tool, and the vehicle he is up against with it: how it is
+	var hull: Tank = w.arms.at_work
+	if hull != null and w.equip_n > 0:
+		var whole: float = clampf(hull.health / maxf(hull.full_health(), 1.0), 0.0, 1.0)
+		var tint: Color = h.RED if whole < 0.35 else h.AMBER if whole < 0.75 else h.GREEN
+		# (over the line that says he can climb into it)
+		h.draw_rect(Rect2(c + Vector2(-70.0, 42.0), Vector2(140.0, 5.0)), Color(0.0, 0.0, 0.0, 0.5))
+		h.draw_rect(Rect2(c + Vector2(-70.0, 42.0), Vector2(140.0 * whole, 5.0)), tint)
+		h._txt(c + Vector2(-150.0, 67.0), "%s %d%%%s" % [hull.display_name().to_upper(), roundi(whole * 100.0),
+			"   HOLD %s" % Sim.keys.label(&"equipment", "Y") if whole < 1.0 or hull.team != w.side and hull.crewed() else ""], 13, tint,
+			HORIZONTAL_ALIGNMENT_CENTER, 300.0)
 	# the sights: where it is zeroed and what is dialled on, always while on
 	# them, and otherwise only once something has been dialled
 	if not g.has("launcher"):

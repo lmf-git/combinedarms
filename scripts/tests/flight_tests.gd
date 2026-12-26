@@ -1088,16 +1088,16 @@ func _run_scatter() -> void:
 			await world.get_tree().physics_frame
 		var n: int = ns.standing()
 		best_count = maxi(best_count, n)
-		# one of them: solid where its trunk is
+		# every one of them: solid half way up it (a stone need not come up to a man's knee)
 		var hit := "none near"
 		for key in ns._live:
 			var id: int = ns._live[key]
-			var o := Vector3(float(key.x) * 0.1, 0.0, float(key.y) * 0.1)
-			o.y = Sim.height_at(o.x, o.z) + 1.0
-			hit = "solid" if Obstacles.blocks(o, 0.2) >= 0 else "NOT SOLID (id %d)" % id
-			if hit != "solid":
-				bad.append("a tree at %s is not solid" % str(o))
-			break
+			var foot: Vector3 = NearScatter._kinds[id][1]
+			var o := Vector3(foot.x, (foot.y + Obstacles.top_of(id)) * 0.5, foot.z)
+			hit = "all solid" if hit != "NOT ALL SOLID" else hit
+			if Obstacles.hit(o, 0.05) < 0 or Obstacles.top_of(id) - Sim.height_at(o.x, o.z) < 0.3:
+				hit = "NOT ALL SOLID"
+				bad.append("a %s at %s is not solid" % [NearScatter._kinds[id][0], str(o)])
 		print("[scatter] at %s: %d standing near, %d entries made, %s" % [
 			str(Vector2(at.x, at.z)), n, ns.made, hit])
 	if best_count == 0:

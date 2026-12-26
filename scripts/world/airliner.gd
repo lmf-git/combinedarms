@@ -118,7 +118,7 @@ func _physics_process(delta: float) -> void:
 	var was: Transform3D = frame
 	frame = level * _air_at(_t)
 	frame.basis = frame.basis.orthonormalized()
-	var xf: Transform3D = frame * was.affine_inverse()
+	var xf: Transform3D = Obstacles.between(was, frame)
 	global_transform = frame
 	plan.set_frame(frame)
 	Obstacles.set_frame(_fid, frame)

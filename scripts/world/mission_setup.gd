@@ -175,9 +175,21 @@ func setup_strike() -> void:
 func in_rocket() -> bool:
 	return is_instance_valid(world.rocket) and world.rocket.occupied
 
-## Somewhere level and dry near the field to stand a rocket on: east of the
-## runway for choice, so the first thing it flies over is not the flight line.
+## The launch base there is, if this map has one (`Wayside.base`).
+func _launch_base() -> Wayside:
+	if is_instance_valid(world.scenery) and not (world.scenery as Scenery).wayside.base.is_empty():
+		return (world.scenery as Scenery).wayside
+	return null
+
+## Where a rocket or the starship stands: on its pad at the launch base. Without
+## one, somewhere level and dry near the field: east of the runway for choice, so
+## the first thing it flies over is not the flight line.
 func _pad_site(reach := 40.0) -> Vector3:
+	var lb: Wayside = _launch_base()
+	if lb != null:
+		var on: Vector2 = LaunchBase.SHIP if reach > 60.0 else LaunchBase.ROCKET
+		var q: Vector2 = lb.base_at(on.x, on.y)
+		return Vector3(q.x, 0.0, q.y)
 	var best := Vector3(2800.0, 0.0, -400.0)
 	var best_rough := 1e9
 	for o in [Vector2(2800, -400), Vector2(3600, 900), Vector2(2800, -2400),
@@ -205,8 +217,17 @@ func setup_launch(which := "orbital") -> void:
 	var ground: float = maxf(Sim.height_at(at.x, at.z), Sim.sea_at(at.x, at.z))
 	pad = Node3D.new()
 	pad.name = "LaunchPad"
+	var lb: Wayside = _launch_base()
 	var st := MeshKit.begin()
-	if big:
+	if lb != null and big:
+		# the base's own apron, held level under her: she stands on her wheels and
+		# her ramp comes down to it
+		pad.tree_exiting.connect(Obstacles.remove.bind(
+			Obstacles.add_box(Vector3(at.x, ground - 8.0, at.z), 115.0, 8.03, 75.0, lb.base_yaw())))
+	elif lb != null:
+		# its own table and tower; whose arms hold on to it until it goes
+		pass
+	elif big:
 		# an apron to stand on, with room to walk round it and up the ramp:
 		# it goes up off its own deck, and wants no tower. The ship lies nose
 		# to the east on it, so it is longer that way.
@@ -218,13 +239,16 @@ func setup_launch(which := "orbital") -> void:
 			for dx in [-70.0, 0.0, 70.0]:
 				world.scenery.bury(Vector3(at.x + float(dx), ground, at.z), 88.0)
 	else:
+		if is_instance_valid(world.scenery):
+			world.scenery.bury(Vector3(at.x, ground, at.z), 130.0)
 		MeshKit.box(st, Vector3(70.0, 8.0, 70.0), Vector3(0.0, -4.0, 0.0))
 		# the flame trench, and the tower beside it
 		MeshKit.box(st, Vector3(9.0, 108.0, 9.0), Vector3(22.0, 54.0, 0.0))
 		for arm_y in [28.0, 58.0, 82.0, 96.0]:
 			MeshKit.box(st, Vector3(16.0, 1.6, 2.4), Vector3(12.0, arm_y, 0.0))
-	pad.add_child(MeshKit.mi(MeshKit.finish(st,
-		MeshKit.mat(Color(0.52, 0.50, 0.47), 0.85, 0.1)), "Pad"))
+	if lb == null:
+		pad.add_child(MeshKit.mi(MeshKit.finish(st,
+			MeshKit.mat(Color(0.52, 0.50, 0.47), 0.85, 0.1)), "Pad"))
 	world.add_child(pad)
 	pad.global_position = Vector3(at.x, ground, at.z)
 	if which == "starship":
@@ -233,8 +257,13 @@ func setup_launch(which := "orbital") -> void:
 	else:
 		world.rocket = LaunchVehicle.new()
 		world.rocket.name = "LaunchVehicle"
-	world.rocket.setup(Vector3(at.x, ground, at.z), which)
+	world.rocket.setup(Vector3(at.x, ground, at.z), which, LaunchBase.TABLE if lb != null and not big else 0.0)
 	world.add_child(world.rocket)
+	if lb != null and not big:
+		var arms := LaunchBase.Arms.new()
+		arms.sc = world.scenery
+		arms.rocket = world.rocket
+		pad.add_child(arms)
 	var in_orbit: bool = LaunchVehicle.orbit_start
 	LaunchVehicle.orbit_start = false
 	var approach: bool = big and String(Sim.mission) == "dock"

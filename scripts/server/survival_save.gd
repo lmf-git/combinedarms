@@ -18,6 +18,9 @@ extends RefCounted
 
 const LOCAL := "user://survival"
 static var dir := LOCAL
+## Whether anything is kept at all. A test's survivor starts from nothing and leaves
+## nothing behind (`TestHarness`): the player's own life is his.
+static var kept := true
 
 static func use_dir(d: String) -> void:
 	dir = d
@@ -92,7 +95,7 @@ static func chart_tag() -> Array:
 	return [c.x, c.y, c.z]
 
 static func _read(path: String) -> Dictionary:
-	if not FileAccess.file_exists(path):
+	if not kept or not FileAccess.file_exists(path):
 		return {}
 	var txt := FileAccess.get_file_as_string(path)
 	var v: Variant = JSON.parse_string(txt)
@@ -101,6 +104,8 @@ static func _read(path: String) -> Dictionary:
 ## Written beside and moved into place, so a server killed in the middle of
 ## a save leaves the last whole one, not half of a new one.
 static func _write(path: String, d: Dictionary) -> void:
+	if not kept:
+		return
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	var tmp := path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)

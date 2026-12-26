@@ -191,6 +191,21 @@ running the sinking clock itself, kept every wreck it had ever seen. Ten hulls
 on one end, seven on the other. A hull the host stops publishing is now dropped.
 Both ends run 10 down to 7.
 
+**What one player does to another counts.** A vehicle somebody is driving is run
+on his own machine, and a hit on the picture of it has to go there. From a joiner
+it went to the *aircraft* of whoever was hit, which in a street fight is parked
+out of the way; on the host's machine it came off the picture. So two players in
+tanks could not hurt one another -- forty points and a shell each way, and both
+hulls still at 300 and 250, with the host looking at the wreck of a tank that was
+still being driven about. Every hit on it goes to its driver now, the host's and
+his men's as well, with what did it and whose it was; a round through the glass
+goes as that, and not as the end of the car. The state of a vehicle says how much
+strength it has left, so what smokes there smokes here, and a man with a repair
+tool knows what there is to mend. And a player who puts another down, on foot or
+in something, has the kill for his streaks and his score on whichever machine he
+is playing: nobody had, the host's own death counted twice, and whatever a player
+was shot with the feed called it an explosion.
+
 **The sky is host-authoritative.** The weather preset, the clock and the rate it
 runs at all come from the host, pushed every couple of seconds and once more
 whenever somebody joins. Two players flying the same sortie at different times
@@ -954,8 +969,29 @@ The ramp start puts you on foot with a carbine. WASD walks, `SHIFT` runs,
 `CTRL` crouches, `SPACE` jumps, left click fires (real ballistics — travel time
 and drop), `P` swaps first and third person, and `U` climbs into any jet you are
 standing next to. First and third person share one skeleton and one animation
-set; first person simply puts the eye in the head joint. Long falls hurt, and a
-killed pilot is handed to a jointed rigid-body ragdoll.
+set; first person simply puts the eye in the head joint.
+
+**The dead** are thirteen limbs moved by a solver of their own (`native/src/limp.rs`, handed the
+world by `Fallen`), not by the engine's rigid bodies. It takes short steps of one length whatever the
+clock does, so slow motion can't throw anybody: the engine's joints turn an error of place into
+speed, and a step that shrinks to a hundredth in the middle of a fall flung men six metres up.
+Knees, elbows and ankles bend the way they do and no other, and a man still has some stiffness in him for a
+moment. A round goes in where it hit: it turns that limb, moves all of him a little, and moves him
+half as much once he is down. He meets everything a living man does (walls, props, cars, stairs, parapets, a
+ship's deck, others lying there), goes through a window and takes its glass with him, floats in water, and is
+shoved along by a car; a lorry or a tank clears somebody lying flat. What a blast or a heavy
+round takes off is his own arm, leg or head. Whatever moves one of the dead goes through one blow for all of
+him (`Fallen.strike`, `gust`, `sent`). They are each machine's own in a session, though other players'
+rounds and blasts move them too.
+
+A fall goes by how far it is (`Walker.fall_hurts`): one storey is nothing, two take half of your
+health and three (nine metres) are the end of you, vest or no vest, and the AI's men go by it too. Under a canopy
+what counts is how fast you meet something. `S` brakes it: a wall met at that pace does
+nothing, one met at the speed it flies by itself takes half your health, and with `W` held down you are dead.
+A steep hillside is a wall. What goes off is as bad for whoever set it off as for anyone: his own C4,
+claymore, mine, rocket, or the drum he has shot. The rest of his side are spared it in a fight on foot, as before, and
+a wall that is left standing between him and it saves him. The AI get clear of their C4 before they set it off.
+`--harmtest --preset=cqb:foot --cqbtown=1` checks all of it.
 
 **Aircraft interiors** are solved in the aircraft's own frame. Step into a hold
 and you become a child of that hold, so you inherit the aircraft's motion
@@ -981,6 +1017,15 @@ rifle round goes through any of them, a pistol round through a bookcase or a doo
 and not through a fridge or a filing cabinet. Furniture hides you; it does not
 stop much. The same goes for being seen: a man behind a table is seen under it, by
 you and by them. `--furntest --preset=cqb:foot --cqbtown=1` checks it.
+
+Doors belong to the building they are in (`DoorLook`): an office has a pair of
+glazed ones in a metal frame, a shop painted ones with glass over a kick panel, a
+concrete block steel ones with a slot of wired glass, a house panelled ones in a
+colour of its own; indoors they are plain and painted or veneered in offices and
+blocks, panelled in homes. Anybody can see and shoot through the glass of one, and
+it breaks. A wooden one goes to its boards under fire; a steel one is not
+splintered by rounds and comes off its hinges whole. The frame of a street door
+stays in the wall when the door has gone.
 
 A kill made through a wall or a skin is a wallbang, and the kill feed shows a
 brick wall after the weapon. A kill by a killstreak shows that streak's mark
@@ -1046,6 +1091,18 @@ be shot, burnt, blown up and knifed; a sentry stands about half a magazine of a 
 plain view, an empty rifle and then an empty pistol, a rifle on the ground, a sentry and
 a dog.
 
+A man who cannot see for a flashbang lets go of everything: down on a knee with an arm
+over his eyes, groping about, or firing at where he last had somebody, until he comes
+round. How long that is goes by how near it was and whether he had it in front of him.
+Your own tells you how many of theirs it caught.
+
+The crews of their vehicles and ours take a moment to make out what they are looking at,
+longer for a man than for a tank and less for one who is firing. A man alone gets the
+machine gun, in bursts that come nearer; the main gun is for armour, for somebody with a
+launcher and for three or more together, and not where some of its own are standing
+(`Tank._ai_think`). What is nobody's -- a drum of petrol, an empty car -- is no target of
+theirs (`Sim.foe`), though anybody's round sets it off.
+
 ### What breaks
 
 Walls lose the pieces that are knocked out of them, and a floor with nothing left under
@@ -1055,14 +1112,42 @@ and the bars in it: that is the look of it, and a round goes through the corner 
 gone. What brings one down is charges and heavy rockets, and enough of them the
 building; a stump is left on the floor and one under the ceiling.
 
+It comes down a storey at a time (`TowerFall`). A tower falls the height of the floor
+that failed, its lowest storey bursts on what is under it, and so on up, faster as it
+goes. With its foot gone evenly it goes straight down and gives way higher up as well,
+in two or three places at once; with one side of it gone it leans over that way, its
+back breaks, and what meets the street flat bursts along its length. A building it
+lands on is torn down from the top. Nothing is thrown back by what it hits: it goes to
+pieces there. Once it is down, nothing of it goes on moving: its heap stays, and what
+spilled round that into the street. A block that a bomb has levelled goes floor by floor too, where somebody
+is near enough to watch. The panels, slabs and lumps that fly out of a storey are moved
+by the graphics card alone (`Breakage`); the great slabs left lying in the street are
+solid, and blasts cut them up (`FallenRubble`). Which way it all goes depends on which
+walls went, not on chance, so it falls onto the same buildings for every player.
+
 What stands about in the street -- crates, stalls, fences, garden walls, sandbags,
 benches, kiosks, planters, parked cars -- wears down under whatever hits it and then
 goes (`TownSet.prop_shot`, `props_blast`): a crate after a few rounds of a machine gun,
 a garden wall after a belt of it, any of them after one shell.
 
+A tower crane is steel (`TowerCrane`): four hundred bars bolted together at more than a
+hundred joints, each with the load it stretches, folds and tears at
+(`native/src/truss.rs`). One rocket at its mast or two shake it, and the third brings it
+down, from whichever side they come. A jib that is cut through swings down and hangs from
+what is left. A building coming down on it folds it up underneath. It holds together as
+it goes, bends over whatever it meets, and stays lying there, across the street or
+against a house, with whoever was under it hurt. A tank at a run goes through its legs,
+and through what of it lies in the road; a car does neither. Its ladder is on the side of
+the mast that the jib does not hang over.
+
+Trees, hedges, stalls, fences and garden walls stand beside the streets and never in one,
+at a crossing either (`TownSet.BESIDE`). What stands in a road is meant to be in the way:
+cars and lorries, sandbags, crates, concrete barriers.
+
 ### Riding a round
 
-`Y` arms the weapon camera: the view goes with a round as it leaves, a bullet slowed
+`Y` arms the weapon camera (on foot `ALT`+`Y`, for as long as you have equipment in hand,
+which is what `Y` alone is for there): the view goes with a round as it leaves, a bullet slowed
 down until it can be watched and a shell or a missile at its own pace, and comes back
 when what it did has been seen. A man it goes into is shown from the inside from where
 it broke the skin. The camera says that it is armed in the top left corner, and it is off
@@ -1074,6 +1159,15 @@ Reloaded with the right button held, a weapon is kept up in front of you, the ma
 and the hand on it in view and the aim point clear, and the sights are back as soon as it
 is done.
 
+A weapon that turns to fire keeps count of each of its chambers (`Chambers`): a round, a
+fired case, or nothing. The revolver's cylinder is bored through and swings out, the rod
+throws out the fired cases and those alone, and a loader puts a round in each hole that
+wants one; the MGL's drum and the M79's barrel, which tips open, go by the same. What is
+in one you put away half loaded is as it was when you take it up again.
+
+Your own bones and organs are never drawn in front of your own eyes
+(`Insides.mind_the_eyes`), and your body falls with its skin and its head on.
+
 ### Grenades
 
 `G` throws a fragmentation grenade; `X` throws what the class carries besides
@@ -1084,12 +1178,110 @@ it let it, and for twenty seconds nobody sees through it, on either side
 incendiary breaks on what it meets and the ground there burns for ten seconds.
 
 The AI throw them too (`Soldier`). A man who knows somebody is behind a wall puts
-one over it, if none of his own are near it; one who is pinned with nothing to get
+one over it, if none of his own are near it, or a flashbang, and goes in after that
+one with whoever is by him; one who is pinned with nothing to get
 behind puts smoke between himself and them; and a man with one at his feet runs, if
 he has noticed it. A side takes turns at it (`CqbMatch.THROW_EVERY`). Yours to run
 from is shown round the middle of the view, beating faster the nearer it is.
 `--lobtest --preset=cqb:foot --cqbtown=1` checks all of it. Scripted fights (the
 campaign's) have none of the AI's.
+
+### Claymores, mines and C4
+
+`Y` sets down or throws what the class carries under EQUIPMENT (`Charge`), and held
+down it sets off your C4. A claymore goes off at whoever of theirs comes within a few
+paces in front of it; a mine under a man or a vehicle; C4 sticks to what it meets, a
+vehicle's side among other things. A round that hits any of them sets it off.
+
+The AI use them as well. On their way across town they leave a claymore beside a wall or
+a car, looking the way the other side comes, and a mine where there are tracks in the
+road; a man with C4 goes for armour and throws it on from a few metres off. What they
+leave goes 50 seconds after the man who left it, and there are never more than seven of
+a side's about. Some of them see yours, step out of its way and shoot it. One lying near
+you and in view has a sign over it: red with a mark in it for theirs, small and blue for
+your own side's.
+`--equiptest --preset=cqb:foot --cqbtown=1` checks all of it, with flashbangs.
+
+### Bags, boxes, a beacon and a repair tool
+
+EQUIPMENT on the deploy screen has four more things under `Y`, for one's own side (`Charge.KITS`).
+A **medic bag** makes whoever is hurt beside it better, sixteen in a second, whether he is
+being shot at or not; an **ammo box** hands out a magazine at a time and then grenades; both are
+used up in the end, and there is one of each of yours out at a time. A **beacon** is put down
+somewhere quiet, and the next three times you are killed you come in beside it, unless one of
+them is standing over it. A round through any of the three is the end of it. The **repair tool** is held
+to the side of a vehicle with `Y` down: it gives one of yours its strength back and
+takes it from one of theirs, for twenty-five seconds' worth of gas, which the ammo box fills again.
+The ASSAULT class begins with the bag, SUPPORT with the box and AIR DEFENCE with the tool.
+
+Two in five of the AI carry a bag or a box and put it down where somebody beside them has a use for
+it, and one who is hurt, or out of rounds, goes to the nearest of his side's and stays by it until
+he is well. (Nothing but a supply drop ever mended one of them.) Your own side's have a green
+sign over them, which can be seen through walls from across the street.
+`--kittest --preset=cqb:foot --cqbtown=1` checks all of it.
+
+### A drone of your own
+
+The RECON DRONE is EQUIPMENT too (`Quadcopter`; the HUNTER class begins with it). `Y` puts it up and you see
+through it: `W` `A` `S` `D` fly it, `SPACE` and `C` take it up and down, the right button brings the picture
+closer and `J` marks what is in the middle of it. Whoever of theirs it has in its picture is marked for your
+whole side for as long as it sees him and a moment more, and the men hear of him. `Y` again gives you
+your own eyes back and leaves it hanging where it is; held, it comes home, and fills up again in your pack.
+It has a minute and a half in it and a reach of three hundred and fifty metres, and the picture goes to snow
+towards the end of that, or with a counter-UAV of theirs up.
+
+You are down on a knee where you sent it up from all the while, for anybody to find, and a hit gives you your
+eyes back at once. One round brings the drone down. Those it is nearly over the heads of hear it, and of the
+others within seventy-five metres one in three looks up: high up it lasts, low down it sees more.
+
+In a town without vehicles three men a side carry one, and with them one does. They send it up when nothing has
+been seen of the others for a while, one a side at a time: it flies round the last place that anybody
+was heard of for half a minute and tells its side who is under it. You are told when one of theirs sees you, and
+there are fifty points for shooting it down. It sets off a claymore like anybody else.
+`--quadtest --preset=cqb:foot --cqbtown=1` checks it.
+
+### Flares
+
+THROWN on the deploy screen has a fourth kind for the night: `X` sends a flare eighty metres up, where it
+hangs from a small parachute, sinks, and lights the streets under it for forty seconds, with the shadows of
+everything in them swinging as it swings (`FlareLight`; with SHADOWS at NONE it throws none). No more than
+two burn at a time. The AI of both sides send one up at night too, when they know that some of the others are about,
+one a side every two or three minutes. They see no better for it; you do.
+`--flaretest --preset=cqb:foot --cqbtown=1` checks it.
+
+### Your service record
+
+At the end of a match, under who has won it, is how it went for you: kills, deaths, headshots,
+accuracy, the longest kill, the most in one life, vehicles, aircraft and killstreaks, what you were best with
+and who killed you most, with whatever you have never done better in green. RECORD on the start screen has all your
+matches added up, by weapon and by mode. It is kept in `user://record.json` on this computer only
+(`ServiceRecord`); a match you leave counts for what you did in it and as neither won nor lost, and nothing is
+put down in free flight, on the range or by the game's own tests. CLEAR ALL SAVED DATA in the settings clears it too.
+`--recordtest --preset=cqb:foot --cqbtown=1` checks it, in a file of its own.
+
+### Killstreaks for everybody
+
+The men of both sides send for what you can (`SideStreaks`): a side is dealt one thing off
+the list after another, each kill one of its men or crews makes with his own hands is a step
+towards it, and one of them who has a hand free calls it in where somebody has just seen
+the others, clear of their own people. The dearer it is on your ladder the more kills it
+takes, and more for a big side than for a small one. All of the list but the strategic nuke, which
+ends the match. **KILLSTREAKS** on the start screen (`--aistreaks=off`) keeps them to you
+alone; there are none of theirs in the campaign or on the range.
+
+It is the same strike whoever sent for it: it comes from where he stands, it can be heard coming,
+and it can be stopped as yours can. Their drone tells their men where you are until it is
+shot down. Their gun on its tripod, their dogs and a man at a heavy machine gun can be killed; the
+one in the juggernaut suit takes a lot of it. A man with a Stinger looks after helicopters, drones
+and the AC-130 (`AIGunship`), which two or so of them bring down. Under a small warhead
+everybody who has seen where it is going runs, and the screen says how long you have, how
+far it is and which way. A tank dropped into a fight that had none is crewed, and two of
+the men on the other side are given something for it.
+
+Whatever kills is put down to whoever sent for it, and what goes off spares his own side in a fight
+without vehicles, whoever is standing in it; with vehicles about, a shell is a shell.
+Between machines the host runs the AI's strikes and everybody else sees them.
+`--aistreaktest --preset=cqb:foot --cqbtown=1 --teams=16v16` has each side use every one of them.
 
 ### The Javelin
 
@@ -1134,7 +1326,7 @@ the tank no harm in that test. Over the top it does.)
 | `[` / `]` | cycle the left / right corner panel: off, sensor, radar, minimap; in a vehicle its radar, gunner's sight, rear view and map |
 | `-` / `=` | radar range: 10, 20, 40 or 80 km |
 | `C` / `T` (in a vehicle) | throw smoke / follow the next aircraft on the radar |
-| `Y` | weapon camera on / off — ride the round you just released; a line at the top left says while it is on |
+| `Y` (on foot `ALT`+`Y`) | weapon camera on / off — ride the round you just released; a line at the top left says while it is on |
 | `J` (in a hold) | take the gun station from inside a gunship |
 | `J` (on foot, driving) | point a place or one of theirs out to your side; held down, send your fire team there |
 | `M` | tactical map — baked relief, roads, towns, objectives, contacts |
@@ -2118,9 +2310,43 @@ off the eastern coast and further continents beyond it.
   exactly, from a uniform grid over the whole network held in the extension.
 * **Military scenery** — a dispersal base with hardened hangars and revetments,
   parked jets on the home apron, vehicles, blast walls, radar and SAM sites.
+* **Beside the roads** — petrol stations and service areas along the trunk roads,
+  and the launch base: see below.
 * **Scatter** — ~33k trees, pines, bushes and rocks chosen by biome and placed
   by slope, batched into 1,700 MultiMesh cells with per-cell visibility ranges
   so distant ground cover stops drawing entirely.
+
+### Petrol stations, service areas and the launch base
+
+A petrol station every few kilometres of trunk road, closer together near the towns,
+and in between them now and then a service area: two roofs over the pumps, one of them
+for lorries, a long shop, somewhere to sleep, and bays for both. Which company's they
+are goes by the country they are in. The forecourt is painted into the ground with the
+road, the shop is a building like any in a town and can be gone into, and there are
+cars at the pumps and in the bays.
+
+A pump takes a few rounds of a rifle and goes up, and takes the next ones and whatever
+stands beside it along; a round that goes past it does nothing. The roof stands on its
+columns. With half of them gone it lets go at that end first and comes down on what is
+under it, and lies there to be climbed over. Signs, lamps and masts go over in one
+piece (`Topple`).
+
+The **launch base** lies three or four kilometres from the home field, on the level
+place nearest to it that has room, with a road of its own from the nearest trunk road
+to its gate. Inside the fence are the building the rockets are put together in, the
+track they are brought out on, the pad with its tower and masts, tanks of propellant,
+an apron for the starship, hangars, a dish, quarters, stores and a motor pool, and
+nothing grows for six hundred metres round the middle of it. The rocket modes start
+there: the rocket stands on its table with the tower's arms on it, and they swing away
+as it goes. A tank of propellant that has been shot through goes up and sets off the
+one beside it.
+
+It is all worked out once by `Wayside`, with the towns and the roads: where each is,
+which way it lies, what the ground has to be there. From far off a stop is one mesh
+(`WaysideMeshes`). What can be walked round is stood up when somebody comes within a
+kilometre and a half (`WaySet`, a town's set put to another use) and taken down again
+at two, unless it has been damaged; damage to it is told to the other players as a
+town's is. The big map shows the base, and the stops when it is close enough in.
 
 ## Sky and time of day
 
@@ -2246,7 +2472,7 @@ Picking the runway start plays the walk-out: the pilot crosses the apron, climbs
 the boarding ladder, drops into the seat, and the canopy comes down before
 control is handed over. Any key skips it. The figure is posed procedurally —
 walk, climb and seated cycles — and when an aircraft is destroyed the crew is
-handed to a jointed rigid-body **ragdoll** that tumbles clear of the wreck.
+handed to a jointed **ragdoll** that tumbles clear of the wreck.
 
 ## Runway operations
 
@@ -2320,18 +2546,26 @@ scripts/world/      world.gd         main scene: building the world, starting a 
                     terrain.gd       a quadtree of chunks over the whole world
                     airbase.gd       runway, markings, lighting, PAPI
                     scenery.gd       towns, military sites, scatter, home base
+                    wayside.gd       where the petrol stations, service areas and the launch base are
+                    wayside_meshes.gd what stands at a stop, and all of one as it is seen from far off
+                    launch_base.gd   what is built at the launch base, and the arms that let go of the rocket
+                    topple.gd        a mast, a sign or a tower going over in one piece
                     weather.gd       cloud deck and environment presets
                     rehearsal.gd     one of everything first drawn in a fight, shown out of sight beforehand
                     pilot.gd         posable aircrew figure
                     body/far_man.gd  a man past 28 m as one mesh
                     body/sitting.gd  a body being sculpted off the main thread, and what has been done to it
-                    ragdoll.gd       jointed rigid-body crew
+                    ragdoll.gd       the dead: how they fall, what comes off, who moves them
 scripts/infantry/   street_fight.gd  the CQB match and firing range as the world runs them
                     cqb.gd           the street fight itself: ground, routes, men, armour, plans
                     killstreaks.gd   streaks: earned, picked on the map, called in, pictured
                     streaks/         one file per streak's actor (gun run, mortar round, drone...)
                     marks.gd         what has been pointed out, and the fire team's orders
                     glass.gd         every pane of glass in a town, and what breaks it
+                    way_set.gd       what stands at a stop or at the base once somebody is near it
+                    fuel_pump.gd     a petrol pump, and the cage of gas bottles
+                    steel_frame.gd   something built of steel bars: what hits it, what it does as it comes down
+                    tower_crane.gd   a town's crane, bar by bar
                     grenade.gd       what is thrown: frag, flashbang, smoke, incendiary; and the arc of it
                     gun_model.gd     the parts kit and drawing helpers every small arm is built with
                     guns/<id>.gd     one weapon a file: its finish and its shape (handgun_model.gd: what the pistols share)
@@ -2363,6 +2597,10 @@ native/src/         field.rs         the land before anything is built on it
                     flight.rs        a tick of a round's flight with nothing in its way
                     decks.rs         the road bridges' decks
                     dips.rs          the ground with the holes blown in it
+                    limp.rs          a man gone limp: his limbs, his joints and what they meet
+                    fallen.rs        the `Fallen` class: him in the game's world, and drawn
+                    truss.rs         bars bolted together: how they pull, fold, tear and lie
+                    steelwork.rs     the `Steelwork` class: them in the game's world, and drawn
                     drawn.rs         the ground under a vehicle's wheels
                     walls.rs         broken walls, and what is left hanging of them
                     pieces.rs        a street fight's route grids

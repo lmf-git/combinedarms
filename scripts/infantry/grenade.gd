@@ -5,23 +5,27 @@ extends Node3D
 ## grenade is a bang and a flash and nothing else. A smoke grenade lies where it
 ## stopped and pours out a bank of smoke nobody sees through (`SmokePall`). An
 ## incendiary breaks on whatever it meets, and the ground under it burns for a
-## while (`NapalmStrike`). And there is what a vehicle's dischargers throw ("screen",
+## while (`NapalmStrike`). A flare goes straight up out of a tube in his hand, and lights the streets
+## from there (`FlareLight`). And there is what a vehicle's dischargers throw ("screen",
 ## `TankSmoke`), which bursts in the air into a bank of smoke there and then.
 ##
 ## The player has two of the first kind (G) and two of one of the others (X): which,
-## goes with his class (`of`). The AI throw the first and the third (`Soldier`).
+## goes with his class (`of`). The AI throw all but the incendiary (`Soldier`).
 
 ## What can be carried besides the fragmentation grenades.
-const LOBS := ["flash", "smoke", "fire"]
-const NAMES := {"flash": "FLASHBANG", "smoke": "SMOKE", "fire": "INCENDIARY"}
+const LOBS := ["flash", "smoke", "fire", "flare"]
+const NAMES := {"flash": "FLASHBANG", "smoke": "SMOKE", "fire": "INCENDIARY", "flare": "FLARE"}
 const NOTES := {
 	"flash": "Flashbang — whoever is looking at it cannot see for a few seconds, you included",
 	"smoke": "Smoke — a bank of it, twenty seconds of cover: nobody sees through it, either way",
-	"fire": "Incendiary — breaks where it lands, and the ground there burns for ten seconds"}
+	"fire": "Incendiary — breaks where it lands, and the ground there burns for ten seconds",
+	"flare": "Flare — for the night: goes up eighty metres and hangs there, and the streets under it are lit for forty seconds"}
 ## How many of them, from every deploy.
-const CARRY := {"flash": 2, "smoke": 2, "fire": 2}
+const CARRY := {"flash": 2, "smoke": 2, "fire": 2, "flare": 3}
 ## From the hand to when it goes off. (An incendiary goes when it lands.)
-const FUSE := {"frag": 2.9, "flash": 1.7, "smoke": 1.6, "fire": 8.0, "screen": 0.9}
+const FUSE := {"frag": 2.9, "flash": 1.7, "smoke": 1.6, "fire": 8.0, "flare": 2.4, "screen": 0.9}
+## How fast a flare is sent up.
+const FLARE_UP := 44.0
 ## How long after its fuse a smoke grenade still in the air waits to come to rest.
 const SETTLE := 2.5
 
@@ -60,6 +64,12 @@ static func throw(world: Node, by: Node, side: int, what: String, from: Vector3,
 func let_go() -> void:
 	if kind == "screen":
 		Sfx.play_at(get_tree().current_scene, "launch", global_position, -9.0, randf_range(2.1, 2.5), 350.0)
+	elif kind == "flare":
+		Sfx.play_at(get_tree().current_scene, "launch", global_position, -8.0, randf_range(1.7, 1.9), 350.0)
+		var tail: Puffs = Effects.trail_particles(Color(0.86, 0.85, 0.82, 0.45), 0.35, 34)
+		tail.lifetime = 1.4
+		tail.emitting = true
+		add_child(tail)
 	elif not harmless:
 		Sfx.play_at(get_tree().current_scene, "cloth", global_position, -8.0, 1.3, 30.0)
 
@@ -92,9 +102,11 @@ static func _clear(from: Vector3, way: Vector3, span: float) -> bool:
 	for k in LEGS:
 		var t: float = span * float(k + 1) / float(LEGS)
 		var b: Vector3 = from + way * t - Vector3(0.0, 4.905 * t * t, 0.0)
-		if Obstacles.segment(a, b) < 1.0:
-			# (onto a floor, at the end of it, is where it was meant to come down)
-			return k == LEGS - 1
+		var met: float = Obstacles.segment(a, b)
+		if met < 1.0:
+			# (onto a floor, at the end of it, is where it was meant to come down; against a
+			# wall it falls back on this side of it)
+			return k == LEGS - 1 and Obstacles.normal_at(Obstacles.seg_id, a.lerp(b, met)).y > 0.5
 		if b.y < Sim.height_at(b.x, b.z) - 0.5:
 			return false
 		a = b
@@ -114,8 +126,12 @@ const VEHICLE_R := 4.0
 const VEHICLE_DMG := 40.0
 ## A stun grenade: whoever is looking at it with nothing in between cannot see for
 ## a few seconds, and whoever has his back to it for rather less. It does not care
-## whose side he is on, the man who threw it included.
+## whose side he is on, the man who threw it included -- but the AI of the side that
+## threw it know that it is coming, and have an arm up by then; and of the others one
+## in so many has seen it come in, and has turned his back on it in time.
 const FLASH_RADIUS := 16.0
+const WARNED := 0.12
+const TURNED := 0.25
 ## How far round it an incendiary burns, and for how long.
 const FIRE_R := 3.2
 const FIRE_SPAN := 10.0
@@ -202,7 +218,7 @@ static func look(what: String) -> Mesh:
 		MeshKit.loft(st, rings, Vector3.ZERO)
 		# the paint says what is in it
 		var paint: Color = {"frag": Color(0.20, 0.25, 0.16), "flash": Color(0.62, 0.64, 0.66),
-			"smoke": Color(0.42, 0.47, 0.42), "fire": Color(0.46, 0.13, 0.10),
+			"smoke": Color(0.42, 0.47, 0.42), "fire": Color(0.46, 0.13, 0.10), "flare": Color(0.78, 0.77, 0.72),
 			"screen": Color(0.30, 0.34, 0.27)}[what]
 		var m: ArrayMesh = MeshKit.finish(st, MeshKit.mat(paint, 0.6, 0.6 if what == "flash" else 0.1))
 		# the fuse on the end of it, and the lever down its side
@@ -397,10 +413,12 @@ func _dazzle() -> void:
 	fade.tween_callback(lamp.queue_free)
 	Effects.dust(stage, pop, 0.8)
 	var done := {}
+	var caught := 0
 	var all: Array = get_tree().get_nodes_in_group("infantry")
 	all.append_array(get_tree().get_nodes_in_group("hittable"))
 	for n in all:
-		if not is_instance_valid(n) or done.has(n) or not n.has_method("blind"):
+		# (a player of another machine is dazzled there, by its own picture of this)
+		if not is_instance_valid(n) or done.has(n) or not (n.has_method("blind") or n is NetMan):
 			continue
 		done[n] = true
 		if n.has_method("is_alive") and not n.is_alive():
@@ -416,8 +434,21 @@ func _dazzle() -> void:
 		if "yaw" in n:
 			facing = Vector3(-sin(float(n.yaw)), 0.0, -cos(float(n.yaw)))
 		var toward: float = facing.dot((pop - eyes).normalized())
-		var secs: float = lerpf(5.0, 1.6, d / FLASH_RADIUS) * (1.0 if toward > 0.1 else 0.4)
-		n.blind(secs)
+		var ours: bool = int(n.get("team") if "team" in n else n.get("side")) == team
+		var away: bool = toward <= 0.1 or (n is Soldier and randf() < TURNED)
+		var secs: float = lerpf(5.0, 1.6, d / FLASH_RADIUS) * (0.4 if away else 1.0)
+		if n is Soldier and ours:
+			secs *= WARNED
+		if not ours:
+			caught += 1
+		if n is Soldier:
+			(n as Soldier).dazzle(secs)
+		elif n.has_method("blind"):
+			n.blind(secs)
+	# whoever threw it hears of it: there is nothing else to show him whether it was any use
+	if caught > 0 and not harmless and is_instance_valid(thrower) and thrower is Walker:
+		(thrower as Walker).hit_confirm(false, false)
+		Sim.report("%s blinded" % ("one of theirs" if caught == 1 else "%d of theirs" % caught), Sim.Ev.GOOD)
 	queue_free()
 
 func _burst() -> void:
@@ -430,6 +461,13 @@ func _burst() -> void:
 			_bloom()
 		"fire":
 			_catch()
+		"flare":
+			# (in a hold there is nowhere for it to hang)
+			if hold != null:
+				Effects.dust(get_tree().current_scene, global_position, 0.8)
+			else:
+				FlareLight.hang(get_tree().current_scene, global_position)
+			queue_free()
 		_:
 			_blast()
 

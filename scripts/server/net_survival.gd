@@ -420,7 +420,7 @@ func _interest_loot(pid: int, at: Vector3) -> void:
 	for k in loot.towns:
 		var trec: Dictionary = loot.towns[k]
 		var c: Vector2 = trec["c"]
-		if Vector2(at.x - c.x, at.z - c.y).length() > LOOT_R + TownSet.HALF + 40.0:
+		if Vector2(at.x - c.x, at.z - c.y).length() > LOOT_R + float(trec.get("r", TownSet.HALF)) + 40.0:
 			continue
 		for id in trec["ids"]:
 			if kl.has(id) or not loot.items.has(id):

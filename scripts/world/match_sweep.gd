@@ -96,6 +96,7 @@ func mend_world() -> void:
 			fixed, towns, holes, put])
 
 func clear_mission() -> void:
+	ServiceRecord.leave()
 	# a campaign mission's script and its screens go with it
 	if is_instance_valid(world.campaign):
 		world.campaign.shut()
@@ -176,8 +177,10 @@ func clear_mission() -> void:
 		# Never sweep up other players: they are owned by the network layer, and
 		# freeing them leaves dangling ghost entries that break the sync loop.
 		# Shipping and the carrier are world furniture -- built once, outliving
-		# the mission, so not the mission's to delete.
-		if is_instance_valid(n) and not n.is_in_group("remote") \
+		# the mission, so not the mission's to delete. Nor are a town's drums and
+		# the pumps of a petrol station, which are part of what stands there: they
+		# were gone from it, every one of them, from the second match on.
+		if is_instance_valid(n) and not n.is_in_group("remote") and not n.get_parent() is TownSet \
 				and not n.is_in_group("ships") and not n.is_in_group("carrier") \
 				and not n.is_in_group("amphibs") and not n.is_in_group("landing_craft"):
 			n.queue_free()

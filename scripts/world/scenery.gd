@@ -107,6 +107,12 @@ func _ready() -> void:
 
 ## Where each town actually ended up, after being moved onto workable ground.
 var sites: Array = []
+## The towns, and after them the stops along the roads and the launch base
+## (`Wayside.places`): whatever has things standing on it that are only stood up
+## when somebody comes near.
+var places: Array = []
+## The petrol stations along the roads, and the launch base: see `Wayside`.
+var wayside := Wayside.new(self)
 var _plan_cached := false
 
 func plan() -> void:
@@ -154,7 +160,7 @@ func plan_finish() -> void:
 	for i in sites.size():
 		_planner.plan_town_streets(sites[i]["c"], float(sites[i]["r"]), trunks[i])
 	var t2 := Time.get_ticks_msec()
-	_streets.append([Vector2(-1500, -6600), Vector2(-2300, -5200)])
+	_streets.append([DEPOT, Vector2(-2300, -5200)])
 	_planner.plan_junctions()
 	var t3 := t2
 	var t4 := t2
@@ -212,8 +218,9 @@ func build() -> void:
 		tm[0] = now
 	for b in _plan_all_towns():
 		_town_build(b)
+	_town_build(wayside.blocks())
 	mark.call("towns")
-	_military(Vector3(-1500, 0, -6600))
+	_military(Vector3(DEPOT.x, 0, DEPOT.y))
 	_farms()
 	mark.call("farms")
 	_build_roads()
@@ -224,6 +231,8 @@ func build() -> void:
 	_fences()
 	_windfarm()
 	_utility_props()
+	LaunchBase.build(self)
+	WaysideMeshes.stand_far(self)
 	mark.call("utility")
 	_scatter_nature()
 	mark.call("nature")
@@ -323,6 +332,7 @@ func rechart() -> void:
 		if int(h[2]) >= 0:
 			Obstacles.clear_rubble(int(h[2]))
 	_heaps_due.clear()
+	_seen_down.clear()
 	for entry in _laid:
 		var n3: Node3D = entry[0]
 		if not is_instance_valid(n3):
@@ -340,6 +350,7 @@ func rechart() -> void:
 				_carry_mesh(n3 as MeshInstance3D, xf, entry[4])
 	for i in mini(sites.size(), _sites_laid.size()):
 		sites[i]["c"] = _carried_xz(_sites_laid[i])
+	wayside.rechart(_carried_xz)
 	for j in mini(_streets.size(), _streets_laid.size()):
 		var sg: Array = _streets_laid[j]
 		_streets[j] = [_carried_xz(sg[0]), _carried_xz(sg[1])]
@@ -659,6 +670,10 @@ const FURN_HP := {"Seats": 150.0, "Kiosks": 700.0, "Planters": 480.0}
 ## planter, it is chipped, and past what it can take it comes apart -- its
 ## pieces thrown off and what is left of it gone. Returns whether it was one.
 func furniture_shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
+	if _tanks.has(id):
+		DamageSync.push(["f", -1 - _tanks.keys().find(id), dir, dmg])
+		_tank_hit(id, at, dir, dmg)
+		return true
 	if _obs_furn.is_empty() and not _furn_obs.is_empty():
 		for code in _furn_obs:
 			_obs_furn[int(_furn_obs[code])] = code
@@ -672,6 +687,11 @@ func furniture_shot(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 
 ## A bench or a kiosk shot on another machine (`DamageSync`), by its code.
 func furniture_remote(code: int, dir: Vector3, dmg: float) -> void:
+	if code < 0:
+		if -1 - code < _tanks.size():
+			var tid: int = _tanks.keys()[-1 - code]
+			_tank_hit(tid, Obstacles.centre_of(tid) + Vector3(0, 3.0, 0), dir, dmg)
+		return
 	if _furn_down.has(code) or not _furn_obs.has(code):
 		return
 	var bi: int = code >> 16
@@ -683,6 +703,10 @@ func furniture_remote(code: int, dir: Vector3, dmg: float) -> void:
 
 ## A small burst among them (`TownSet.props_blast`): `near`, the boxes that may be in it.
 func furniture_blast(near: PackedInt32Array, at: Vector3, reach: float, power: float) -> void:
+	if not _tanks.is_empty():
+		for tid in near:
+			if _tanks.has(tid):
+				_tank_hit(tid, at, Vector3.UP, power * maxf(0.0, 1.0 - CarWreck._box_dist(tid, at) / reach))
 	if _furn_obs.is_empty():
 		return
 	if _obs_furn.is_empty():
@@ -751,6 +775,7 @@ func _furn_index() -> void:
 func mend() -> int:
 	var n := 0
 	_heaps_due.clear()
+	_seen_down.clear()
 	for r in get_tree().get_nodes_in_group("rubble"):
 		if r.has_method("clear_now"):
 			r.call("clear_now")
@@ -1086,6 +1111,16 @@ func damage_area(pos_in: Vector3, radius: float, spare_shelled := false, spare_f
 	FallenRubble.blast_all(pos_in, radius)
 	return _fell(pos_in, radius, false)
 
+## Town block `id` down to its heap, and nothing shown of it coming down: that has been seen
+## already, a storey at a time (`TowerFall`, `BuildingShell._fall`), or is on its way under what
+## fell on it. As any other block that goes, it was drawn once more, whole, where it had stood, and
+## went into the ground a second time on top of its own heap.
+func lay_heap(id: int) -> void:
+	_seen_down[id] = true
+	damage_area(Obstacles.centre_of(id), 0.5)
+
+var _seen_down := {}
+
 ## Buildings coming down, soonest first: [drawn transform, size, obstacle id,
 ## multimesh, instance, its hidden transform, when (msec)].
 var _heaps_due: Array = []
@@ -1104,6 +1139,10 @@ func _process(_delta: float) -> void:
 		var mmi: MultiMeshInstance3D = h[3]
 		if is_instance_valid(mmi):
 			_redraw(mmi, int(h[4]), h[5])
+			if not _seen_down.erase(int(h[2])) and mmi.multimesh.mesh.surface_get_material(0) == Facade.block_material():
+				# a building: where it can be watched, a storey at a time
+				TowerFall.BlockFall.levelled(self, h[0], h[1],
+					(mmi.multimesh.mesh.surface_get_material(1) as BaseMaterial3D).albedo_color)
 		# Dug out before it was laid: a nuke flattens a town and digs its
 		# crater in the same moment, and these were drawn a few frames later
 		# into the hole whose earth had taken their solid heaps with it.
@@ -1164,6 +1203,12 @@ func _fell(pos_in: Vector3, radius: float, boxed_only: bool) -> int:
 				continue
 			dead[i] = 1
 			hits += 1
+			if b.has("tall"):
+				# (a mast is no house: it goes over, and leaves no heap)
+				_topple(b, i, oids[i] if i < oids.size() else -1, pos_in)
+				continue
+			if b.has("blows"):
+				_go_up(b, i, Vector2(t.origin.x - pos.x, t.origin.z - pos.z).length())
 			# Down to a heap of rubble where it stood. It was the building
 			# itself squashed to a seventh of its height: a big flat box
 			# raised off the ground, which is not what a block comes down as,
@@ -1190,6 +1235,74 @@ func _fell(pos_in: Vector3, radius: float, boxed_only: bool) -> int:
 	if hits > 0:
 		_heaps_due.sort_custom(func(a: Array, c2: Array) -> bool: return int(a[6]) < int(c2[6]))
 	return hits
+
+## Something tall let go of, by a blast at `from` (`Topple`): number `i` of `b`.
+func _topple(b: Dictionary, i: int, id: int, from: Vector3) -> void:
+	var mmi: MultiMeshInstance3D = b["mmi"]
+	if not is_instance_valid(mmi):
+		return
+	var t: Transform3D = (b["xforms"] as Array)[i]
+	var drawn: Transform3D = mmi.global_transform * mmi.multimesh.get_instance_transform(i)
+	if DisplayServer.get_name() == "headless":
+		# (nothing is given back there of what was drawn)
+		var entry: Variant = _each.get(mmi)
+		drawn = mmi.global_transform * (_carried(entry[1], t) if entry != null else t)
+	_redraw(mmi, i, Transform3D(t.basis.scaled(Vector3.ONE * 0.001), t.origin - Vector3(0, 60.0, 0)))
+	var half := 0.6
+	if id >= 0:
+		half = maxf(Obstacles.half_of(id).x, 0.3)
+		Obstacles.clear_rubble(id)
+	Topple.over(self, mmi.multimesh.mesh, drawn, float(b["tall"]), half, from)
+
+## Number `i` of `b` held propellant, and has been holed `off` from where the
+## blast was: it goes up a moment later, whose doing that was and who is hurt by
+## it the same -- and what stands beside it after it, as that blast has it.
+func _go_up(b: Dictionary, i: int, off: float) -> void:
+	var r: float = float(b["blows"])
+	var at: Vector3 = Sim.boot_to_world(((b["xforms"] as Array)[i] as Transform3D).origin) + Vector3(0, 5.0, 0)
+	var by: WeakRef = weakref(Effects.credit) if is_instance_valid(Effects.credit) else null
+	var side: int = Effects.spare_team
+	var muted: bool = Effects.mute_blast
+	get_tree().create_timer(0.25 + off / 160.0, false, true).timeout.connect(func() -> void:
+		if not is_inside_tree():
+			return
+		var world: Node = get_tree().current_scene
+		var was: Array = Effects.burst_by(by.get_ref() if by != null else null, side)
+		var was_mute: bool = Effects.mute_blast
+		var was_cause: String = KillFeed.cause
+		Effects.mute_blast = muted
+		KillFeed.cause = "explosion"
+		var ball := TankerLoad.Fireball.new()
+		ball.r = r * 1.25
+		world.add_child(ball)
+		ball.global_position = at
+		Effects.explosion(world, at, r)
+		KillFeed.cause = was_cause
+		Effects.mute_blast = was_mute
+		Effects.burst_over(was))
+
+## The tanks a round or a small burst wears through: box -> [which of `_breakable`,
+## which of its own, what it has taken]. In order: how other machines name one.
+var _tanks: Dictionary = {}
+## Two magazines of a rifle, or four rounds of a heavy machine gun.
+const TANK_HP := 950.0
+
+func hold_propellant(entry: int) -> void:
+	var ids: PackedInt32Array = _breakable[entry]["ids"]
+	for i in ids.size():
+		if ids[i] >= 0:
+			_tanks[ids[i]] = [entry, i, 0.0]
+
+func _tank_hit(id: int, at: Vector3, dir: Vector3, dmg: float) -> void:
+	var e: Array = _tanks[id]
+	if Obstacles.gone(id):
+		return
+	e[2] = float(e[2]) + dmg
+	Effects.dust(get_tree().current_scene, at - dir * 0.2, 0.7)
+	if float(e[2]) >= TANK_HP:
+		e[2] = 0.0
+		Obstacles.break_box(id)
+		_fell(Obstacles.centre_of(id), Obstacles.half_of(id).length() + 1.0, true)
 
 ## How tall a city's downtown towers stand, at its edge and at its middle.
 const TOWER_LOW := 110.0
@@ -1429,6 +1542,7 @@ func raise_block(at: Vector3, dy: float) -> int:
 		return -1
 	var cut := Basis(t.basis.x, t.basis.y * ((h - dy) / h), t.basis.z)
 	_redraw(b["mmi"], found[1], Transform3D(cut, t.origin + Vector3(0, dy, 0)))
+	(b["mmi"] as MultiMeshInstance3D).multimesh.set_instance_custom_data(found[1], Facade.raised(block_style(at)))
 	return int(b["town_kind"])
 
 ## Stop drawing the town block at `at`: something else is drawn in its place
@@ -1455,6 +1569,11 @@ func block_style(at: Vector3) -> Color:
 	var o: Vector3 = ((found[0]["xforms"] as Array)[found[1]] as Transform3D).origin
 	return Facade.style_of(o.x, o.z)
 
+## What the roof of the block at `at` is covered with.
+func block_roof(at: Vector3) -> Color:
+	var found := _block_at(at)
+	return Color(0, 0, 0, 0) if found.is_empty() else TOWN_ROOFS[int(found[0]["town_kind"])]
+
 ## ...and stand it back on the ground.
 func lower_block(at: Vector3) -> void:
 	var found := _block_at(at)
@@ -1462,16 +1581,23 @@ func lower_block(at: Vector3) -> void:
 		return
 	var b: Dictionary = found[0]
 	_redraw(b["mmi"], found[1], (b["xforms"] as Array)[found[1]])
+	(b["mmi"] as MultiMeshInstance3D).multimesh.set_instance_custom_data(found[1], block_style(at))
 
 ## True when a point falls inside a town footprint, so nothing tall gets planted
-## on top of the buildings.
+## on top of the buildings; or on a petrol station or the launch base.
 func _inside_town(p: Vector2) -> bool:
+	return wayside.taken(p, 12.0) or _in_a_town(p)
+
+func _in_a_town(p: Vector2) -> bool:
 	for t in sites:
 		if p.distance_to(t["c"] as Vector2) < float(t["r"]) * 1.15:
 			return true
 	return false
 
 # ---------------------------------------------------------------- military
+## The depot, south of the field: hangars, revetments and a road of its own.
+const DEPOT := Vector2(-1500, -6600)
+
 func _military(centre: Vector3) -> void:
 	var hangar := SceneryMeshes.hangar_mesh()
 	var revet := SceneryMeshes.revetment_mesh()
@@ -1533,10 +1659,14 @@ func _farms() -> void:
 		if not Sim.buildable(px, pz, 0.93, 6.0) \
 				or Sim.height_at(px, pz) - Sim.sea_at(px, pz) > 295.0:
 			continue
-		if not Sim.clear_of_airfield(px, pz) or _inside_town(Vector2(px, pz)):
+		if not Sim.clear_of_airfield(px, pz) or _in_a_town(Vector2(px, pz)):
 			continue
 		var gy := Sim.height_at(px, pz)
-		xf.append(Transform3D(Basis(Vector3.UP, _rng.randf() * TAU), Vector3(px, gy, pz)))
+		var yaw: float = _rng.randf() * TAU
+		# (after its throw of the dice, so that the rest are where they were)
+		if wayside.bare(Vector2(px, pz), 20.0):
+			continue
+		xf.append(Transform3D(Basis(Vector3.UP, yaw), Vector3(px, gy, pz)))
 	_scatter(barn, xf, "Farms", true)
 
 # ---------------------------------------------------------------- scatter
@@ -1737,6 +1867,9 @@ func _scat_slice(t: int) -> void:
 		# the carriageway and kerbs, before the crown is known
 		if _scat_road[base + i] < 13.0:
 			continue
+		# (and what is kept clear about the launch base and the forecourts)
+		if wayside.bare(p):
+			continue
 		var slope: float = _scat_slope[base + i]
 		if slope < 0.55:
 			continue                                        # nothing clings to a cliff
@@ -1837,6 +1970,8 @@ func _build_roads() -> void:
 		# 3: an approach climbing to a road, laid on its made ground
 		legs.append_array(PackedFloat32Array([a.x, a.y, b.x, b.y,
 			STREET_HALF, 0.0, 0.0, float(r[2]) if r.size() > 2 else 0.0]))
+	# and the forecourts, the launch base's streets and aprons, and their lines
+	legs.append_array(wayside.paint())
 	_road_legs_laid = legs
 	var t_rib := Time.get_ticks_msec()
 	_stats["road_pieces"] = Sim.native.publish_road_pieces(legs)
@@ -2754,10 +2889,8 @@ func _comms_masts() -> void:
 	MeshKit.box(st, Vector3(5.5, 0.5, 0.5), Vector3(0, 44.0, 0))
 	MeshKit.box(st, Vector3(0.5, 0.5, 5.5), Vector3(0, 50.0, 0))
 	var mast := MeshKit.finish(st, MeshKit.mat(Color(0.55, 0.42, 0.36), 0.9, 0.3))
-	var spots := [Vector2(-4200, 1900), Vector2(3200, -2400), Vector2(-2400, -9800),
-		Vector2(5200, 6400), Vector2(-5600, 4200), Vector2(1200, 12800)]
 	var xf := []
-	for q in spots:
+	for q: Vector2 in MASTS:
 		var y := Sim.height_at(q.x, q.y)
 		if y < Sim.sea_at(q.x, q.y) + 5.0 or not Sim.clear_of_airfield(q.x, q.y) or _inside_town(q):
 			continue
@@ -2779,9 +2912,14 @@ func _comms_masts() -> void:
 		add_child(beacon)
 	_scatter(mast, xf, "CommsMasts")
 
-## The airfield's perimeter fence, a panel at a time, so one can be driven
-## over: [a, b (where it was built, post to post), obstacle entry, down].
+const MASTS := [Vector2(-4200, 1900), Vector2(3200, -2400), Vector2(-2400, -9800),
+	Vector2(5200, 6400), Vector2(-5600, 4200), Vector2(1200, 12800)]
+
+## The airfield's perimeter fence and the launch base's, a panel at a time, so
+## one can be driven over: [a, b (where it was built, post to post), obstacle
+## entry, down]. And the straights they run in, [from, to] each.
 var _fence: Array = []
+var _fence_runs: Array = []
 var _fence_mmi: MultiMeshInstance3D = null
 
 func _fences() -> void:
@@ -2792,9 +2930,14 @@ func _fences() -> void:
 	var panels := []
 	_fence.clear()
 	var ring := [Vector2(-300, -1780), Vector2(300, -1780), Vector2(300, 1780), Vector2(-300, 1780)]
+	var runs: Array = []
 	for i in ring.size():
-		var a: Vector2 = ring[i]
-		var b: Vector2 = ring[(i + 1) % ring.size()]
+		runs.append([ring[i], ring[(i + 1) % ring.size()]])
+	runs.append_array(LaunchBase.fence(wayside))
+	_fence_runs = runs
+	for r in runs:
+		var a: Vector2 = r[0]
+		var b: Vector2 = r[1]
 		var n := maxi(int(a.distance_to(b) / 9.0), 1)
 		for k in n:
 			var q: Vector2 = a.lerp(b, float(k) / float(n))
@@ -2836,7 +2979,13 @@ static func _panel_xf(a: Vector3, b: Vector3) -> Transform3D:
 ## Panels of the perimeter fence driven into within `r` of `at` (where it was
 ## built): flat on the ground, the way it was pushed, out of the field.
 func _knock_fence(at: Vector3, r: float, push: Vector3) -> int:
-	if _fence.is_empty() or absf(absf(at.x) - 300.0) > r + 3.0 and absf(absf(at.z) - 1780.0) > r + 3.0:
+	var by := false
+	for run in _fence_runs:
+		var p2 := Vector2(at.x, at.z)
+		if Geometry2D.get_closest_point_to_segment(p2, run[0], run[1]).distance_squared_to(p2) < (r + 3.0) * (r + 3.0):
+			by = true
+			break
+	if not by:
 		return 0
 	var n := 0
 	for i in _fence.size():
@@ -2872,10 +3021,13 @@ func _mend_fence() -> int:
 			n += 1
 	return n
 
+## Where each of the nine turbines stands, along its ridge.
+static func turbine_at(i: int) -> Vector2:
+	return Vector2(-6200, -2200) + Vector2(float(i % 3) * 420.0, floorf(float(i) / 3.0) * 480.0)
+
 func _windfarm() -> void:
-	var ridge := Vector2(-6200, -2200)
 	for i in 9:
-		var q := ridge + Vector2(float(i % 3) * 420.0, floorf(float(i) / 3.0) * 480.0)
+		var q := turbine_at(i)
 		var y := Sim.height_at(q.x, q.y)
 		if y < Sim.sea_at(q.x, q.y) + 20.0 or not Sim.clear_of_airfield(q.x, q.y):
 			continue
@@ -2994,25 +3146,49 @@ class Rubble extends Node3D:
 		g._peak = peak
 		g.top_level = true
 		g.transform = xf
-		g.add_child(MeshKit.mi(null, "Rubble"))
 		parent.add_child(g)
 		if g._cells.is_empty():
 			g._break_up()
 			g._draw_cells()
 		return g
 
+	static var _ghosts: Array = []
+
+	## What spilled from it into the street as it came down (`TowerFall`), and where each lump of
+	## that lies, in its own frame: there for as long as it is, but for what a blast takes away.
+	var _spill: MultiMeshInstance3D = null
+	var _lying: Array[Transform3D] = []
+	## How far out past its sides that is.
+	const SPILL := 6.0
+
+	func spilled(mmi: MultiMeshInstance3D, at: Array[Transform3D]) -> void:
+		_spill = mmi
+		_lying = at
+		mmi.get_parent().remove_child(mmi)
+		mmi.top_level = false
+		mmi.transform = Transform3D.IDENTITY
+		add_child(mmi)
+
+	func _sweep(lp: Vector3, r: float) -> void:
+		if not is_instance_valid(_spill) or absf(lp.x) > _half.x + SPILL + 1.0 + r or absf(lp.z) > _half.y + SPILL + 1.0 + r:
+			return
+		for i in _lying.size():
+			if _lying[i].origin.distance_to(lp) < r:
+				_lying[i] = Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(0.0, -60.0, 0.0))
+				_spill.multimesh.set_instance_transform(i, _lying[i])
+
 	func _enter_tree() -> void:
-		if not ghost:
-			live.append(self)
+		(_ghosts if ghost else live).append(self)
 
 	func _exit_tree() -> void:
-		live.erase(self)
+		(_ghosts if ghost else live).erase(self)
 
 	## A blast of reach `r` at `pos` (world). The same on every machine.
 	func blast(pos: Vector3, r: float) -> void:
 		if is_queued_for_deletion():
 			return
 		var lp: Vector3 = global_transform.affine_inverse() * pos
+		_sweep(lp, r)
 		if absf(lp.x) > _half.x + r or absf(lp.z) > _half.y + r or lp.y > _peak + r or lp.y < -r - 4.0:
 			return
 		if _cells.is_empty():
@@ -3064,7 +3240,24 @@ class Rubble extends Node3D:
 		set_process(false)
 		if _peak > TALL:
 			_break_up()
-			_draw_cells()
+			if not _as_it_grew():
+				_draw_cells()
+
+	## It has been drawn already, by what came down growing it (`ghost_of`): the same lumps, to be
+	## taken over as they are.
+	func _as_it_grew() -> bool:
+		for gv: Variant in _ghosts:
+			if not is_instance_valid(gv):
+				continue
+			var g: Rubble = gv
+			var drawn := g.get_node_or_null("Rubble") as MultiMeshInstance3D
+			if drawn != null and g._nx == _nx and g._cells.size() == _cells.size() and absf(g._peak - _peak) < 0.05 \
+					and g.global_position.distance_to(global_position) < 0.05:
+				var mmi := drawn.duplicate(0) as MultiMeshInstance3D
+				mmi.name = "Rubble"
+				add_child(mmi)
+				return true
+		return false
 
 	## Drawn again at most every so often, however many rounds are going in.
 	func _process(delta: float) -> void:
@@ -3106,8 +3299,7 @@ class Rubble extends Node3D:
 		return _paint
 
 	func _draw_cells() -> void:
-		var vv := PackedVector3Array()
-		var nn := PackedVector3Array()
+		var at: Array[Transform3D] = []
 		var rng := RandomNumberGenerator.new()
 		for k in _cells.size():
 			var c: Array = _cells[k]
@@ -3120,8 +3312,8 @@ class Rubble extends Node3D:
 			var z: float = c[1]
 			var w: Vector3 = global_transform * Vector3(x, 0.0, z)
 			var g: float = Sim.height_at(w.x, w.z) - global_position.y
-			_put(vv, nn, Basis(Vector3.UP, rng.randf_range(-0.2, 0.2)),
-				Vector3(_cw.x * 1.02, h * 0.92 + 0.6, _cw.y * 1.02), Vector3(x, g + h * 0.46 - 0.3, z))
+			at.append(lump(Basis(Vector3.UP, rng.randf_range(-0.2, 0.2)),
+				Vector3(_cw.x * 1.02, h * 0.92 + 0.6, _cw.y * 1.02), Vector3(x, g + h * 0.46 - 0.3, z)))
 			# broken slabs lying in it, as far down its side as shows
 			var low: float = h
 			for nb in [k - 1 if k % _nx > 0 else -1, k + 1 if k % _nx < _nx - 1 else -1, k - _nx, k + _nx]:
@@ -3130,20 +3322,30 @@ class Rubble extends Node3D:
 			while y > maxf(low - 0.5, 0.2):
 				var tilt := Basis(Vector3(rng.randf_range(-1, 1), 0.0, rng.randf_range(-1, 1) + 0.01).normalized(),
 					rng.randf_range(0.08, 0.5)) * Basis(Vector3.UP, rng.randf() * TAU)
-				_put(vv, nn, tilt, Vector3(_cw.x * rng.randf_range(0.7, 1.25), rng.randf_range(0.35, 0.9),
+				at.append(lump(tilt, Vector3(_cw.x * rng.randf_range(0.7, 1.25), rng.randf_range(0.35, 0.9),
 					_cw.y * rng.randf_range(0.6, 1.1)), Vector3(x + rng.randf_range(-0.4, 0.4), g + y - 0.35,
-					z + rng.randf_range(-0.4, 0.4)))
+					z + rng.randf_range(-0.4, 0.4))))
 				y -= rng.randf_range(1.0, 1.9)
-		var mi: MeshInstance3D = get_node_or_null("Rubble")
-		if mi != null:
-			mi.mesh = BuildingShell._array_mesh(vv, nn, _mat()) if not vv.is_empty() else null
+		var mmi := get_node_or_null("Rubble") as MultiMeshInstance3D
+		if mmi == null:
+			if not at.is_empty():
+				add_child(lumps("Rubble", at))
+			return
+		MeshKit.set_count(mmi.multimesh, at.size())
+		for i in at.size():
+			mmi.multimesh.set_instance_transform(i, at[i])
 
-	static func _put(vv: PackedVector3Array, nn: PackedVector3Array, b: Basis, size: Vector3, at: Vector3) -> void:
-		var v1 := PackedVector3Array()
-		var n1 := PackedVector3Array()
-		BuildingShell._stamp(v1, n1, size, Vector3.ZERO)
-		vv.append_array(Transform3D(b, at) * v1)
-		nn.append_array(Transform3D(b, Vector3.ZERO) * n1)
+	## A lump of it, `size` across, turned by `b`, its middle at `at`: the one box, stretched and put
+	## there. All of them together are one batch (`lumps`). Made corner by corner into a mesh of its
+	## own, a big heap was five milliseconds and a house's three, for every house a bomb levelled.
+	static func lump(b: Basis, size: Vector3, at: Vector3) -> Transform3D:
+		return Transform3D(b * Basis.from_scale(size), at)
+
+	static func lumps(nm: String, at: Array[Transform3D]) -> MultiMeshInstance3D:
+		var mmi := MeshKit.multimesh(Effects.unit_box(), at, nm)
+		mmi.material_override = _mat()
+		mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		return mmi
 
 	func setup(at: Transform3D, size: Vector3, oid: int) -> void:
 		_oid = oid
@@ -3171,11 +3373,10 @@ class Rubble extends Node3D:
 		_half = Vector2(hx, hz)
 		_peak = peak
 		if peak > TALL:
-			add_child(MeshKit.mi(null, "Rubble"))
-			return
+			return                  # (`_ready`)
 		var rng := RandomNumberGenerator.new()
 		rng.seed = hash(at.origin)
-		var st := MeshKit.begin()
+		var all: Array[Transform3D] = []
 		# the body of the heap: broad flat slabs lying over most of the
 		# footprint, so the lumps sit on a mound and not on the grass
 		for k in 7:
@@ -3186,12 +3387,12 @@ class Rubble extends Node3D:
 			var sb := Basis(Vector3.UP, rng.randf() * TAU) \
 				* Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(),
 					rng.randf_range(0.05, 0.25))
-			_box_at(st, sb, slab, Vector3(su * hx, slab.y * 0.15, sv * hz))
+			all.append(lump(sb, slab, Vector3(su * hx, slab.y * 0.15, sv * hz)))
 		# down to the ground where it falls away under the footprint
 		if ground - lowest > 0.3:
 			var drop_h: float = ground - lowest + 0.4
-			_box_at(st, Basis.IDENTITY, Vector3(hx * 1.9, drop_h, hz * 1.9),
-				Vector3(0.0, -drop_h * 0.5 + 0.2, 0.0))
+			all.append(lump(Basis.IDENTITY, Vector3(hx * 1.9, drop_h, hz * 1.9),
+				Vector3(0.0, -drop_h * 0.5 + 0.2, 0.0)))
 		var n: int = clampi(int(size.x * size.z / 4.0), 24, 110)
 		for k in n:
 			# anywhere over the footprint and a little past it, the big
@@ -3202,33 +3403,15 @@ class Rubble extends Node3D:
 			var v: float = rng.randf_range(-0.95, 0.95)
 			var r: float = clampf(sqrt(u * u * 0.5 + v * v * 0.5), 0.0, 1.0)
 			var s: float = lerpf(2.4, 0.5, r) * rng.randf_range(0.6, 1.2)
-			var lump := Vector3(s * rng.randf_range(0.8, 1.6), s * rng.randf_range(0.4, 0.9),
+			var big := Vector3(s * rng.randf_range(0.8, 1.6), s * rng.randf_range(0.4, 0.9),
 				s * rng.randf_range(0.8, 1.6))
 			# the tallest lumps reach the top of the solid heap and no higher
-			var y: float = minf(peak * (1.0 - r * r) - lump.y * 0.45, peak - lump.y * 0.5)
+			var y: float = minf(peak * (1.0 - r * r) - big.y * 0.45, peak - big.y * 0.5)
 			var b := Basis(Vector3.UP, rng.randf() * TAU) \
 				* Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(),
 					rng.randf_range(0.1, 0.6))
-			_box_at(st, b, lump, Vector3(u * hx, maxf(y, -lump.y * 0.3), v * hz))
-		var mi := MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.47, 0.45, 0.42), 0.95, 0.0)),
-			"Rubble")
-		add_child(mi)
-
-	static func _box_at(st: SurfaceTool, b: Basis, size: Vector3, at: Vector3) -> void:
-		var h := size * 0.5
-		var c: Array = []
-		for sx in [-1.0, 1.0]:
-			for sy in [-1.0, 1.0]:
-				for sz in [-1.0, 1.0]:
-					c.append(at + b * Vector3(h.x * sx, h.y * sy, h.z * sz))
-		# faces as corner indices (x, y, z bits: 4 x + 2 y + z)
-		for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]:
-			var a: Vector3 = c[f[0]]
-			var bb: Vector3 = c[f[1]]
-			var cc: Vector3 = c[f[2]]
-			var d: Vector3 = c[f[3]]
-			var mid: Vector3 = (a + bb + cc + d) * 0.25
-			MeshKit.quad_n(st, a, bb, cc, d, (mid - at).normalized())
+			all.append(lump(b, big, Vector3(u * hx, maxf(y, -big.y * 0.3), v * hz)))
+		add_child(lumps("Rubble", all))
 
 	func clear_now() -> void:
 		if _oid >= 0:

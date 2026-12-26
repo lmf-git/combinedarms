@@ -885,11 +885,10 @@ func _pose(delta: float) -> void:
 		if not is_instance_valid(pv):
 			continue
 		if pv.has_meta("flaps"):
-			# a flat nozzle's box is part of the body: only the two flaps move
+			# a flat nozzle's box is part of the body: only the two flaps move, and the
+			# plume between them
 			for fl: Node3D in pv.get_meta("flaps"):
 				fl.rotation.x = -nozzle_pitch
-			if i < _ab.size() and is_instance_valid(_ab[i]):
-				(_ab[i] as Node3D).rotation.x = -nozzle_pitch
 		else:
 			pv.rotation = Vector3(-nozzle_pitch, nozzle_yaw, 0.0)
 	var ramp_n := _part("ramp")
@@ -1450,6 +1449,7 @@ void fragment() {
 """
 		var air := ShaderMaterial.new()
 		air.shader = sh
+		air.render_priority = Puffs.OVER
 		_shock_mesh = MeshKit.finish(st, air)
 	_shock = MeshKit.mi(_shock_mesh, "ShockCone")
 	_shock.position = Vector3(0, 0, 1.2)
@@ -2942,13 +2942,24 @@ func wake_from_rest() -> void:
 		_air_held = false
 		freeze = false
 
-func take_hit(amount: float, _from: Node = null) -> void:
+## Who hit it last, if he is still about, and with what: whose it is when it comes down.
+var last_by: Node = null:
+	get:
+		return last_by if is_instance_valid(last_by) else null
+var last_cause := ""
+
+func take_hit(amount: float, from: Node = null) -> void:
 	wake_from_rest()
+	if is_instance_valid(from):
+		last_by = from
+		last_cause = KillFeed.weapon_of(from)
+		if has_meta(&"net_by"):
+			remove_meta(&"net_by")
 	# A ghost is a picture of an aircraft somebody else is simulating; it has no
 	# authority over its own state. Report the hit and let the owner apply it,
 	# or the shooter watches a kill that never happened.
 	if ghost and Sim.net != null and Sim.net.active:
-		Sim.net.report_damage(self, amount)
+		Sim.net.report_damage(self, amount, from if is_instance_valid(from) else null)
 		return
 	# a solid hit is as likely to remove a control surface as it is to kill you
 	# -- but not a rifle round's worth: a hole is not a wing gone
@@ -3352,7 +3363,7 @@ func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
 	if idx < 0 or idx >= crew.size() or not bool(crew[idx]["alive"]) or not alive:
 		return
 	if ghost and Sim.net != null and Sim.net.active:
-		Sim.net.report_damage(self, health + 50.0)
+		Sim.net.report_damage(self, health + 50.0, by if is_instance_valid(by) else null)
 		return
 	crew[idx]["alive"] = false
 	FlightDeck.slump(crew[idx]["node"] as Node3D)
@@ -3531,10 +3542,8 @@ func explode(with_pilot := true) -> void:
 			_died_sent = true
 			died.emit(self)
 		return
-	var rd := Ragdoll.new()
-	rd.spawn_from(Transform3D(global_transform.basis, global_transform * cockpit_offset()),
+	Ragdoll.thrown_clear(get_tree().current_scene, Transform3D(global_transform.basis, global_transform * cockpit_offset()),
 		linear_velocity * 0.35 + Vector3(0, 6.0, 0))
-	get_tree().current_scene.add_child(rd)
 	if not _died_sent:
 		_died_sent = true
 		died.emit(self)

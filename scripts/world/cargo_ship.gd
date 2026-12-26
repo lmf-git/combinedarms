@@ -257,7 +257,7 @@ func _move_to(to: Transform3D, building := false) -> void:
 	frame = level * _sea_xf
 	frame.basis = frame.basis.orthonormalized()
 	_was_inv = was.affine_inverse()
-	var xf: Transform3D = frame * _was_inv
+	var xf: Transform3D = Obstacles.between(was, frame)
 	global_transform = frame
 	plan.set_frame(frame)
 	Obstacles.set_frame(_fid, frame)

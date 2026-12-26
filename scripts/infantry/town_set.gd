@@ -29,14 +29,20 @@ var scarred := false
 ## The town round `p` has been hurt.
 static func scar_at(p: Vector3) -> void:
 	for t in live:
-		if not is_instance_valid(t) or (t as TownSet).scarred:
+		if not is_instance_valid(t):
 			continue
 		var ts: TownSet = t
 		if Vector2(p.x - ts.centre.x, p.z - ts.centre.y).length() \
 				< float(ts.site.get("r", 150.0)) + 150.0:
 			ts.scarred = true
+			ts.hurt_at = p
 
+## Where the last thing to go off here was: what is tall falls away from it.
+var hurt_at := Vector3.INF
 var centre := Vector2.ZERO
+## How far out from there what this has put down stands (not the buildings it has
+## opened: `opened_reach`). A launch base is a good deal more than an arena.
+var own_r := HALF
 var stats := {"props": 0, "ruins": 0}
 ## What was put down and where: [kind, position, yaw].
 var props: Array = []
@@ -55,6 +61,8 @@ func _exit_tree() -> void:
 			_opened.erase(int(h[0]))
 	for id in _boxes:
 		Obstacles.remove(id)
+		# (and the heap it had been brought down to: what lay there goes with this)
+		Obstacles.clear_rubble(id)
 	# and the buildings that were opened up are stood back on the ground
 	for h in _hollowed:
 		if not Obstacles.gone(int(h[0])):
@@ -99,7 +107,7 @@ func interiors(all := false) -> Array:
 ## A ladder within reach of `p`, in whatever town that is, or nothing.
 static func ladder_at(p: Vector3) -> Array:
 	for t in live:
-		if is_instance_valid(t) and Vector2(p.x - t.centre.x, p.z - t.centre.y).length() < HALF + 20.0:
+		if is_instance_valid(t) and Vector2(p.x - t.centre.x, p.z - t.centre.y).length() < t.own_r + 20.0:
 			var l: Array = t.ladder_near(p)
 			if not l.is_empty():
 				return l
@@ -190,7 +198,7 @@ static func crush(at: Vector3, r: float, push: Vector3) -> int:
 	var n := 0
 	for t in live:
 		if not is_instance_valid(t) \
-				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > HALF + 40.0:
+				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > t.own_r + 40.0:
 			continue
 		for tries in 3:
 			var id: int = Obstacles.hit(at, r)
@@ -274,7 +282,7 @@ static func props_blast(at: Vector3, reach: float, power: float) -> void:
 	if near.is_empty():
 		return
 	for t in live:
-		if is_instance_valid(t) and Vector2(at.x - t.centre.x, at.z - t.centre.y).length() < HALF + 60.0:
+		if is_instance_valid(t) and Vector2(at.x - t.centre.x, at.z - t.centre.y).length() < t.own_r + 60.0:
 			(t as TownSet)._props_blast(near, at, reach, power)
 	if Scenery.current != null and is_instance_valid(Scenery.current):
 		Scenery.current.furniture_blast(near, at, reach, power)
@@ -376,6 +384,21 @@ func _prop_hit(id: int, at: Vector3, dir: Vector3, dmg: float) -> bool:
 		chips(world, at - dir * 0.1, -dir, mat, 3, 0.08, 0.25)
 		Effects.dust(world, at, 0.6)
 		Sfx.play_at(world, "impact_hard", at, -6.0, randf_range(0.8, 1.1), 120.0)
+	return true
+
+## `dmg` more on a thing of the kinds no town has (`BuildSet`, `WaySet`), which takes
+## `hp`: chipped now and then, and past that it comes apart. Whether there was one.
+func _worn(id: int, at: Vector3, dir: Vector3, dmg: float, hp: float) -> bool:
+	var entry: Array = _breaks.get(id, [])
+	if entry.is_empty() or not is_instance_valid(entry[0]):
+		return false
+	var mi: MeshInstance3D = entry[0]
+	var now: float = float(_prop_dmg.get(mi, 0.0)) + dmg
+	_prop_dmg[mi] = now
+	if randf() < 0.45:
+		chips(get_tree().current_scene, at - dir * 0.05, -dir, StreetCars.debris_material(mi.mesh), 1, 0.05, 0.14)
+	if now >= hp:
+		_smash(id, dir * 4.0)
 	return true
 
 ## `n` bits of something, `lo` to `hi` across, thrown off `at` along `out`.
@@ -529,8 +552,9 @@ func undermine(at: Vector3, r: float) -> void:
 					p + Vector3(randf_range(-0.8, 0.8), randf_range(0.4, 1.2), randf_range(-0.8, 0.8))),
 				away * randf_range(1.0, 4.0) + Vector3(0, randf_range(2.0, 5.0), 0), 6.0)
 		mi.queue_free()
-	# the scaffolding and the crane, by their boxes: `_fall_with_buildings`
-	# and `_fall_crane` bring down what has lost one
+	if is_instance_valid(steel):
+		steel.undermined(at, r)
+	# the scaffolding, by its boxes: `_fall_with_buildings` brings down what has lost one
 	var by: PackedInt32Array = Obstacles.ids_by(at, r)
 	for sc in scaffolds:
 		if (sc as Array).size() < 11:
@@ -539,19 +563,13 @@ func undermine(at: Vector3, r: float) -> void:
 			if by.has(_boxes[k]) and _box_near(_boxes[k], at, r):
 				Obstacles.remove(_boxes[k])
 				break
-	if not crane.is_empty():
-		for id in crane["boxes"]:
-			if by.has(int(id)) and _box_near(int(id), at, r):
-				for id2 in crane["boxes"]:
-					Obstacles.remove(int(id2))
-				break
 
 ## Something very large has gone off at `at`. Everything of this town's that
 ## is standing within `r` of it is flattened where it stands -- cars, stalls,
 ## walls, and the things nothing else can break: containers, the scaffolding,
 ## the crane -- and none of it stops a round or a man afterwards.
 func flatten(at: Vector3, r: float) -> int:
-	if Vector2(at.x - centre.x, at.z - centre.y).length() > HALF + r + 60.0:
+	if Vector2(at.x - centre.x, at.z - centre.y).length() > own_r + r + 60.0:
 		return 0
 	var down := {}
 	# What the blast's edge decides for the whole of a thing, not box by box.
@@ -599,9 +617,11 @@ func flatten(at: Vector3, r: float) -> int:
 		for bid in sh.boxes():
 			spared[int(bid)] = true
 		spared[int(h[0])] = true
-	# Scaffolds, ladders and the crane are taken apart when a box of theirs
-	# goes (`_fall_with_buildings`, `_fall_crane`): left to do that, not
-	# pressed into a heap with nothing solid in it.
+	# Scaffolds and ladders are taken apart when a box of theirs goes
+	# (`_fall_with_buildings`): left to do that, not pressed into a heap with
+	# nothing solid in it. The crane goes over.
+	if is_instance_valid(steel):
+		steel.flattened(at, r)
 	for sc in scaffolds:
 		if (sc as Array).size() > 7:
 			keep_up[sc[6]] = true
@@ -609,9 +629,6 @@ func flatten(at: Vector3, r: float) -> int:
 	for l in ladders:
 		if (l as Array).size() > 4:
 			keep_up[l[4]] = true
-	if not crane.is_empty():
-		keep_up[crane.get("mesh")] = true
-		keep_up[crane.get("weight")] = true
 	var cars: Dictionary = _car_nodes()
 	for c in get_children():
 		var mi := c as MeshInstance3D
@@ -651,7 +668,7 @@ func flatten(at: Vector3, r: float) -> int:
 ## down (`Craters._settle`): deep in the hole they went with the earth; on its
 ## slopes they come down with it.
 func settle_flat(at: Vector3, reach: float, drop: Callable, gone: float) -> void:
-	if Vector2(at.x - centre.x, at.z - centre.y).length() > HALF + reach + 60.0:
+	if Vector2(at.x - centre.x, at.z - centre.y).length() > own_r + reach + 60.0:
 		return
 	for c in get_children():
 		var mi := c as MeshInstance3D
@@ -743,8 +760,23 @@ const DEEP := 0.7
 const NEED := {"car": 3.4, "truck": 5.0, "army": 4.4, "bus": 6.4, "container": 4.6, "stall": 2.6, "small": 1.6,
 	"tree": 1.6}
 
+## What grows, and what is built or set up to stay: none of it belongs on a carriageway. What
+## lines a street goes by the street it lines, and that went straight on across every other
+## street it met, and over a main road that nobody had told it of: of the trees in all the
+## towns one in five stood in the middle of a road. (A car left where it stopped, and what has
+## been dragged across a street to fight from behind, are another matter.)
+const BESIDE := ["tree", "hedge", "stall", "fence", "small", "wall", "panel"]
+
+## Is this on a carriageway, or its kerb, of any road or street there is? `r` is how much of
+## what is to stand here reaches that way.
+func _in_road(x: float, z: float, r := 0.5) -> bool:
+	return Sim.roads != null and (Sim.roads.road_distance(x, z, Scenery.STREET_CLEAR + r) < Scenery.STREET_CLEAR - 1.0 + r \
+		or Sim.native.trunk_distance(x, z) < Scenery.TRUNK_CLEAR - 1.0 + r)
+
 ## What has been put down where there is a crater now: [node, ...] and the
-## boxes with it, taken away again once the town is up (`_swallow`).
+## boxes with it, taken away again once the town is up (`_swallow`). And what
+## came to stand in a road, with its kind, its place and its turn: that is set
+## up beside it then.
 ##
 ## A place in a crater was passed over instead, and the dice that would have
 ## been thrown for what stood there were not: everything after it came out as
@@ -761,7 +793,10 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 	var x: float = centre.x + _snap(x_in - centre.x)
 	var z: float = centre.y + _snap(z_in - centre.y)
 	# (what a player puts up himself is put where he says, and is never taken)
-	if self is BuildSet or not Craters.took(x, z):
+	if self is BuildSet:
+		return true
+	var sunk: bool = Craters.took(x, z)
+	if not sunk and not (kind in BESIDE and _in_road(x, z)):
 		return true
 	var nodes: Array = []
 	for i in range(kids, get_child_count()):
@@ -769,10 +804,11 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 		if n != null:
 			n.visible = false
 			nodes.append(n)
-	_in_holes.append([nodes, _boxes.slice(boxes)])
+	_in_holes.append([nodes, _boxes.slice(boxes)] if sunk else [nodes, _boxes.slice(boxes), kind, Vector2(x, z), yaw])
 	return false
 
 func _swallow() -> void:
+	var beside: Array = _in_holes.filter(func(h: Array) -> bool: return h.size() > 2)
 	for h in _in_holes:
 		for id in h[1]:
 			Obstacles.remove(int(id))
@@ -787,6 +823,23 @@ func _swallow() -> void:
 				Glass.shatter_on(n, false)
 			(n as Node).free()
 	_in_holes.clear()
+	for h: Array in beside:
+		_set_beside(String(h[2]), h[3], float(h[4]))
+	# (where it was to stand beside the road there may be a hole as well)
+	if not _in_holes.is_empty():
+		_swallow()
+
+## A thing that would have stood in the road at `at`: at the nearest place to that with room for
+## it that is in none.
+func _set_beside(kind: String, at: Vector2, yaw: float) -> void:
+	var sunk: int = _in_holes.size()
+	for out: float in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]:
+		for k in 8:
+			var q: Vector2 = at + Vector2.from_angle(TAU * 0.125 * float(k)) * out
+			var x: float = centre.x + _snap(q.x - centre.x)
+			var z: float = centre.y + _snap(q.y - centre.y)
+			if not _in_road(x, z, 1.0) and _prop(kind, x, z, yaw) or _in_holes.size() > sunk:
+				return
 
 func _prop_at(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 	# On a grid point of the route survey, always. Something lying between two
@@ -1085,7 +1138,8 @@ func _barrels() -> void:
 		var z: float = centre.y + _snap(brng.randf_range(-HALF + 10.0, HALF - 10.0))
 		# in twos and threes, against something, as they are left
 		var group: int = 1 + brng.randi() % 3
-		if not _room(x, z, 1.4, ROOM_OVER, false):
+		# (and not out in the road, where nobody leaves them and vehicles start from)
+		if not _room(x, z, 1.4, ROOM_OVER, false) or _in_road(x, z, 1.4):
 			continue
 		if Craters.in_any(x, z, 1.4):
 			# gone with the ground; the numbers of the rest stay theirs
@@ -1311,6 +1365,33 @@ static func _in_opened(at: Vector3) -> bool:
 				return true
 	return false
 
+## Which way the building at `c`, turned `bs`, `half` across, looks: at the
+## nearest street.
+func _front(c: Vector3, bs: Basis, half: Vector2) -> Vector3:
+	var to_street := Vector3.ZERO
+	var best_d := 1e9
+	if absf(c.x - centre.x) > HALF or absf(c.z - centre.y) > HALF:
+		# out past the arena's own streets: the face nearest a road
+		for f in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]:
+			var n_w: Vector3 = bs * f
+			var out_d: float = absf(f.x) * half.x + absf(f.z) * half.y + 6.0
+			var q: Vector3 = c + n_w * out_d
+			var rd: float = Sim.roads.road_distance(q.x, q.z) if Sim.roads != null else 1e9
+			if rd < best_d:
+				best_d = rd
+				to_street = n_w
+		return to_street
+	for line in [-128.0, 0.0, 128.0]:
+		var ddx: float = centre.x + line - c.x
+		var ddz: float = centre.y + line - c.z
+		if absf(ddx) < best_d:
+			best_d = absf(ddx)
+			to_street = Vector3(signf(ddx), 0, 0)
+		if absf(ddz) < best_d:
+			best_d = absf(ddz)
+			to_street = Vector3(0, 0, signf(ddz))
+	return to_street
+
 ## The doorways of the building being hollowed: [frame, middle, size] each,
 ## hung once its walls are up (`Door`).
 var door_frames: Array = []
@@ -1367,6 +1448,8 @@ func _hollow(id: int) -> void:
 		Vector3(half.x, over_h * 0.5, half.y), Obstacles.centre_of(id).y - g_lo,
 		over_h / float(maxi(1, roundi(over_h / STOREY))))
 	var office: bool = Facade.style_index(sty) == Facade.GLASS
+	var use: String = Furnish.use_at(half, c, 0)
+	var street_door: DoorLook = DoorLook.of(sty, false, use)
 	var top: float = g_hi + STOREY + 0.15 - g_lo      # into the block above
 	var sill: float = g_hi + 1.0 - g_lo
 	var lintel: float = g_hi + DOOR_H - g_lo
@@ -1381,28 +1464,7 @@ func _hollow(id: int) -> void:
 		parted = false
 	# Which face is the front: the one looking at the nearest street. The
 	# back and one side get a door as well; the other side has windows only.
-	var to_street := Vector3.ZERO
-	var best_d := 1e9
-	if absf(c.x - centre.x) > HALF or absf(c.z - centre.y) > HALF:
-		# out past the arena's own streets: the face nearest a road
-		for f2 in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]:
-			var n_w: Vector3 = bs * f2
-			var out_d: float = absf(f2.x) * half.x + absf(f2.z) * half.y + 6.0
-			var q2: Vector3 = c + n_w * out_d
-			var rd: float = Sim.roads.road_distance(q2.x, q2.z) if Sim.roads != null else 1e9
-			if rd < best_d:
-				best_d = rd
-				to_street = n_w
-		best_d = -1.0
-	for line in ([] if best_d < 0.0 else [-128.0, 0.0, 128.0]):
-		var ddx: float = centre.x + line - c.x
-		var ddz: float = centre.y + line - c.z
-		if absf(ddx) < best_d:
-			best_d = absf(ddx)
-			to_street = Vector3(signf(ddx), 0, 0)
-		if absf(ddz) < best_d:
-			best_d = absf(ddz)
-			to_street = Vector3(0, 0, signf(ddz))
+	var to_street: Vector3 = _front(c, bs, half)
 	var faces: Array = []
 	for f in [[true, -1.0], [true, 1.0], [false, -1.0], [false, 1.0]]:
 		# a face that runs along x looks out along z, and the other way about
@@ -1502,7 +1564,7 @@ func _hollow(id: int) -> void:
 					+ Vector3(0, DOOR_H, 0)
 				var dmid: Vector3 = a_l * float(cut[0]) + n_l * off \
 					+ Vector3(0, lintel - DOOR_H * 0.5, 0)
-				door_frames.append([Transform3D(bs, o), dmid, dsz.abs()])
+				door_frames.append([Transform3D(bs, o), dmid, dsz.abs(), street_door])
 		# and the wall over all of them, door and window alike
 		_storey_wall(st, o, bs, a_l, n_l * off, -run, run, lintel, top)
 	if parted:
@@ -1515,7 +1577,7 @@ func _hollow(id: int) -> void:
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, -p_run, p_run, lintel, top, PARTITION_T)
 		var p_n: Vector3 = Vector3(p_a.z, 0, p_a.x)
 		door_frames.append([Transform3D(bs, o), p_a * gap + Vector3(0, lintel - DOOR_H * 0.5, 0),
-			(p_a * DOOR_W + p_n * PARTITION_T + Vector3(0, DOOR_H, 0)).abs()])
+			(p_a * DOOR_W + p_n * PARTITION_T + Vector3(0, DOOR_H, 0)).abs(), DoorLook.of(sty, true, use)])
 	var mi := MeshKit.mi(MeshKit.finish(st, wall_mat), "GroundFloor")
 	add_child(mi)
 	mi.global_transform = Transform3D(bs, o)
@@ -1525,7 +1587,7 @@ func _hollow(id: int) -> void:
 		Glass.window(mi, Transform3D(bs, o), (pn[4] as Vector3) + (pn[3] as Vector3) * float(pn[0])
 			+ Vector3(0, float(pn[2]) + tall * 0.5, 0), pn[3], float(pn[1]), tall * 0.5, office)
 	for df in door_frames:
-		Door.hang(self, df[0], df[1], df[2])
+		Door.hang(self, df[0], df[1], df[2], df[3])
 	door_frames.clear()
 	var shell := BuildingShell.new()
 	shell.name = "Shell"
@@ -1574,7 +1636,7 @@ static func car_near(p: Vector3, reach: float) -> MeshInstance3D:
 	var best: MeshInstance3D = null
 	var bd := reach
 	for t in live:
-		if not is_instance_valid(t) or Vector2(p.x - t.centre.x, p.z - t.centre.y).length() > HALF + 20.0:
+		if not is_instance_valid(t) or Vector2(p.x - t.centre.x, p.z - t.centre.y).length() > t.own_r + 20.0:
 			continue
 		for i in range((t._cars as Array).size() - 1, -1, -1):
 			var mi: Variant = t._cars[i]
@@ -1669,7 +1731,6 @@ func _process(delta: float) -> void:
 	_gone_t = 0.5
 	var _pt := Sim.prof_at()
 	_fall_with_buildings()
-	_fall_crane(get_tree().current_scene)
 	_fall_props()
 	for i in range(_hollowed.size() - 1, -1, -1):
 		var h: Array = _hollowed[i]
@@ -1795,7 +1856,7 @@ func _fall_props() -> void:
 		m.global_transform = Transform3D(b.scaled(Vector3(1.04, PROP_HEAP, 1.04)), p)
 		Effects.dust(world, p + Vector3(0, 0.6, 0), 1.6)
 
-## Something built of tubes and boards (a scaffold, a crane) coming apart:
+## Something built of tubes and boards (a scaffold, a ladder) coming apart:
 ## each part of `parts` ([size, middle] in the frame of `mi`) is cut into
 ## lengths of at most `cut` metres and each length falls from where it was,
 ## thrown `out` (and the higher, the further), tumbling, and lies flat where
@@ -1857,20 +1918,19 @@ func _piece(world: Node, mat: Material, size: Vector3, at: Transform3D, vel: Vec
 	world.add_child(d)
 	d.global_transform = at
 
-## A small blast (a rocket, a grenade, a cannon shell) near the scaffolding
-## or the crane. Anything big enough to flatten a building already takes them
-## through the field (`Obstacles.batter`, `kill_near`); this is for what is
-## not. A scaffold is tubes and boards and goes at a stroke; the crane takes
-## `CRANE_HITS` of wear at the mast or the jib: three rockets (each is a blast
-## and a shell burst, two apiece), four 40 mm grenades.
-const CRANE_HITS := 5.0
+## A blast (a rocket, a grenade, a cannon shell, a bomb) near the scaffolding or
+## the crane. A scaffold is tubes and boards and goes at a stroke, and what is big
+## enough to flatten a building takes it through the field as well
+## (`Obstacles.batter`, `kill_near`). Of the crane it cuts what it reaches
+## (`SteelFrame`).
 static func rig_blast(at: Vector3, r: float) -> void:
+	SteelFrame.blast(at, r)
 	var by: PackedInt32Array = Obstacles.ids_by(at, r)
 	if by.is_empty():
 		return
 	for t in live:
 		if not is_instance_valid(t) \
-				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > HALF + 60.0:
+				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > t.own_r + 60.0:
 			continue
 		for sc in t.scaffolds:
 			if (sc as Array).size() < 11:
@@ -1878,14 +1938,6 @@ static func rig_blast(at: Vector3, r: float) -> void:
 			for k in range(int(sc[8]), int(sc[9])):
 				if by.has(t._boxes[k]) and _box_near(t._boxes[k], at, r):
 					Obstacles.remove(t._boxes[k])
-					break
-		if not t.crane.is_empty():
-			var c: Dictionary = t.crane
-			for id in c["boxes"]:
-				if by.has(int(id)) and _box_near(int(id), at, r):
-					c["wear"] = float(c["wear"]) + (1.0 if r >= 2.0 else 0.4)
-					if float(c["wear"]) >= CRANE_HITS:
-						Obstacles.remove(int(id))
 					break
 
 ## A blast against the town's buildings: every bay of wall it reaches goes
@@ -1963,6 +2015,7 @@ static func _put_due(id: int, at: Vector3, r: float, whole: bool, power := -1.0)
 static func _blast_unopened(at: Vector3, r: float, power := -1.0) -> void:
 	if r < 1.0 or Scenery.current == null or not is_instance_valid(Scenery.current):
 		return
+	WaySet.blast_far(at, r)
 	_due_fresh()
 	# (a block is filed by every cell it stands in, so its edge is enough)
 	for id in Obstacles.ids_in(Vector2(at.x - r, at.z - r), Vector2(at.x + r, at.z + r)):
@@ -2019,9 +2072,9 @@ static func serve_blasts(fight: StreetFight) -> void:
 		if not _shut.has(id):
 			var site_i := -1
 			var bd := INF
-			for i in sc.sites.size():
-				var d: float = (sc.sites[i]["c"] as Vector2).distance_to(Vector2(c.x, c.z))
-				if d < bd and d < float(sc.sites[i].get("r", HALF)) + OPEN_R:
+			for i in sc.places.size():
+				var d: float = (sc.places[i]["c"] as Vector2).distance_to(Vector2(c.x, c.z))
+				if d < bd and d < float(sc.places[i].get("r", HALF)) + OPEN_R:
 					bd = d
 					site_i = i
 			if site_i >= 0:
@@ -2092,129 +2145,43 @@ static func _box_near(id: int, p: Vector3, r: float) -> bool:
 static func _height_of(id: int) -> float:
 	return Obstacles.height_of(id)
 
-## The crane: {"mesh", "weight", "parts", "boxes", "along", "wear"}; empty with none.
+## The crane: {"mesh": it, "boxes": its mast's, then its jib's, "along": which way that points};
+## empty with none, and once it is down.
 var crane: Dictionary = {}
-
-## The crane comes down once its mast or its jib has gone out of the field:
-## the jib swings down and breaks up along the line it was pointing, the
-## mast folds and comes down in lengths of lattice round its foot, the
-## counterweight drops where it hung.
-func _fall_crane(world: Node) -> void:
-	if crane.is_empty():
-		return
-	var down := false
-	for id in crane["boxes"]:
-		down = down or Obstacles.gone(int(id))
-	if not down:
-		return
-	var c: Dictionary = crane
-	crane = {}
-	for id in c["boxes"]:
-		Obstacles.remove(int(id))
-	var along: Vector3 = c["along"]
-	var mv: Variant = c["mesh"]
-	# (pressed flat where it stood by something very large: left as it is)
-	if is_instance_valid(mv) and not (mv as Node).has_meta("flat"):
-		var mi: MeshInstance3D = mv
-		var o: Vector3 = mi.global_position
-		_take_apart(mi, c["mast"], along * 0.4, 3.0, world, 1.0, 0.85)
-		_take_apart(mi, c["jib"], along, 4.0, world, 2.2)
-		for k in 6:
-			Effects.dust(world, o + along * float(k) * 7.0 + Vector3(0, 1.0, 0), 4.0)
-		Sfx.play_at(world, "thump", o, 4.0, 0.5, 1500.0)
-		Sfx.play_at(world, "thump", o + along * 20.0, 2.0, 0.6, 1500.0)
-		mi.queue_free()
-	var cv: Variant = c["weight"]
-	if is_instance_valid(cv) and not (cv as Node).has_meta("flat"):
-		var cm: MeshInstance3D = cv
-		_take_apart(cm, c["weight_parts"], -along * 0.3, 1.3, world, 0.6)
-		cm.queue_free()
+## And it itself, standing or lying there.
+var steel: TowerCrane = null
 
 ## A building site: a tower crane you can climb and walk out along, and the
 ## stacks it was lifting. The mast is a wall like any other -- take hold of it
 ## and go up -- and from the top the jib is a road out over the rooftops.
 func _crane(cx: float, cz: float) -> void:
 	var o := Vector3(cx, _seat(cx, cz, 3.0), cz)
-	var h := 30.0
-	var yellow := PropSkin.mat(PropSkin.PAINT, Color(0.86, 0.66, 0.10), 0.6, 0.3)
-	var st := MeshKit.begin()
-	# what it comes apart into, [size, middle]: the mast and the jib
-	var mast: Array = []
-	var jibp: Array = []
-	# the mast: four legs and the lacing between them
-	for sx in [-1.0, 1.0]:
-		for sz in [-1.0, 1.0]:
-			MeshKit.box(st, Vector3(0.18, h + DEEP, 0.18), Vector3(sx, (h - DEEP) * 0.5, sz))
-			mast.append([Vector3(0.18, h, 0.18), Vector3(sx, h * 0.5, sz)])
-	var lvl := 1.5
-	while lvl < h:
-		for sx in [-1.0, 1.0]:
-			MeshKit.box(st, Vector3(0.08, 0.08, 2.0), Vector3(sx, lvl, 0))
-			MeshKit.box(st, Vector3(2.0, 0.08, 0.08), Vector3(0, lvl, sx))
-			mast.append([Vector3(0.08, 0.08, 2.0), Vector3(sx, lvl, 0)])
-			mast.append([Vector3(2.0, 0.08, 0.08), Vector3(0, lvl, sx)])
-		lvl += 1.5
-	# the concrete it stands on
-	MeshKit.box(st, Vector3(5.0, 0.5 + DEEP, 5.0), Vector3(0, 0.25 - DEEP * 0.5, 0))
-	_solid(o, Vector3(2.2, h, 2.2), 0.0)
-	var mast_id: int = _boxes[_boxes.size() - 1]
-	# the jib one way, the counterweight the other
-	var jib := 40.0
-	var back := 12.0
-	var along := Vector3(1, 0, 0) if absf(cx - centre.x) < absf(cz - centre.y) else Vector3(0, 0, 1)
-	# out over the middle of town, where there is something to look down at
-	var to_mid := Vector3(centre.x - cx, 0, centre.y - cz)
-	if along.dot(to_mid) < 0.0:
-		along = -along
-	var is_x: bool = absf(along.x) > 0.5
-	var mid_j: Vector3 = along * (jib - back) * 0.5
-	var size_j := Vector3(jib + back, 0.9, 1.5) if is_x else Vector3(1.5, 0.9, jib + back)
-	MeshKit.box(st, size_j, mid_j + Vector3(0, h - 0.45, 0))
-	jibp.append([size_j, mid_j + Vector3(0, h - 0.45, 0)])
-	# handrails, so it reads as somewhere you are meant to be able to walk
-	for sgn in [-1.0, 1.0]:
-		var rail := Vector3(jib + back, 0.06, 0.06) if is_x else Vector3(0.06, 0.06, jib + back)
-		var off := Vector3(0, 0, sgn * 0.72) if is_x else Vector3(sgn * 0.72, 0, 0)
-		MeshKit.box(st, rail, mid_j + off + Vector3(0, h + 1.0, 0))
-		jibp.append([rail, mid_j + off + Vector3(0, h + 1.0, 0)])
-	_solid(o + mid_j + Vector3(0, h - 0.9, 0), size_j, 0.0)
-	var jib_id: int = _boxes[_boxes.size() - 1]
-	# the tower head and the ties
-	MeshKit.box(st, Vector3(0.3, 6.0, 0.3), Vector3(0, h + 3.0, 0))
-	jibp.append([Vector3(0.3, 6.0, 0.3), Vector3(0, h + 3.0, 0)])
-	# the hook, hanging where the load was
-	MeshKit.box(st, Vector3(0.06, 14.0, 0.06), along * 24.0 + Vector3(0, h - 7.9, 0))
-	MeshKit.box(st, Vector3(0.5, 0.7, 0.5), along * 24.0 + Vector3(0, h - 15.0, 0))
-	jibp.append([Vector3(0.06, 14.0, 0.06), along * 24.0 + Vector3(0, h - 7.9, 0)])
-	jibp.append([Vector3(0.5, 0.7, 0.5), along * 24.0 + Vector3(0, h - 15.0, 0)])
-	var mi := MeshKit.mi(MeshKit.finish(st, yellow), "Crane")
-	add_child(mi)
-	mi.global_position = o
-	var cw := MeshKit.begin()
-	MeshKit.box(cw, Vector3(2.4, 2.2, 2.4), -along * (back - 1.6) + Vector3(0, h - 2.0, 0))
-	var cm := MeshKit.mi(MeshKit.finish(cw, PropSkin.mat(PropSkin.CONCRETE, Color(0.58, 0.58, 0.56), 0.95)), "Weight")
-	add_child(cm)
-	cm.global_position = o
-	# Breakable now, as the rest of the street is: the field brings it down
-	# (a mortar bomb, a bomb), and so do a few rockets (`rig_blast`).
-	Obstacles.set_breakable(mast_id, 0.0)
-	Obstacles.set_breakable(jib_id, 0.0)
-	crane = {"mesh": mi, "weight": cm, "mast": mast, "jib": jibp, "boxes": [mast_id, jib_id],
-		"along": along, "wear": 0.0,
-		"weight_parts": [[Vector3(2.4, 1.1, 1.2), -along * (back - 1.6) + Vector3(0, h - 2.5, -0.6)],
-			[Vector3(2.4, 1.1, 1.2), -along * (back - 1.6) + Vector3(0, h - 1.5, 0.6)]]}
+	var along: Vector3 = _jib_way(o)
+	steel = TowerCrane.put_up(self, o, along)
+	crane = {"mesh": steel, "boxes": steel.boxes(), "along": along}
+	# (its rungs are its own: they go with it)
+	ladders.append(steel.ladder)
+	stats["ladders"] = int(stats.get("ladders", 0)) + 1
 	# what it was lifting: containers two high, and pipe
 	var side := Vector3(-along.z, 0, along.x)
-	for k in 2:
-		var px: float = cx + side.x * (7.0 + k * 0.1) - along.x * 4.0
-		var pz: float = cz + side.z * (7.0 + k * 0.1) - along.z * 4.0
-		if k == 0:
-			_prop("container", px, pz, 0.0 if is_x else PI * 0.5)
+	var at: Vector3 = o + side * 7.0 - along * 4.0
+	_prop("container", at.x, at.z, 0.0 if absf(along.x) > 0.5 else PI * 0.5)
 	_prop("crates", cx - side.x * 6.0, cz - side.z * 6.0, 0.0)
-	# the ladder up the mast, on the side the jib does not overhang
-	_ladder(mast_id, o + Vector3(side.x, 0, side.z) * 5.0)
 	stats["cranes"] = int(stats.get("cranes", 0)) + 1
-	crane_at = o + Vector3(0, h, 0)
+	crane_at = o + Vector3(0, TowerCrane.H, 0)
+
+## Which way its jib goes: out over the middle of town, where there is something to look down
+## at; or where that would be through a tower, whichever way is clear.
+func _jib_way(o: Vector3) -> Vector3:
+	var to_mid := Vector3(centre.x - o.x, 0, centre.y - o.z)
+	var first := Vector3(1, 0, 0) if absf(to_mid.x) < absf(to_mid.z) else Vector3(0, 0, 1)
+	if first.dot(to_mid) < 0.0:
+		first = -first
+	for q in [0, 2, 1, 3]:
+		var way: Vector3 = first.rotated(Vector3.UP, float(q) * PI * 0.5).round()
+		if TowerCrane.fits(o, way):
+			return way
+	return first
 
 var crane_at := Vector3.INF
 ## The middle of every ruin, at its foot.
@@ -2222,7 +2189,8 @@ var ruins_at: Array = []
 ## [middle at the foot, along it, its length, out from the wall, height]
 var scaffolds: Array = []
 
-## Ladders: [foot, outward normal, structure id, top, mesh]. A ladder is a line up a
+## Ladders: [foot, outward normal, structure id, top, mesh]; none of the last for one
+## that is part of what it goes up (`TowerCrane`). A ladder is a line up a
 ## face that somebody has bolted rungs to; the man climbing it is on the same
 ## wall he would be without it, held to that line and going faster.
 var ladders: Array = []
@@ -2415,6 +2383,8 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 			# centred on a grid point, so the walls land on grid lines
 			var cx: float = centre.x + _snap(lx)
 			var cz: float = centre.y + _snap(lz)
+			if _in_road(cx, cz, RUIN_HALF + 0.5):
+				continue
 			if _room(cx, cz, 9.6, LOT_OVER):
 				empty.append(Vector2(cx, cz))
 			elif Obstacles.blocks(Vector3(cx, _ground(cx, cz) + 2.0, cz), 0.5) >= 0:
@@ -2490,7 +2460,9 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 	# one abandoned in the carriageway, a bus across a junction, stalls and
 	# street trees along the pavement, and garden walls of the local stone.
 	var kerb: Array = ["car", "car", "car", "car", "truck", "tree", "tree", "small", "stack"]
-	var road: Array = ["car", "car", "army", "truck", "wall", "stack"]
+	# (blocks of concrete across the road: it was a garden wall, and in Russia
+	# a length of somebody's fence)
+	var road: Array = ["car", "car", "army", "truck", "barrier", "stack"]
 	match faction:
 		"uk":
 			kerb.append_array(["hedge", "hedge", "small"])
@@ -2499,7 +2471,7 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 			kerb.append_array(["stall", "hedge", "small"])
 		"russia":
 			kerb.append_array(["panel", "panel", "small"])
-			road.append("panel")
+			road.append("barrier")
 		"china":
 			kerb.append_array(["stall", "stall", "small"])
 			road.append("bus")
@@ -2529,7 +2501,7 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 				else:
 					# left where it stopped
 					yaw += _rng.randf_range(-0.9, 0.9)
-					if kind in ["wall", "panel"]:
+					if kind == "barrier":
 						yaw = street_yaw + PI * 0.5
 				var px: float = centre.x + (s if along_x else line + lat)
 				var pz: float = centre.y + (line + lat if along_x else s)

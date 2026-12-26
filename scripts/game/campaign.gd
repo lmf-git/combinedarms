@@ -544,6 +544,7 @@ func win() -> void:
 		return
 	over = true
 	won = true
+	ServiceRecord.finish(true)
 	_record(index, elapsed, difficulty)
 	if is_instance_valid(world.cqb):
 		kills = maxi(kills, world.cqb.kills)
@@ -557,6 +558,7 @@ func fail(reason: String) -> void:
 		return
 	over = true
 	won = false
+	ServiceRecord.finish(false)
 	_reason = reason
 	Sim.report("MISSION FAILED — %s" % reason, Sim.Ev.BAD)
 	if is_instance_valid(hud):

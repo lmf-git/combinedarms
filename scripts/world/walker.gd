@@ -506,6 +506,22 @@ var hurt_from := Vector3.ZERO
 var chute := false
 const CHUTE_FALL := -6.0
 const CHUTE_DRIFT := 7.0
+## What it costs to meet something hard. On his feet it goes by how far he has come down: a storey is nothing,
+## two are half of him and three are the end. Against a wall it is the whole of him that meets it, and it goes by
+## how fast: under a canopy held back on its brakes nothing, left to fly by itself half of him, and run on at
+## full tilt he is dead. (It took six storeys to kill anybody, and he slid down whatever he flew into
+## without a scratch.)
+const DROP_SAFE := 3.4
+const DROP_DEAD := 9.0
+const KNOCK_SAFE := 3.5
+const KNOCK_DEAD := 9.0
+## As fast as he can be carried along the ground, or at a wall he has jumped at, and still have his feet and his hands
+## out in front of him.
+const CARRIED := 11.0
+## What a canopy left to itself comes down at (some 17 m/s, what with his weight on it) he can land with. Run on, or
+## in a hard turn, it is more, and every metre a second more than this costs him `HARD`.
+const SOFT_LANDING := 18.0
+const HARD := 12.0
 var _canopy: MeshInstance3D = null
 var _chute_turn := 0.0
 var _chute_sink := -6.0
@@ -583,6 +599,37 @@ func rearm() -> void:
 	spare = int(_spare[kit_idx])
 	reloading = 0.0
 
+## The next thing that he is short of, out of a box of ammunition (`Charge`): a magazine for what
+## is in his hands, then for the rest of what he carries, and then what he throws and what he
+## puts down. How long he waits for another; 0 when he has all that he can carry.
+func top_up() -> float:
+	_rounds[kit_idx] = ammo
+	_spare[kit_idx] = spare
+	for i: int in [kit_idx] + slots:
+		var g: Dictionary = spec_of(i)
+		var shells: bool = g.get("shells", false)
+		var full: int = int(g["spare"]) * (1 if shells else int(g["mag"]))
+		if int(_spare[i]) >= full:
+			continue
+		_spare[i] = mini(int(_spare[i]) + (6 if shells else maxi(int(g["mag"]), 1)), full)
+		spare = int(_spare[kit_idx])
+		Sfx.play_ui(get_tree().current_scene, "mag_in", -10.0)
+		return 9.0 if g.has("launcher") else 2.2
+	if grenades < 2:
+		grenades += 1
+	elif lobs < int(Grenade.CARRY.get(lob, 2)):
+		lobs += 1
+	elif equip == "repair" and equip_n < 100:
+		equip_n = mini(equip_n + 25, 100)
+	elif equip == "quad" and equip_n <= 0 and quad == null:
+		equip_n = 100
+	elif not equip in Charge.KITS and equip != "quad" and equip_n < int(Charge.CARRY.get(equip, 2)):
+		equip_n += 1
+	else:
+		return 0.0
+	Sfx.play_ui(get_tree().current_scene, "cloth", -10.0)
+	return 7.0
+
 func _take_up(i: int, noisy := true) -> void:
 	arms._pack_tube()
 	kit_idx = i
@@ -634,8 +681,7 @@ func _tick_seat(delta: float) -> void:
 	if _seat_t > 0.0:
 		return
 	_seat_t = -1.0
-	set_chute(true)
-	Sim.report("canopy", Sim.Ev.GOOD)
+	_canopy_out()
 	if not is_instance_valid(_seat):
 		return
 	# let go of, and down from under him on its own
@@ -644,6 +690,105 @@ func _tick_seat(delta: float) -> void:
 	AirframeDebris.throw(get_tree().current_scene, _seat, xf, global_position + Vector3.UP * 3.0, vel,
 		Vector3(randf_range(-2.0, 2.0), 0.0, randf_range(-2.0, 2.0)), 5.0, false)
 	_seat = null
+
+## A drop of `metres` on to his feet, in points of health. The AI's men go by it as well.
+static func fall_hurts(metres: float) -> float:
+	return maxf(metres - DROP_SAFE, 0.0) / (DROP_DEAD - DROP_SAFE) * 100.0
+
+## And being carried into something at `speed`.
+static func knock_hurts(speed: float) -> float:
+	return maxf(speed - KNOCK_SAFE, 0.0) / (KNOCK_DEAD - KNOCK_SAFE) * 100.0
+
+## Hurt by his own weight, and by nobody else: `how` is what the kill feed calls it. A vest is no help with that.
+func _smashed(amount: float, how: String) -> void:
+	Sfx.play_at(get_tree().current_scene, "thump", global_position,
+		lerpf(-12.0, -1.0, clampf(amount / 80.0, 0.0, 1.0)), 1.25)
+	var vest: float = armour
+	armour = 0.0
+	var was: String = KillFeed.cause
+	KillFeed.cause = how
+	take_hit(amount, self)
+	KillFeed.cause = was
+	armour = vest
+
+## Slow enough yet to catch hold of something on the way down.
+func _can_catch() -> bool:
+	return vel.y * vel.y < 2.0 * GRAV * DROP_SAFE
+
+## In the way of him in the air, from `was`: the face of `id` that he meets. Something no higher than his shins he only
+## catches his feet on.
+func _met(id: int, was: Vector3) -> void:
+	if id < 0 or Vector2(vel.x, vel.z).length() < KNOCK_SAFE:
+		return
+	var way: Vector3 = Obstacles.face_of(id, was)["n"]
+	way.y = 0.0
+	if way.length() < 0.5:
+		return
+	var to: Vector3 = global_position
+	global_position = Vector3(was.x, to.y, was.z)
+	_runs_into(way.normalized(), clampf((Obstacles.top_of(id) - was.y) / 1.2, 0.3, 1.0))
+	if not dead:
+		global_position = to
+
+## Carried into something: under a canopy, in the seat, or thrown. What counts is as much of his speed as goes into
+## it, `way` being where its face looks, and that much of it he has lost. `much` is how much of him it meets.
+func _runs_into(way: Vector3, much := 1.0) -> void:
+	var into: float = -(vel.x * way.x + vel.z * way.z)
+	if into < (KNOCK_SAFE if chute else CARRIED):
+		return
+	vel.x += way.x * into
+	vel.z += way.z * into
+	_smashed(knock_hurts(into) * much, "crash")
+
+## He meets what is under him, `along` being what he was doing over the ground. Under a canopy it goes by what it was
+## sinking at, and on a hillside that faces him by the flying as well.
+func _comes_down(along: float) -> void:
+	var here: Vector3 = global_position
+	var into: float = -_fall_peak
+	var hurt := 0.0
+	if chute:
+		into = -vel.y
+		hurt = maxf(into - SOFT_LANDING, 0.0) * HARD
+		if absf(here.y - Sim.height_at(here.x, here.z)) < 0.6:
+			var up: Vector3 = Sim.normal_at(here.x, here.z)
+			hurt += knock_hurts(-(vel.x * up.x + vel.z * up.z))
+	else:
+		hurt = fall_hurts(into * into / (2.0 * GRAV))
+	hurt += maxf(along - CARRIED, 0.0) * 4.0
+	if hurt > 0.0:
+		_smashed(hurt, "fall")
+	elif into > 3.0:
+		Sfx.play_at(get_tree().current_scene, "land", here,
+			clampf(-16.0 + into * 1.2, -16.0, -4.0), randf_range(0.9, 1.1), 50.0)
+		_recoil -= 0.03
+	if chute and not dead:
+		set_chute(false)
+		if hurt < 1.0:
+			Sim.report("down safe — canopy cut", Sim.Ev.GOOD)
+		else:
+			Sim.report("down hard — canopy cut", Sim.Ev.BAD)
+
+func _canopy_out() -> void:
+	set_chute(true)
+	Sim.report("canopy — %s brakes it. Hit nothing at full tilt" % Sim.keys.label(&"pitch_up", "S"), Sim.Ev.GOOD)
+
+## Nobody under it any more: it comes down after him and folds up on itself. (It hung in the sky where he had been.)
+func _canopy_loose() -> void:
+	set_chute(false)
+	if _canopy == null or get_parent() == null:
+		return
+	var c := MeshInstance3D.new()
+	c.mesh = canopy()
+	c.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	get_parent().add_child(c)
+	c.global_transform = _canopy.global_transform
+	var under: float = Firearm.floor_for(global_position)
+	var takes: float = clampf((c.global_position.y - under) / 5.0, 0.8, 14.0)
+	var t := c.create_tween()
+	t.tween_property(c, "global_position:y", under + 0.15, takes)
+	t.parallel().tween_property(c, "scale", Vector3(1.1, 0.14, 1.1), minf(takes, 2.2))
+	t.tween_interval(6.0)
+	t.tween_callback(Effects.over.bind(c))
 
 ## Put the canopy up or cut it away. The mesh is made the first time it is
 ## needed, so a pilot who never ejects never carries one.
@@ -1058,9 +1203,15 @@ func _tick_away(delta: float) -> void:
 
 func _tick_walk_p(delta: float) -> void:
 	if not cam.current or dead:
-		if not dead:
+		if flying():
+			_tick_flying(delta)
+		elif not dead:
 			_tick_away(delta)
 		return
+	if _stood >= 0:
+		# his own eyes again: the way he stood before he took to the sticks
+		stance = _stood
+		_stood = -1
 	if frame != null:
 		if not is_instance_valid(frame):
 			frame = null
@@ -1089,8 +1240,7 @@ func _tick_walk_p(delta: float) -> void:
 			Sim.height_at(global_position.x, global_position.z), Sim.sea_at(global_position.x, global_position.z))
 		if agl2 <= _chute_at or agl2 < 60.0:
 			_chute_at = -1.0
-			set_chute(true)
-			Sim.report("canopy", Sim.Ev.GOOD)
+			_canopy_out()
 	if Sim.tapped(&"camera"):
 		third = not third
 	if Sim.tapped(&"bay"):
@@ -1258,13 +1408,17 @@ func _tick_walk_p(delta: float) -> void:
 			var out: Vector3 = (Obstacles.face_of(held_by, was)["n"] as Vector3)
 			global_position = Vector3(was.x, global_position.y, was.z) + out * delta * 1.5
 	elif Obstacles.blocks(global_position, BODY_R) >= 0:
+		if not on_floor:
+			_met(Obstacles.blocks(global_position, BODY_R), was)
+			if dead:
+				return
 		global_position = _slide_past(was, global_position)
 		# flat out into something waist high: he does not stop and think
 		if (_sprint or _slide > 0.0) and on_floor and wish.dot(fwd) > 0.5 \
 				and climb._begin_traverse(fwd, true):
 			return
-		# and jumped at a wall, he catches it
-		if not on_floor and Sim.held(&"jump") and wish.dot(fwd) > 0.3 and not chute \
+		# and jumped at a wall, he catches it: from no further up than he could have landed from on his feet
+		if not on_floor and _can_catch() and Sim.held(&"jump") and wish.dot(fwd) > 0.3 and not chute \
 				and climb._begin_traverse(fwd, false):
 			return
 	# A bridge's deck, where it comes down low enough to walk into or jump up
@@ -1279,6 +1433,10 @@ func _tick_walk_p(delta: float) -> void:
 			global_position = dz
 		else:
 			global_position = was
+			if not on_floor and Vector2(vel.x, vel.z).length() > KNOCK_SAFE:
+				_runs_into(-Vector3(vel.x, 0.0, vel.z).normalized())
+				if dead:
+					return
 			# a head against the girder stops the jump
 			vel.y = minf(vel.y, 0.0)
 
@@ -1306,17 +1464,8 @@ func _tick_walk_p(delta: float) -> void:
 		_fall_peak = 0.0
 	elif global_position.y <= ground:
 		global_position.y = ground
-		if not on_floor and _fall_peak < -13.0 and not chute:
-			var hurt: float = (-_fall_peak - 13.0) * 7.5
-			take_hit(hurt)
-			Sfx.play_at(get_tree().current_scene, "thump", global_position, -10.0, 1.4)
-		elif not on_floor and _fall_peak < -3.0:
-			Sfx.play_at(get_tree().current_scene, "land", global_position,
-				clampf(-16.0 - _fall_peak * 1.2, -16.0, -4.0), randf_range(0.9, 1.1), 50.0)
-			_recoil -= 0.03
-		if chute:
-			set_chute(false)
-			Sim.report("down safe — canopy cut", Sim.Ev.GOOD)
+		if not on_floor or chute:
+			_comes_down(flat.length())
 		vel.y = 0.0
 		on_floor = true
 		_fall_peak = 0.0
@@ -1383,6 +1532,41 @@ var _ride_face := 0.0
 ## reach of getting on, for the prompt.
 var post: GunPost = null
 var _post_near: GunPost = null
+## The drone he has up, if he has (`Quadcopter`).
+var quad: Quadcopter = null:
+	get:
+		return quad if is_instance_valid(quad) and quad.alive else null
+## One of theirs can see him from where it is, for so much longer.
+var watched := 0.0
+
+## His eyes are the drone's.
+func flying() -> bool:
+	return quad != null and quad.looking
+
+## It is back in his hands, with so much of its battery left. It fills up again in his pack.
+func drone_back(share: float) -> void:
+	quad = null
+	if equip == "quad":
+		equip_n = clampi(roundi(share * 100.0), 1, 100)
+
+## Down on a knee where he put it up from, his weapon low and his hands on the sticks, and nothing
+## that is pressed is for him; until he is hit, or the floor goes from under him.
+var _stood := -1
+func _tick_flying(delta: float) -> void:
+	if _stood < 0:
+		_stood = stance
+	vel = Vector3.ZERO
+	stance = maxi(stance, 1)
+	prone = stance == 2
+	crouching = true
+	_sprint = false
+	binos = false
+	hold_ads = false
+	ads_latched = false
+	arms._settle(delta)
+	_animate(delta, Vector3.ZERO, true)
+	if global_position.y - Firearm.floor_for(global_position + Vector3(0.0, 0.3, 0.0)) > 0.6:
+		quad.give_back()
 ## 0 to 1: down onto its sights, on the right button.
 var _post_zoom := 0.0
 
@@ -1830,6 +2014,7 @@ func _rest_up(delta: float, g: Dictionary, moving: bool) -> void:
 func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	var g: Dictionary = gun_spec()
 	var moving := flat.length() > 0.4
+	var elsewhere: bool = flying()
 	# Down the sights while the button is held, and never while reloading or
 	# sprinting -- both of which take the weapon off the shoulder.
 	# A muzzle that would be inside a wall is not pointed at it: the weapon
@@ -1858,7 +2043,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		ads_latched = not ads_latched
 	if _sprint or chute or dead:
 		ads_latched = false
-	var want_ads: float = 1.0 if ((Sim.held(&"ads") or hold_ads or ads_latched)
+	var want_ads: float = 1.0 if ((Sim.held(&"ads") or hold_ads or ads_latched) and not elsewhere
 		and reloading <= 0.0 and not _sprint and not chute and _block < 0.3) else 0.0
 	if binos and (want_ads > 0.0 or _sprint or chute or reloading > 0.0 or _trav != ""
 			or _throw_t >= 0.0 or _melee_t >= 0.0):
@@ -1871,7 +2056,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	_kept = move_toward(_kept, 1.0 if keeps else 0.0, delta * 6.0)
 	# Leaning out round a corner. Q and E are the rudder in a cockpit and
 	# nothing at all on the ground.
-	var want_lean: float = 0.0 if (_sprint or not on_floor or prone) else \
+	var want_lean: float = 0.0 if (_sprint or not on_floor or prone or elsewhere) else \
 		Sim.strength(&"yaw_right") - Sim.strength(&"yaw_left")
 	# and out round the end of the wall he is in cover against, on the sights
 	want_lean += cover.lean()
@@ -1912,7 +2097,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	# the weapon follows the whole of the climb the view takes, or the sights
 	# sit below the crosshair while it settles
 	body.in_pitch = pitch + _recoil
-	body.in_ready = 0.0 if (_sprint and moving) or chute or _grab_t >= 0.0 else 1.0
+	body.in_ready = 0.0 if (_sprint and moving) or chute or _grab_t >= 0.0 or elsewhere else 1.0
 	body.in_ads = _ads
 	body.in_lean = _lean if not chute else _chute_turn
 	body.in_sway = sway
@@ -1929,6 +2114,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.in_spent = bool(g.get("warhead", false) or g.get("bow", false)) and ammo <= 0
 	body.in_pump = _pump_t
 	body.in_rounds = ammo
+	body.in_take = mini(maxi(int(g["mag"]) - ammo, 0), spare)
 	body.squeezing = _trigger_was and reloading <= 0.0
 	if _trav == "":
 		if _grab_t >= 0.0:
@@ -2140,6 +2326,11 @@ func head_at() -> Vector3:
 func is_alive() -> bool:
 	return not dead
 
+## Has he any equipment left in hand, or C4 out that waits for him to set it off?
+func has_equipment() -> bool:
+	return is_alive() and (equip_n > 0 or quad != null or Charge.out_of(get_tree(), self).any(
+		func(c: Charge) -> bool: return c.kind == "c4"))
+
 ## Rifle rounds ask this instead of `hit_radius`: a body and a head, not a ball
 ## at the ankles.
 func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
@@ -2194,6 +2385,11 @@ func _knocked(push: Vector3, at_h: float, force: float, shove: float) -> void:
 	if flat.length() > 0.01 and not sheltered:
 		vel += flat.normalized() * shove
 
+## The ground jumps under him: something very big has come down near by.
+func shaken(hard: float) -> void:
+	if not dead and hard > 0.0:
+		_jolt_v += Vector3(randf_range(-1.0, 1.0), randf_range(-0.4, 0.4), randf_range(-0.8, 0.8)) * hard
+
 ## Stabbed: thrown by it, and the wound (`Melee.strike`).
 func melee_hit(push: Vector3, amount: float, from: Node) -> void:
 	if dead or sheltered:
@@ -2241,13 +2437,17 @@ func take_hit(amount: float, from: Node = null) -> void:
 	amount = _through_armour(amount)
 	health -= amount
 	_last_amount = amount
+	if flying():
+		quad.give_back()
 	if amount >= 120.0:
 		_last_head = false
 	_since_hit = 0.0
-	if from != null and is_instance_valid(from) and from is Node3D and from != self:
+	if from != null and is_instance_valid(from):
+		# (himself, for what is his own doing: whoever shot him a minute ago had it put down to him)
 		last_attacker = from
-		hurt_from = (from as Node3D).global_position
-		hurt_t = 1.1
+		if from != self and from is Node3D:
+			hurt_from = (from as Node3D).global_position
+			hurt_t = 1.1
 	if amount > 2.0 and is_inside_tree():
 		Sfx.play_ui(get_tree().current_scene, "hurt", -5.0, randf_range(0.9, 1.1))
 		_recoil += randf_range(0.01, 0.025)
@@ -2259,13 +2459,17 @@ func take_hit(amount: float, from: Node = null) -> void:
 
 func _go_ragdoll(v: Vector3) -> void:
 	dead = true
+	if chute:
+		_canopy_loose()
 	arms._pack_tube()
 	leave_post()
 	# The same as anybody else: what killed him decides what is left.
 	var from_dir := Vector3.ZERO
 	if is_instance_valid(last_attacker) and last_attacker is Node3D and last_attacker != self:
 		from_dir = (global_position - (last_attacker as Node3D).global_position).normalized()
-	Ragdoll.fall(get_parent(), global_transform, Vector3(v.x, 0.0, v.z), Pilot.SUIT, Pilot.HELMET,
+	# (nobody looks out of him any more: he falls with his head on, and what is in him)
+	body.set_head_visible(true)
+	Ragdoll.fall(get_parent(), global_transform, v, Pilot.SUIT, Pilot.HELMET,
 		_last_amount, _last_head, _last_low, from_dir, 26.0, body, _last_shot)
 	body.visible = false
 	# and he sees it: the view goes out over the shoulder as he goes down

@@ -1,15 +1,11 @@
 class_name NapalmStrike
-extends Node3D
+extends CalledIn
 ## The WHITE PHOSPHORUS / NAPALM streak: canisters along a line on the map,
 ## and then a strip of ground on fire for most of half a minute -- burning
 ## anyone in it, whichever side, and choking the street with smoke.
 
 var from := Vector3.ZERO
 var to := Vector3.ZERO
-## Only the look of it: see `Killstreaks.call_picture`.
-var picture := false
-## Who called it, for the kill feed and the credit.
-var owner_node: Node = null
 ## What the kill feed puts a death in it down to ("wp" for the strike), or ""
 ## for whatever the man who lit it is holding.
 var why := ""
@@ -45,7 +41,27 @@ static var _lights_up := 0
 const LIGHTS_MAX := 6
 var _has_light := false
 
+## Every one of them that has caught.
+static var lit: Array[NapalmStrike] = []
+
+## The middle of the fire that `p` is in, or within `pad` of, and the nearest if there are
+## several; INF if there is none: for whoever wants to get out of it (`Soldier`).
+static func near(p: Vector3, pad := 0.0) -> Vector3:
+	var best := Vector3.INF
+	var bd := INF
+	for f in lit:
+		if f._t - f.delay >= f.burn:
+			continue
+		for c: Array in f._cells:
+			var at: Vector3 = c[0]
+			var d: float = Vector2(p.x - at.x, p.z - at.z).length()
+			if d < minf(bd, f.cell_r + pad) and absf(p.y - at.y) < 3.0:
+				bd = d
+				best = at
+	return best
+
 func _exit_tree() -> void:
+	lit.erase(self)
 	if _has_light:
 		_has_light = false
 		_lights_up -= 1
@@ -97,6 +113,7 @@ func _process(delta: float) -> void:
 		queue_free()
 
 func _ignite() -> void:
+	lit.append(self)
 	var world := get_tree().current_scene
 	if pool:
 		_light(from + Vector3(0.0, 1.2, 0.0), 9.0)
@@ -133,9 +150,11 @@ func _ignite() -> void:
 	mid.y = Sim.height_at(mid.x, mid.z)
 	# the burst as it catches: once for the strike, not once a fire
 	var was_m: bool = Effects.mute_blast
+	var was_by: Array = Effects.burst_by(owner_node, team)
 	Effects.mute_blast = was_m or picture
 	Effects.explosion(world, mid + Vector3(0, 0.5, 0), 3.0, false)
 	Effects.mute_blast = was_m
+	Effects.burst_over(was_by)
 	_light(mid + Vector3(0, 2.0, 0), 18.0 + run * 0.5)
 	for i in n + 1:
 		var on: Vector3 = from.lerp(to, float(i) / float(maxi(n, 1)))
@@ -154,7 +173,8 @@ func _ignite() -> void:
 	_smoke.to = to
 	_smoke.delay = 0.5
 	world.add_child(_smoke)
-	Sim.report("the strip is burning", Sim.Ev.GOOD)
+	if team == 0 and not picture:
+		Sim.report("the strip is burning", Sim.Ev.GOOD)
 
 var _lamp: OmniLight3D = null
 

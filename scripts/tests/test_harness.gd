@@ -79,6 +79,10 @@ func _arm_watchdog() -> void:
 	# and not a sound out of it, unless it is asked to be heard: `--loud`
 	Sim.hushed = not OS.get_cmdline_user_args().has("--loud")
 	Sim.apply_audio()
+	# nor anything over the town that the test has not sent for itself
+	CqbMatch.ai_streaks = false
+	# and a survivor of its own, not the one the player left on the road somewhere
+	SurvivalSave.kept = false
 	# after the rest of the arguments, so --watchdog= anywhere on the line counts
 	_start_watchdog.call_deferred()
 
@@ -389,6 +393,12 @@ func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_mark_test()
 	infantry_tests.tick_points_test()
 	infantry_tests.tick_ai_test()
+	infantry_tests.tick_equip_test()
+	infantry_tests.tick_harm_test()
+	infantry_tests.tick_kit_test()
+	infantry_tests.tick_quad_test()
+	infantry_tests.tick_record_test()
+	infantry_tests.tick_flare_test()
 	infantry_tests.tick_lob_test()
 	infantry_tests.tick_javelin_test()
 	infantry_tests.tick_knife_test()
@@ -463,6 +473,7 @@ func tick_after_street(delta: float) -> void:
 	town_ground_tests.tick_bridge_fall()
 	town_ground_tests.tick_nav_test()
 	town_ground_tests.tick_far_blast()
+	town_ground_tests.tick_way_test()
 	town_ground_tests.tick_nav_drive()
 	town_ground_tests.tick_nav_fly()
 	town_ground_tests.tick_crane_probe()

@@ -153,9 +153,11 @@ func _fly(delta: float) -> void:
 		var n: Variant = Sim.hit_nodes[i]
 		if not is_instance_valid(n) or n == shooter:
 			continue
-		if n.has_method("is_alive") and not n.is_alive():
+		if not Sim.still_there(n):
 			continue
-		if _flown < arm_dist and Sim.hit_team[i] == team:
+		# (and one laid straight at its mark goes by its own side, as any other round does: it
+		# went off on whatever of theirs it passed within ten metres of)
+		if (direct or _flown < arm_dist) and Sim.hit_team[i] == team:
 			continue
 		var np: Vector3 = n.global_position
 		if Geometry3D.get_closest_point_to_segment(np, from, to).distance_to(np) < rad[i] + fuse:
@@ -237,6 +239,7 @@ func _burst(at: Vector3) -> void:
 		return
 	# (the player is in the list below)
 	var was_sp: bool = Effects.spare_player
+	var was_by: Array = Effects.burst_by(shooter, team)
 	Effects.spare_player = true
 	Effects.explosion(get_tree().current_scene, at, blast, true, true, _breach())
 	# The fireball is not what a shell kills men with. A soldier is not in
@@ -248,6 +251,7 @@ func _burst(at: Vector3) -> void:
 	if frag > 0.0:
 		Effects._blast_infantry(get_tree().current_scene, at, frag)
 	Effects.spare_player = was_sp
+	Effects.burst_over(was_by)
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or n == shooter:
 			continue

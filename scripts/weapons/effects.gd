@@ -260,6 +260,7 @@ static func emp_shell() -> Mesh:
 		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mat.albedo_color = Color(0.55, 0.75, 1.0, 0.85)
+		mat.render_priority = Puffs.OVER
 		sm.material = mat
 		return sm)
 
@@ -757,7 +758,9 @@ static func blood_pool(world: Node, at: Vector3, size := 1.0) -> void:
 	var p := Pool.new()
 	p.size = size
 	world.add_child(p)
-	p.global_position = Vector3(at.x, Sim.height_at(at.x, at.z) + 0.03, at.z)
+	# (on the floor he is lying on. It was on the ground, four storeys under him)
+	p.global_position = Vector3(at.x, maxf(Sim.height_under(at.x, at.y, at.z), Obstacles.floor_under(at.x, at.z, at.y)) + 0.03,
+		at.z)
 
 static var pool_mesh: CylinderMesh = null
 
@@ -821,20 +824,22 @@ static func gore_burst(world: Node, at: Vector3, dir: Vector3, bits := 5, speed 
 			bit.tree_exited.connect(func() -> void: Effects._gore_live -= 1)
 	spray(world, at, dir, 10 + bits * 2, 1.2)
 
-## Nothing left to fall down: what a shell, a grenade or a tank track leaves.
-static func gib(world: Node, at: Vector3, vel: Vector3, suit: Color) -> void:
+## Nothing left to fall down: what a shell, a grenade or a tank track leaves. Without
+## `parts` only the blood of it: what is left of him himself flies (`Ragdoll._in_pieces`).
+static func gib(world: Node, at: Vector3, vel: Vector3, suit: Color, parts_too := true) -> void:
 	if world == null or not world.is_inside_tree():
 		return
 	var mid := at + Vector3(0, 1.0, 0)
-	var parts := [[Vector3(0.26, 0.28, 0.27), suit.darkened(0.3)], [Vector3(0.12, 0.50, 0.12), suit],
-		[Vector3(0.12, 0.50, 0.12), suit], [Vector3(0.16, 0.42, 0.16), suit],
-		[Vector3(0.16, 0.42, 0.16), suit], [Vector3(0.36, 0.30, 0.22), Color(0.45, 0.05, 0.04)],
-		[Vector3(0.14, 0.09, 0.28), Color(0.12, 0.12, 0.13)], [Vector3(0.20, 0.16, 0.16), Color(0.5, 0.06, 0.05)],
-		[Vector3(0.18, 0.12, 0.12), Color(0.55, 0.08, 0.06)], [Vector3(0.10, 0.10, 0.10), Color(0.6, 0.1, 0.08)]]
+	var meat := Color(0.42, 0.03, 0.03)
+	var parts := [[Vector3(0.17, 0.12, 0.15), meat], [Vector3(0.13, 0.10, 0.12), meat], [Vector3(0.10, 0.08, 0.10), meat]]
+	if parts_too:
+		parts.append_array([[Vector3(0.26, 0.28, 0.27), suit.darkened(0.3)], [Vector3(0.12, 0.50, 0.12), suit],
+			[Vector3(0.12, 0.50, 0.12), suit], [Vector3(0.16, 0.42, 0.16), suit], [Vector3(0.16, 0.42, 0.16), suit],
+			[Vector3(0.36, 0.30, 0.22), meat], [Vector3(0.14, 0.09, 0.28), Color(0.12, 0.12, 0.13)]])
 	for p in parts:
 		var v: Vector3 = vel * 0.5 + Vector3(randf_range(-5, 5), randf_range(2.5, 8.0), randf_range(-5, 5))
 		chunk(world, mid + Vector3(randf_range(-0.3, 0.3), randf_range(-0.5, 0.5), randf_range(-0.3, 0.3)),
-			v, p[0], p[1], 40.0)
+			v, p[0], p[1], 40.0, p[1] == meat)
 	gore_burst(world, mid, Vector3.UP, 10, 6.0)
 	for k in 3:
 		blood_pool(world, at + Vector3(randf_range(-1.2, 1.2), 0, randf_range(-1.2, 1.2)),
@@ -911,6 +916,7 @@ class Spray extends Node3D:
 			# from outside only: a camera inside it sees nothing of it
 			mm.cull_mode = BaseMaterial3D.CULL_BACK
 			mm.albedo_color = _mist_col
+			mm.render_priority = Puffs.OVER
 			_mist_mat = mm
 		_mm = MultiMesh.new()
 		_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1047,10 +1053,34 @@ static var credit: Node = null:
 	get:
 		return credit if is_instance_valid(credit) else null
 static var spare_team := -1
+## Whose own it is that is going off, where somebody has put his name to it (`burst_by`): the rest of his side may be
+## spared it, he is not. (Not `credit`: in a mission that is the player for whatever is nobody's.)
+static var own: Node = null:
+	get:
+		return own if is_instance_valid(own) else null
+## In a fight on foot what goes off does nothing to the men of whoever set it off; with armour
+## about a shell is a shell, whoever's it is. The match says which (`Killstreaks.support`).
+static var takes_sides := false
 static var mute_blast := false
 ## A weapon that has its own sums for the player on foot, or a set piece he is
 ## only to watch: the blast itself leaves him alone.
 static var spare_player := false
+
+## For as long as something of `who`'s, or of nobody's, is going off: he answers for whoever it
+## kills, and where it matters his side (`side`) is spared -- `always`, for what one man carries. What
+## this gives back is handed to `burst_over` when it has.
+static func burst_by(who: Variant, side: int, always := false) -> Array:
+	var was := [credit, spare_team, own]
+	credit = who if is_instance_valid(who) else null
+	own = credit
+	if takes_sides or always:
+		spare_team = side
+	return was
+
+static func burst_over(was: Array) -> void:
+	credit = was[0] if is_instance_valid(was[0]) else null
+	spare_team = was[1]
+	own = was[2] if is_instance_valid(was[2]) else null
 
 ## Everyone on foot: the men, and the player, who is on the radar's list and
 ## not on theirs. A blast that asked only for "infantry" -- a tanker going up,
@@ -1067,11 +1097,15 @@ static func on_foot(tree: SceneTree) -> Array:
 static var boom_k := 1.0
 
 static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
-	if mute_blast or world == null or not world.is_inside_tree():
+	if world == null or not world.is_inside_tree():
+		return
+	# The dead are thrown as well as the living: first, so that whoever is about to be
+	# killed by it finds what threw him. Every machine has its own of them, and throws
+	# them whoever's blast it is.
+	Ragdoll.blast(pos, r * 1.7)
+	if mute_blast:
 		return
 	# a blast nobody has named is a blast
-	# the dead are thrown as well as the living
-	Ragdoll.blast(pos, r * 1.7)
 	var was_cause: String = KillFeed.cause
 	if was_cause == "":
 		KillFeed.cause = "explosion"
@@ -1083,7 +1117,13 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 		# meant for: a blast spared to a side still shoves its men
 		if d < r * 1.7 and n.has_method("blast_push"):
 			n.blast_push(pos, 1.0 - d / (r * 1.7))
-		if spare_team >= 0 and (("team" in n and n.team == spare_team) \
+		if n == own:
+			# his own does not know him from anybody else. (He may stand behind what is left of a wall while
+			# it goes: a door is not blown in from across the street.)
+			var chest: Vector3 = (n as Node3D).global_position + Vector3(0, 1.0, 0)
+			if d < r and Obstacles.segment(pos.move_toward(chest, 0.5), chest) < 1.0:
+				continue
+		elif spare_team >= 0 and (("team" in n and n.team == spare_team) \
 				or (n.is_in_group("walkers") and int(n.get("side")) == spare_team)):
 			continue
 		if d < r:
@@ -1185,7 +1225,8 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	if dmg > 0.0 and world.is_inside_tree():
 		var rv: float = 2.4 * scale
 		for n in world.get_tree().get_nodes_in_group("hittable"):
-			if not is_instance_valid(n) or n == shooter or not (n is Node3D) \
+			# (what he fired it from is left alone; he himself, on his feet, is not)
+			if not is_instance_valid(n) or (n == shooter and not n is Walker) or not (n is Node3D) \
 					or n.is_in_group("infantry") or not n.has_method("take_hit"):
 				continue
 			if team >= 0 and ("team" in n) and int(n.team) == team:
@@ -2076,6 +2117,10 @@ class Debris extends Node3D:
 	## side, not at whatever angle it was turning through. A scaffold pole left
 	## standing on its end in the rubble read as the scaffold still being up.
 	var lie := Vector3.ZERO
+	## Masonry (of the size `lie`): coming down hard it goes to pieces where it lands
+	## (`Breakage.shatter`). It bounced: a lump of a tower's wall hopped a man's height back up
+	## off the street, as a ball would.
+	var breaks := false
 	var _still := 0.0
 	## what is under it, where that was asked and ticks till it is asked again
 	var _floor_y := -INF
@@ -2218,6 +2263,10 @@ class Debris extends Node3D:
 					floor_y = maxf(floor_y, Sim.sea_surface(gp.x, gp.z) + rest_offset)
 		if position.y <= floor_y:
 			position.y = floor_y
+			if breaks and vel.y < -4.0:
+				Breakage.shatter(get_parent(), position, lie, vel)
+				queue_free()
+				return
 			if vel.y < -1.2:
 				vel.y = -vel.y * bounce
 				vel.x *= 0.55

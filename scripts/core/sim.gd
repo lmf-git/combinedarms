@@ -875,17 +875,21 @@ func apply_display(now := false) -> void:
 
 ## The sun's shadows, the dearest first: how big the picture they are drawn into is, how
 ## far out the first three of its four parts reach (of `World.SHADOW_NEAR`), how soft
-## their edges are, and how far a thing stands off its own, which has to be more the
-## coarser the picture.
+## their edges are, and how far a thing stands off its own, in squares of that picture.
+##
+## Under two of them, whatever the sun falls along shades itself: walls, roofs and grass
+## were ruled with fine dark lines that crawled as the view moved. (Measured at every size:
+## the grain is gone at two, and no better at three. Two was once too many, when a square
+## was a decimetre across at one's feet and cars stood clear of their own shadows.)
 ##
 ## Waiting for the card is most of what a frame is, and the first of these was two fifths
 ## of that: a picture eight thousand across has to be wiped and filled, whatever is in it.
 ## Half as wide, with the finest part of it kept to what is close by, a man's shadow has
 ## the sharper edge of the two, and a street fight is a quarter quicker.
 const SHADOWS := [
-	{"name": "HIGHEST", "size": 8192, "to": Vector3(0.025, 0.08, 0.28), "soft": 1.0, "off": 0.6},
-	{"name": "HIGH", "size": 4096, "to": Vector3(0.014, 0.05, 0.20), "soft": 0.7, "off": 1.0},
-	{"name": "LOW", "size": 2048, "to": Vector3(0.012, 0.045, 0.18), "soft": 0.7, "off": 1.4},
+	{"name": "HIGHEST", "size": 8192, "to": Vector3(0.025, 0.08, 0.28), "soft": 1.0, "off": 2.0},
+	{"name": "HIGH", "size": 4096, "to": Vector3(0.014, 0.05, 0.20), "soft": 0.7, "off": 2.0},
+	{"name": "LOW", "size": 2048, "to": Vector3(0.012, 0.045, 0.18), "soft": 0.7, "off": 2.0},
 	{"name": "NONE", "size": 0},
 ]
 var shadows := 1
@@ -991,7 +995,7 @@ func satellite_survey(team: int) -> Dictionary:
 	for x in tree.get_nodes_in_group("hittable"):
 		if not is_instance_valid(x) or not (x is Node3D):
 			continue
-		if not ("team" in x) or int(x.team) == team:
+		if not foe(x, team):
 			continue
 		if x.has_method("is_alive") and not x.is_alive():
 			continue
@@ -1049,6 +1053,21 @@ var man_pos := PackedVector3Array()
 var man_team := PackedInt32Array()
 var _hit_tick := -1
 
+## Is `n` still there for a round to meet? What has died is not -- but for a vehicle whose
+## driver has been shot, which is as solid as it was: everything flew through it, and other
+## cars drove through it, until it was gone.
+static func still_there(n: Object) -> bool:
+	if n is Tank:
+		return (n as Tank).alive
+	return not n.has_method("is_alive") or n.is_alive()
+
+## Is `n` the other side's, to somebody of `team` looking for something to shoot at? What is
+## nobody's is not: a drum of petrol can be hit by anybody, and to crews that asked only
+## whether a thing was one of theirs every drum in the town was an enemy -- a match opened
+## with the tanks shelling them, and one stood beside a tank's own fighting vehicle.
+static func foe(n: Object, team: int) -> bool:
+	return "team" in n and int(n.team) != team and int(n.team) >= 0
+
 func hit_scan() -> void:
 	var tick := Engine.get_physics_frames()
 	if tick == _hit_tick:
@@ -1074,7 +1093,7 @@ func hit_scan() -> void:
 	for n in all:
 		if not is_instance_valid(n) or not (n is Node3D):
 			continue
-		if n.has_method("is_alive") and not n.is_alive():
+		if not still_there(n):
 			continue
 		hit_nodes.append(n)
 		hit_pos[k] = (n as Node3D).global_position
@@ -1085,7 +1104,8 @@ func hit_scan() -> void:
 		hit_reach[k] = Effects.REACH_HIT
 		if n is Tank:
 			hit_reach[k] = Tank.REACH
-			if (n as Tank).is_civil() and not (n as Tank).manned():
+			# (nor is one with a dead man at the wheel)
+			if (n as Tank).crew_dead or ((n as Tank).is_civil() and not (n as Tank).manned()):
 				hit_team[k] = -1
 		elif n is Walker or n is Pilot:
 			hit_reach[k] = 4.0

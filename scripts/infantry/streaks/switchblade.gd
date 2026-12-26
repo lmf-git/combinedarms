@@ -1,16 +1,11 @@
 class_name Switchblade
-extends Node3D
+extends CalledIn
 ## One of the SWITCHBLADE SWARM: a small loitering munition. It climbs out
 ## over the man who launched it, circles while it looks for someone of the
 ## other side it can see from up there -- in the open, not under a roof or
 ## behind a wall -- and dives on him. The swarm spreads itself: two of them do
 ## not go for the same man while there is another to go for.
 
-var team := 0
-## Only the look of it: see `Killstreaks.call_picture`.
-var picture := false
-var arena: Node = null
-var owner_node: Node = null
 ## Where it circles while it looks: over the man who launched it.
 var centre := Vector3.ZERO
 ## Its place in the swarm, which staggers the orbits.
@@ -112,7 +107,7 @@ func _physics_process(delta: float) -> void:
 ## The nearest of theirs it can see from up here, and that no other drone of
 ## the swarm already has.
 func _pick(from: Vector3) -> Node3D:
-	if arena == null or not is_instance_valid(arena):
+	if not is_instance_valid(arena):
 		return null
 	var best: Node3D = null
 	var best_d := LOOK
@@ -139,8 +134,8 @@ func _detonate() -> void:
 		return
 	_gone = true
 	_release()
-	if arena != null and is_instance_valid(arena) and arena is CqbMatch:
-		arena.streaks.bomb(global_position, BLAST, false, "switchblade", picture)
+	if is_instance_valid(arena):
+		arena.streaks.bomb(global_position, BLAST, false, "switchblade", self)
 	else:
 		Effects.explosion(get_tree().current_scene, global_position, 3.0, true)
 	queue_free()

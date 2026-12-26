@@ -93,7 +93,9 @@ func _host_units() -> Array:
 				or t.has_meta("net_id") or t.has_meta("zone_asset") \
 				or t == world.get("tank"):
 			continue
-		if t.ai or t.has_meta("strike"):
+		# (one whose driver has been killed has no use for `ai` any more, and is still there: it went
+		# from every other screen as he died)
+		if t.ai or t.has_meta("strike") or (t.crew_dead and t.has_meta("net_unit")):
 			out.append(t)
 	for s2 in world.get_tree().get_nodes_in_group("ships"):
 		if is_instance_valid(s2) and s2 is Ship and s2.has_meta("strike") \
@@ -238,8 +240,7 @@ func net_units(keys: PackedInt32Array, pos: PackedVector3Array, ang: PackedFloat
 			var s := u as Soldier
 			s.set_meta("net_yaw", a0)
 			s.pitch = a1
-			s.crouching = (f & 2) != 0
-			s.state = Soldier.FIGHT if (f & 4) != 0 else Soldier.ROAM
+			s.ghost_flags(f)
 			var shots := int(a2)
 			var was: int = int(_shots.get(keys[i], shots))
 			_shots[keys[i]] = shots
@@ -254,8 +255,10 @@ func net_units(keys: PackedInt32Array, pos: PackedVector3Array, ang: PackedFloat
 			t.turret_pitch = a2
 			if (f & 1) == 0 and t.alive:
 				t.apply_damage(1.0e6)
-			elif i < fire.size():
-				_vehicle_shots(keys[i], t, fire[i], first)
+			else:
+				t.net_state(float(f >> 2) / 63.0, (f & 2) != 0)
+				if i < fire.size():
+					_vehicle_shots(keys[i], t, fire[i], first)
 		elif u is Ship:
 			var sh := u as Ship
 			sh.net_apply(pos[i], a0, a1, 0.0, 0.0, 0.0,
@@ -315,13 +318,14 @@ func tick(delta: float) -> void:
 		# a man is moved by his own `_process`, so his legs see the step
 
 ## A client hit one of the host's units.
-func report_hit(n: Node, amount: float, cause: String, head := false) -> void:
+## (`seat`: one of a vehicle's crew, through the glass; less than nothing of `amount` is a repair tool)
+func report_hit(n: Node, amount: float, cause: String, head := false, seat := -1) -> void:
 	if not link.active or not n.has_meta("net_unit"):
 		return
-	rpc_id(1, "net_unit_hit", int(n.get_meta("net_unit")), amount, cause, head)
+	rpc_id(1, "net_unit_hit", int(n.get_meta("net_unit")), amount, cause, head, seat)
 
 @rpc("any_peer", "call_remote", "reliable")
-func net_unit_hit(key: int, amount: float, cause: String, head: bool) -> void:
+func net_unit_hit(key: int, amount: float, cause: String, head: bool, seat := -1) -> void:
 	if not link.is_host or link.world == null:
 		return
 	var n := NetLink.live(by_key, key)
@@ -341,22 +345,37 @@ func net_unit_hit(key: int, amount: float, cause: String, head: bool) -> void:
 		(n as Soldier)._last_head = head
 		(n as Soldier).take_hit(amount, from)
 	elif n is Tank:
-		(n as Tank).apply_damage(amount)
+		var t := n as Tank
+		if amount < 0.0:
+			t.mend(-amount)
+		elif seat >= 0:
+			t.hit_crew(seat, t.global_position + Vector3(0.0, 1.2, 0.0), from)
+		else:
+			t.take_hit(amount, from)
 	elif n is Ship:
 		(n as Ship).take_hit(amount, null)
 	crediting = 0
 	KillFeed.cause = was_cause
 
 ## Host: a kill made by somebody on another machine, for his streaks and score.
-func credit_kill(peer: int, victim: String, head: bool) -> void:
-	if link.active and link.is_host and peer > 1:
-		rpc_id(peer, "net_credit", victim, head)
+## `worth`: what a vehicle brings him over and above a man.
+func credit_kill(peer: int, victim: String, head: bool, worth := 0) -> void:
+	if link.active and link.is_host and multiplayer.get_peers().has(peer):
+		rpc_id(peer, "net_credit", victim, head, worth)
 
 @rpc("authority", "call_remote", "reliable")
-func net_credit(victim: String, head: bool) -> void:
+func net_credit(victim: String, head: bool, worth := 0) -> void:
+	credited(victim, head, worth)
+
+## This machine's player has made a kill that was counted somewhere else.
+func credited(victim: String, head: bool, worth := 0) -> void:
 	var fight = link.world.get("cqb") if link.world != null else null
 	if fight != null and is_instance_valid(fight):
 		fight.credit_kill(victim, head)
+		fight.streaks.points += worth
+	else:
+		Sim.score += maxi(worth, 100)
+		Sim.report("you got the %s" % victim, Sim.Ev.GOOD)
 
 ## One unit's state for the wire: [yaw-ish, pitch-ish, third, flags, fire] -- the last
 ## for a vehicle the rounds it has fired, main gun in the low half and machine gun in the
@@ -365,11 +384,13 @@ func _state_of(n: Node3D) -> Array:
 	if n is Soldier:
 		var s := n as Soldier
 		var hands: int = Firearm.index_of(String(s.body.gun["id"])) + 1 if s.body.has_gun() else 0
-		return [s.yaw, s.pitch, float(s.shots % 256),
-			1 | (2 if s.crouching else 0) | (4 if s.state == Soldier.FIGHT else 0), hands]
+		return [s.yaw, s.pitch, float(s.shots % 256), s.net_flags(), hands]
 	if n is Tank:
 		var t := n as Tank
-		return [t.rotation.y, t.turret_yaw, t.turret_pitch, 1 if t.alive else 0,
+		# (whether it is in one piece, whether anybody is left to drive it, and its strength in 63rds)
+		return [t.rotation.y, t.turret_yaw, t.turret_pitch,
+			(1 if t.alive else 0) | (2 if t.crew_dead else 0)
+				| (clampi(ceili(t.health / t.full_health() * 63.0), 0, 63) << 2),
 			(t.shots_main & 0xFFFF) | ((t.shots_coax & 0x7FFF) << 16)]
 	var sh := n as Ship
 	return [sh.heading, sh.health, sh.sink_fraction() if sh.is_sinking() else 0.0,

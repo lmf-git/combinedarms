@@ -70,12 +70,7 @@ func run() -> void:
 	var t90: Tank = enemy_vehicle("t90", pt(10, -124), 0.0)
 	say("Sgt. Okonkwo", "Contact! Tank, north end, hull down! We're turning to face it!")
 	say("Sgt. Marsh", "Reyes, get a rocket on that tank, or get a charge on it — Hammer can't win that duel alone!")
-	objective("Destroy the enemy tank", t90.global_position)
-	plant(t90.global_position, t90, 3.0, 5.0, t90.hull_radius() + 2.2)
-	await destroyed([t90])
-	c.hud.prompt = ""
-	c.hud.progress = -1.0
-	done()
+	await take_out("Destroy the enemy tank", t90)
 	say("Sgt. Okonkwo", "Target! Viper, that's a beer I owe every one of you.")
 	say("Sgt. Marsh", "Make it a crate. Lantern, Two-One — Hammer 3 is out. Moving to the phase line.")
 	await talk()

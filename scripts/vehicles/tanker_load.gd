@@ -157,6 +157,7 @@ static func _stream(rate: float) -> GPUParticles3D:
 		m.roughness = 0.1
 		m.metallic_specular = 0.8
 		m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+		m.render_priority = Puffs.OVER
 		return m)
 	var p := GPUParticles3D.new()
 	p.process_material = pm

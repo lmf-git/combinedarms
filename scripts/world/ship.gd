@@ -573,7 +573,7 @@ func fire_vls(at_node: Node3D = null) -> bool:
 		for n in get_tree().get_nodes_in_group("hittable"):
 			if not is_instance_valid(n) or n == self or not (n is Node3D):
 				continue
-			if ("team" in n) and n.team == team:
+			if ("team" in n) and not Sim.foe(n, team):
 				continue
 			if n.has_method("is_alive") and not n.is_alive():
 				continue
@@ -890,7 +890,7 @@ func _pick_contact() -> Node3D:
 			continue
 		if n is Aircraft or n is Ship:
 			continue
-		if ("team" in n) and int(n.team) == team:
+		if ("team" in n) and not Sim.foe(n, team):
 			continue
 		# The player on foot carries no team, so a friendly hull counted him
 		# hostile and shelled him: a man in the water alongside his own ship

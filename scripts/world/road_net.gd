@@ -302,6 +302,10 @@ var corr: Array = []            # [a, b, ya, yb]
 ## the streets are not.
 var _street_corr: Array = []
 const LEG_APPROACH := 4
+## ...and the wayside's: the forecourts beside the roads and the road out to the
+## launch base (`Wayside`), the same way. A list of its own, because the streets'
+## is laid out afresh, all of it, at every start.
+var _wayside_corr: Array = []
 
 ## Everything the approaches reach, so a question asked anywhere else -- a
 ## tree, a lamp post, most of the map -- is turned away at once.
@@ -381,12 +385,13 @@ func begin_roads(points: Array, links: Array) -> void:
 ## platforms the towns have been levelled onto, and where the runways are.
 func push_world() -> void:
 	var pads := PackedFloat32Array()
+	# (what is levelled last of all: an aerodrome's ground eases out over two and
+	# a half kilometres, and a platform inside that is on a slope without)
+	var over := PackedFloat32Array()
 	for pad in town_pads:
 		var c: Vector2 = pad["c"]
-		pads.append(c.x)
-		pads.append(c.y)
-		pads.append(float(pad["r"]))
-		pads.append(float(pad["y"]))
+		(over if pad.get("over", false) else pads).append_array(
+			PackedFloat32Array([c.x, c.y, float(pad["r"]), float(pad["y"])]))
 	var fl := PackedFloat32Array()
 	for fd in Sim.fields:
 		var at: Vector2 = fd["at"]
@@ -394,7 +399,7 @@ func push_world() -> void:
 		fl.append(at.y)
 		fl.append(float(fd["yaw"]))
 		fl.append(float(fd["elev"]))
-	Sim.native.set_world(pads, fl)
+	Sim.native.set_world(pads, fl, over)
 
 func _route_native(_i: int) -> void:
 	var ends := PackedVector2Array()
@@ -1392,7 +1397,7 @@ static func _runs_onto_deck(from: Vector2, to: Vector2, deck_ends: Array) -> boo
 ## the half width, 0 for a trunk road's).
 func _push_corridor() -> void:
 	var flat := PackedFloat32Array()
-	for leg in corr + _street_corr:
+	for leg in corr + _street_corr + _wayside_corr:
 		var la: Vector2 = leg[0]
 		var lb: Vector2 = leg[1]
 		flat.append(la.x)
@@ -1426,6 +1431,10 @@ func _push_corridor() -> void:
 func set_street_approaches(legs: Array) -> void:
 	_street_corr = legs
 	_box_approaches()
+	_push_corridor()
+
+func set_wayside(legs: Array) -> void:
+	_wayside_corr = legs
 	_push_corridor()
 
 func _box_approaches() -> void:
@@ -1685,7 +1694,7 @@ func rechart(move: Callable) -> void:
 	for si in segments.size():
 		var sg: Array = segments[si]
 		segments[si] = [move.call(sg[0]), move.call(sg[1])]
-	for ap in _street_corr:
+	for ap in _street_corr + _wayside_corr:
 		ap[0] = move.call(ap[0] as Vector2)
 		ap[1] = move.call(ap[1] as Vector2)
 	_box_approaches()

@@ -177,8 +177,7 @@ func wave(n: int, at: Vector3, to: Vector3, kits: Array = ["ak", "ak", "smg", "s
 	return out
 
 func _on_enemy_died(_who: Variant, killer: Variant, _head: Variant) -> void:
-	if killer != null and is_instance_valid(killer) and (killer == fight.player or killer == world.player \
-			or killer == world.tank or killer == world.called_gunship):
+	if is_instance_valid(killer) and (killer == world.player or fight.streaks.is_his(killer)):
 		c.kills += 1
 
 func alive(group: Array) -> int:
@@ -210,7 +209,11 @@ func enemy_vehicle(kind: String, at: Vector3, yaw := 0.0, goal := Vector3.INF) -
 	if goal != Vector3.INF:
 		t.set_meta("cqb_goal", goal)
 	world.cqb_parked_at.append(at)
-	t.died.connect(func(_w: Node) -> void: c.kills += 1)
+	t.died.connect(func(_w: Node) -> void:
+		c.kills += 1
+		# (it has no line in the feed, which is where the record has the rest from)
+		if is_instance_valid(fight) and fight.streaks.is_his(t.last_by):
+			ServiceRecord.downed(t.display_name(), t.last_cause))
 	return t
 
 func friendly_vehicle(kind: String, at: Vector3, yaw := 0.0, goal := Vector3.INF) -> Tank:
@@ -273,6 +276,21 @@ func _auto_kill(things: Array) -> void:
 	print("[campaign] auto: killed %d" % n)
 
 # ------------------------------------------------------------------ doing
+## The next thing to destroy: `text` for the objective, a charge on it (or a rocket into it)
+## and until it has gone. One that went up before the story got to it -- the gun at the far
+## end of the street, hit from this end -- is not asked for: a script that read where it had
+## been standing stopped there, and the mission could not be finished.
+func take_out(text: String, what: Variant, secs := 3.0, fuse := 5.0, reach_m := 2.2) -> void:
+	if standing([what]) == 0:
+		return
+	var at: Vector3 = what.global_position
+	objective(text, at)
+	plant(at, what, secs, fuse, reach_m + (what.hull_radius() if what is Tank else 0.0))
+	await destroyed([what])
+	c.hud.prompt = ""
+	c.hud.progress = -1.0
+	done()
+
 ## Hold the interact key beside `at` for `secs` to plant a charge, then a
 ## fuse, then it goes. `target` (a vehicle or a site) goes with it.
 func plant(at: Vector3, target: Node3D, secs := 3.0, fuse := 5.0, reach_m := 3.2) -> void:

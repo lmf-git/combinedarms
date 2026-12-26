@@ -38,6 +38,26 @@ pub struct Airfield {
 pub struct World {
     pub pads: Vec<Pad>,
     pub fields: Vec<Airfield>,
+    /// Platforms laid after the aerodromes and not before: the ground of one
+    /// eases out over two and a half kilometres, and what stands in that stands
+    /// on a slope unless it is levelled last. For what is sited clear of the
+    /// pavement itself.
+    pub over: Vec<Pad>,
+}
+
+/// How much of a platform applies at a point: 1 on it, easing to 0 past its
+/// shoulder. Asked of every platform there is for every height: the root is
+/// for the one or two that reach.
+#[inline]
+fn pad_share(p: &Pad, x: f32, z: f32) -> f32 {
+    let dx = x - p.x;
+    let dz = z - p.z;
+    let d2 = dx * dx + dz * dz;
+    let out = p.r * 1.60;
+    if d2 >= out * out {
+        return 0.0;
+    }
+    1.0 - smoothstep(p.r * 1.06, out, d2.sqrt())
 }
 
 /// Set once while the world is built, then read from every thread for the rest
@@ -769,7 +789,7 @@ pub fn print() -> u64 {
     all(&c.south);
     let w = world();
     all(&[w.pads.len() as f32, w.fields.len() as f32]);
-    for p in &w.pads {
+    for p in w.pads.iter().chain(&w.over) {
         all(&[p.x, p.z, p.r, p.y]);
     }
     for a in &w.fields {
@@ -1304,15 +1324,10 @@ pub fn carve_built(w: &World, base: f32, x: f32, z: f32, flags: u32) -> (f32, f3
     let mut h = base;
     let mut pad_w = 0.0f32;
     for p in &w.pads {
-        let dx = x - p.x;
-        let dz = z - p.z;
-        let d = (dx * dx + dz * dz).sqrt();
-        if d < p.r * 1.60 {
-            let t = 1.0 - smoothstep(p.r * 1.06, p.r * 1.60, d);
+        let t = pad_share(p, x, z);
+        if t > 0.0 {
             h = lerp(h, p.y, t);
-            if t > pad_w {
-                pad_w = t;
-            }
+            pad_w = pad_w.max(t);
         }
     }
     if flags & G_FIELDS != 0 {
@@ -1324,6 +1339,13 @@ pub fn carve_built(w: &World, base: f32, x: f32, z: f32, flags: u32) -> (f32, f3
             if ff > 0.0 {
                 h = lerp(h, f.elev, ff);
             }
+        }
+    }
+    for p in &w.over {
+        let t = pad_share(p, x, z);
+        if t > 0.0 {
+            h = lerp(h, p.y, t);
+            pad_w = pad_w.max(t);
         }
     }
     (h, pad_w)
@@ -1392,13 +1414,7 @@ fn road_over_bank(m: &Made, h: f32, pad_w: f32) -> f32 {
 pub fn road_height(w: &World, x: f32, z: f32) -> f32 {
     let mut h = base(x, z);
     for p in &w.pads {
-        let dx = x - p.x;
-        let dz = z - p.z;
-        let d = (dx * dx + dz * dz).sqrt();
-        if d < p.r * 1.60 {
-            let t = 1.0 - smoothstep(p.r * 1.06, p.r * 1.60, d);
-            h = lerp(h, p.y, t);
-        }
+        h = lerp(h, p.y, pad_share(p, x, z));
     }
     // The aerodromes too, in the same order `carve` applies them.
     //
@@ -1417,6 +1433,9 @@ pub fn road_height(w: &World, x: f32, z: f32) -> f32 {
         if ff > 0.0 {
             h = lerp(h, f.elev, ff);
         }
+    }
+    for p in &w.over {
+        h = lerp(h, p.y, pad_share(p, x, z));
     }
     h
 }

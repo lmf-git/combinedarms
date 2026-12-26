@@ -40,12 +40,12 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	# ---- the barrel, open all the way through: a collar where it goes into
 	# the yoke, cooling rings, and a thicker lip at the muzzle
 	var b := k.at("barrel")
-	pipe(b, TUBE_IN, 0.0245, yoke, end, Vector3(0, y, 0), 24)
+	pipe(b, TUBE_IN, 0.0245, yoke, end, Vector3(0, y, 0), 24, d)
 	pipe(m, 0.0240, 0.0300, yoke - 0.010, yoke - 0.032, Vector3(0, y, 0), 24)
 	for i in 4:
 		var rz: float = end + 0.030 + float(i) * 0.011
 		pipe(b, 0.0240, 0.0268, rz, rz - 0.005, Vector3(0, y, 0), 24)
-	pipe(m, TUBE_IN, 0.0285, end + 0.014, end, Vector3(0, y, 0), 24)
+	pipe(m, TUBE_IN, 0.0285, end + 0.014, end, Vector3(0, y, 0), 24, d)
 	# ---- the yoke in front of the drum: up to the strap, down to the hinge
 	var cheek := GunModel._p([yoke, 0.034, yoke - 0.010, 0.034, yoke - 0.016, 0.020, yoke - 0.016, -0.030,
 		yoke - 0.010, -0.118, yoke, -0.118])
@@ -113,7 +113,7 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 	for i in 6:
 		var a: float = PI * 0.5 + TAU * float(i) / 6.0
 		var at := Vector3(cos(a) * CH_R, AXIS_Y + sin(a) * CH_R, 0)
-		pipe(cy, TUBE_IN, TUBE_OUT, REAR, FRONT, at, 24)
+		pipe(cy, TUBE_IN, TUBE_OUT, REAR, FRONT, at, 24, k.at("bores"))
 		# bands round it, front and back
 		for bz in [REAR - 0.006, REAR - 0.070, FRONT + 0.014]:
 			pipe(cy, TUBE_OUT - 0.0004, TUBE_OUT + 0.0012, bz, bz - 0.008, at, 24)
@@ -123,15 +123,19 @@ static func build(k: GunModel.Kit, g: Dictionary) -> void:
 			Vector3(cos(w) * 0.0455, AXIS_Y + sin(w) * 0.0455, 0), 8)
 	GunModel.sights(k, g, end + 0.03, 0.0480)
 
-## A tube open at both ends: its outside, its bore and its two lips.
-static func pipe(st: SurfaceTool, ri: float, ro: float, z0: float, z1: float, at: Vector3, seg := 20) -> void:
+## A tube open at both ends: its outside, its bore (into `inner`, for one that
+## is another colour inside) and its two lips.
+static func pipe(st: SurfaceTool, ri: float, ro: float, z0: float, z1: float, at: Vector3, seg := 20,
+		inner: SurfaceTool = null) -> void:
 	if GunModel._rec_on:
 		GunModel.tube(st, ro, ro, z0, z1, at, seg)
 		return
 	GunModel._touched[st] = true
+	var bore: SurfaceTool = inner if inner != null else st
+	GunModel._touched[bore] = true
 	var c := Vector3(at.x, at.y, 0.0)
 	MeshKit.cone(st, ro, ro, z0, z1, c, seg, false)
-	MeshKit.cone_in(st, ri, ri, z0, z1, c, seg)
+	MeshKit.cone_in(bore, ri, ri, z0, z1, c, seg)
 	for e in [[z0, signf(z0 - z1)], [z1, signf(z1 - z0)]]:
 		var o: Vector3 = c + Vector3(0, 0, e[0])
 		for i in seg:
@@ -148,6 +152,10 @@ static var _spent: ArrayMesh = null
 
 ## A 40 mm round, base at z 0 and nose forward (-z): the aluminium case with
 ## its rim and primer, and the olive body, copper band and gold nose out of it.
+## Of one in a tube there is only the base to be seen, and that says which it is:
+## gold with a bright copper primer, where a fired one is grey with soot round a
+## black hole. (They were the same silver disc, and with some of each in the drum
+## it was not to be seen that the ones thrown out were the fired ones.)
 static func grenade() -> ArrayMesh:
 	if _live == null:
 		_live = _case(true)
@@ -176,13 +184,19 @@ static func spent_case() -> ArrayMesh:
 
 static func _case(full: bool) -> ArrayMesh:
 	var st := MeshKit.begin()
-	# the rim is as wide as the mouth of the tube, so it stops there
-	MeshKit.cone(st, 0.0206, 0.0206, 0.0015, -0.0010, Vector3.ZERO, 20)
 	MeshKit.cone(st, 0.0192, 0.0192, -0.0010, -CASE_LEN, Vector3.ZERO, 20, full)
-	var m: ArrayMesh = MeshKit.finish(st, MeshKit.mat(Color(0.66, 0.67, 0.66), 0.34, 0.85))
+	var m: ArrayMesh = MeshKit.finish(st, MeshKit.mat(Color(0.66, 0.67, 0.66) if full
+		else Color(0.40, 0.39, 0.38), 0.34 if full else 0.6, 0.85))
+	# the rim is as wide as the mouth of the tube, so it stops there
+	var rim := MeshKit.begin()
+	MeshKit.cone(rim, 0.0206, 0.0206, 0.0015, -0.0010, Vector3.ZERO, 20)
+	_add(m, rim, MeshKit.mat(Color(0.80, 0.63, 0.24) if full else Color(0.27, 0.265, 0.26), 0.36 if full else 0.7,
+		0.85 if full else 0.6))
 	var pr := MeshKit.begin()
-	MeshKit.cone(pr, 0.0050, 0.0050, 0.0022, 0.0, Vector3.ZERO, 12)
-	_add(m, pr, MeshKit.mat(Color(0.74, 0.56, 0.26) if full else Color(0.30, 0.23, 0.12), 0.35, 0.85))
+	MeshKit.cone(pr, 0.0058 if full else 0.0066, 0.0058 if full else 0.0066, 0.0022 if full else 0.0017, 0.0,
+		Vector3.ZERO, 12)
+	_add(m, pr, MeshKit.mat(Color(0.86, 0.45, 0.26) if full else Color(0.03, 0.028, 0.025), 0.3 if full else 0.95,
+		0.85 if full else 0.0))
 	return m
 
 static func _add(m: ArrayMesh, st: SurfaceTool, mat: Material) -> void:

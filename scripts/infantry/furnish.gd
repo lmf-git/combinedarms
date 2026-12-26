@@ -242,9 +242,17 @@ static func _shelves(w: float, h: float, d: float, rng: RandomNumberGenerator, b
 
 ## What floor `k` of `sh` is used as, from the building's seed and size.
 static func use_of(sh: BuildingShell, k: int) -> String:
-	var area: float = sh.half.x * sh.half.y * 4.0
+	return use_at(sh.half, sh.block_at, k)
+
+static func use_at(half: Vector2, at: Vector3, k: int) -> String:
+	# (a petrol station's shop is a shop, and the launch base's offices offices)
+	if Scenery.current != null and is_instance_valid(Scenery.current):
+		var known: String = Scenery.current.wayside.use_at(at, k)
+		if known != "":
+			return known
+	var area: float = half.x * half.y * 4.0
 	var r := RandomNumberGenerator.new()
-	r.seed = hash(Vector3i(roundi(sh.block_at.x), roundi(sh.block_at.z), 77))
+	r.seed = hash(Vector3i(roundi(at.x), roundi(at.z), 77))
 	var office: bool = area > 300.0 and r.randf() < 0.4
 	if k == 0:
 		# the street floor of a big block is a shop more often than not
@@ -402,10 +410,8 @@ class Plan:
 		# the doorways: a door's own, and room to come through it
 		var inv: Transform3D = sh.frame.affine_inverse()
 		var fw: Vector3 = sh.frame * Vector3(0, fy, 0)
-		for dn in Door.all:
-			if not is_instance_valid(dn):
-				continue
-			var dp: Vector3 = (dn as Node3D).global_position
+		for dn in Door.near(fw, Vector2(hx, hz).length() + 3.0):
+			var dp: Vector3 = dn.global_position
 			if absf(dp.y - fw.y) > 2.6:
 				continue
 			var l: Vector3 = inv * dp

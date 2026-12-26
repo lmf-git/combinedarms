@@ -320,6 +320,13 @@ func _kit_ok(k: Variant) -> bool:
 			return false
 		while n.size() < Firearm.KIT.size():
 			n.append(0)
+	# (JSON has no whole numbers. A pistol read back as 4.0 was none of his to
+	# `slots.has(4)`: the rounds of another one he found were not offered him, and taking
+	# it, he lost what was in his own.)
+	for key in ["slots", "rounds", "spare"]:
+		var n: Array = d[key]
+		for i in n.size():
+			n[i] = int(n[i])
 	if (d["slots"] as Array).is_empty():
 		return false
 	for s in d["slots"]:

@@ -4,7 +4,8 @@ extends Node3D
 ## his insides drawn through him, as an X-ray -- his skeleton and his organs
 ## round where it went in, faint -- and the round going on through them, slowed
 ## right down, the camera still on it. Each bone and organ it meets lights up
-## and is named as it gets there, and it crawls through each one; out the far
+## and is named as it gets there, and it crawls through each one, the bones
+## breaking as they are broken in him from then on (`Insides.one`); out the far
 ## side, how hard he took it (`Organs.harm`).
 ##
 ## Made once, at the moment of the hit, where everything was then, and then
@@ -25,6 +26,8 @@ const LEAD := 0.30
 const TAIL := 0.30
 ## How long it holds once the ride is over.
 const HOLD := 1.6
+## How solid the things it goes through are drawn.
+const LIT := 0.85
 
 var _path: Array = []
 var _entry := Vector3.ZERO
@@ -34,9 +37,31 @@ var _k := 1.0
 ## The ride's way along: metres from where it started (`LEAD` before him).
 var _s := 0.0
 var _len := 0.0
-## For each thing it goes through: [mesh, label or null, how far along it
-## goes in, lit].
-var _lit: Array = []
+## One thing it goes through (`p`, a step of the path), and how far along the ride it goes
+## into it and is out of it.
+class Met:
+	var mesh: MeshInstance3D
+	var p: Array
+	var into := 0.0
+	var out := 0.0
+	## And how far along it has done to it what it does: half way through a long bone,
+	## which snaps then, and at the far side of anything else.
+	var done := 0.0
+	## What is said of it, the first time something of that name is met.
+	var line := ""
+	## What has been done to it, this round last (`Insides.done_to`).
+	var hits: Array = []
+	var lit := false
+	var left := false
+
+	func bone() -> bool:
+		return p[13]
+
+	## Not one that is holed, as the skull is, but one that snaps.
+	func long() -> bool:
+		return bone() and int(p[11]) == Organs.CAP
+
+var _met: Array[Met] = []
 var _trail: MeshInstance3D = null
 var _sum: Label3D = null
 var _log: Label = null
@@ -244,16 +269,20 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 	_log.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_log)
 	for p in path:
-		var mi2 := _shape(p, 0.85)
-		mi2.visible = false
-		_bones.append([mi2, (p[7] as Transform3D).origin])
-		var line := ""
+		var m := Met.new()
+		m.p = p
+		m.mesh = _shape(p, LIT)
+		m.mesh.visible = false
+		_bones.append([m.mesh, (p[7] as Transform3D).origin])
 		if not named.has(p[0]):
 			named[p[0]] = true
-			line = String(p[0]).to_upper() + ("  (bone)" if bool(p[13]) else "")
-		var at: float = LEAD + maxf(((p[3] as Vector3) - entry).dot(_dir), 0.0)
-		var out_at: float = LEAD + maxf(((p[4] as Vector3) - entry).dot(_dir), 0.0)
-		_lit.append([mi2, line, at, out_at, false, p])
+			m.line = String(p[0]).to_upper() + ("  (bone)" if m.bone() else "")
+		if m.bone():
+			m.hits = Insides.done_to(_src, p, 100.0 * k)
+		m.into = LEAD + maxf(((p[3] as Vector3) - entry).dot(_dir), 0.0)
+		m.out = LEAD + maxf(((p[4] as Vector3) - entry).dot(_dir), 0.0)
+		m.done = (m.into + m.out) * 0.5 if m.long() else m.out
+		_met.append(m)
 	# the line it has taken so far
 	_trail = MeshInstance3D.new()
 	var cm := CylinderMesh.new()
@@ -309,35 +338,60 @@ func _build(path: Array, entry: Vector3, dir: Vector3, frs: Array, k: float) -> 
 ## Straight to the end of its way through him, everything lit: for a picture.
 func reveal() -> void:
 	_s = _len - TAIL
-	for e in _lit:
-		_light(e)
+	for m in _met:
+		_light(m)
+		_leave(m)
 	_sum.visible = true
 	_place_ride()
 
-func _light(e: Array) -> void:
-	if bool(e[4]):
+## The round has got to it.
+func _light(m: Met) -> void:
+	if m.lit:
 		return
-	e[4] = true
-	(e[0] as MeshInstance3D).visible = true
-	var p: Array = e[5]
-	if bool(p[13]):
-		_shatter(p)
-	elif p.size() > 4:
-		# torn: a dark mouth where it goes in, a bigger one out
-		for at in [p[3], p[4]]:
-			var w := MeshInstance3D.new()
-			var sm := SphereMesh.new()
-			sm.radius = 0.006 + 0.008 * clampf(_k / 3.0, 0.0, 1.0)
-			sm.height = sm.radius * 2.0
-			w.mesh = sm
-			w.material_override = _mat(Insides.WOUND, 0.95)
-			add_child(w)
-			w.position = at
+	m.lit = true
+	m.mesh.visible = true
+	if not m.bone():
+		_tear(m.p[3])
+	elif not m.long():
+		_break(m)
+		_splinter(m.p[3], 2 + int(_k))
 	# on their own layer from the moment they are there: left to the next
 	# frame, each was seen for one by every camera there is
 	_layers(self)
-	if String(e[1]) != "":
-		_log.text += ("\n" if _log.text != "" else "") + String(e[1])
+	if m.line != "":
+		_log.text += ("\n" if _log.text != "" else "") + m.line
+
+## It has done to it all it is going to (`Met.done`).
+func _leave(m: Met) -> void:
+	if m.left:
+		return
+	m.left = true
+	if not m.bone():
+		_tear(m.p[4])
+	else:
+		_break(m)
+		_splinter(((m.p[3] as Vector3) + (m.p[4] as Vector3)) * 0.5 if m.long() else m.p[4], 6 + int(_k * 3.0))
+	_layers(self)
+
+## A dark mouth where it goes into something soft, or out of it.
+func _tear(at: Vector3) -> void:
+	var w := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.006 + 0.008 * clampf(_k / 3.0, 0.0, 1.0)
+	sm.height = sm.radius * 2.0
+	w.mesh = sm
+	w.material_override = _mat(Insides.WOUND, 0.95)
+	add_child(w)
+	w.position = at
+
+## The bone as the round has it by now: in two, with the ends out of line, or holed and cracked
+## out from the hole.
+##
+## The crack was a dark plate laid across the bone, square to the round. The camera is right
+## behind the round, so that all there was to be seen of it was a black square in the air.
+func _break(m: Met) -> void:
+	m.mesh.mesh = Insides.one(m.p, m.hits, _place_of(m.p), m.left)
+	m.mesh.material_override = _mat(Color.WHITE, LIT, true)
 
 ## The round, to be ridden on `cam` from here on; `real` the round it is,
 ## which, if it goes on out of him, is held where it came out until the ride
@@ -390,12 +444,20 @@ func _layers(n: Node) -> void:
 			(c as VisualInstance3D).layers = XRAY_LAYER
 		_layers(c)
 
-func _shape(p: Array, alpha: float) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var col: Color = p[6]
-	var xf: Transform3D = p[7]
+## Where what `p` is lies in its joint's frame: the middle of it, with its length up, and with an
+## ellipsoid's half-sizes in the scale.
+static func _place_of(p: Array) -> Transform3D:
 	var a: Vector3 = p[8]
 	var b: Vector3 = p[9]
+	if int(p[11]) == Organs.ELL:
+		return Transform3D(Basis.from_scale(b), a)
+	var up: Vector3 = (b - a).normalized()
+	var sd: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
+	return Transform3D(Basis(sd, up, sd.cross(up)), (a + b) * 0.5)
+
+func _shape(p: Array, alpha: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.material_override = _mat(p[6], alpha)
 	if int(p[11]) == Organs.ELL:
 		var sm := SphereMesh.new()
 		sm.radius = 1.0
@@ -403,22 +465,16 @@ func _shape(p: Array, alpha: float) -> MeshInstance3D:
 		sm.radial_segments = 16
 		sm.rings = 8
 		mi.mesh = sm
-		mi.material_override = _mat(col, alpha)
-		add_child(mi)
-		mi.global_transform = xf * Transform3D(Basis.from_scale(b), a)
 	else:
 		var r: float = float(p[12])
 		var cm := CapsuleMesh.new()
 		cm.radius = r
-		cm.height = maxf(a.distance_to(b) + r * 2.0, r * 2.0 + 0.001)
+		cm.height = maxf((p[8] as Vector3).distance_to(p[9]) + r * 2.0, r * 2.0 + 0.001)
 		cm.radial_segments = 10
 		cm.rings = 2
 		mi.mesh = cm
-		mi.material_override = _mat(col, alpha)
-		add_child(mi)
-		var up: Vector3 = (b - a).normalized()
-		var sd: Vector3 = up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
-		mi.global_transform = xf * Transform3D(Basis(sd, up, sd.cross(up)), (a + b) * 0.5)
+	add_child(mi)
+	mi.global_transform = (p[7] as Transform3D) * _place_of(p)
 	mi.set_meta("base", mi.scale)
 	return mi
 
@@ -440,35 +496,25 @@ func _place_ride() -> void:
 ## Splinters, flying: [node, velocity (metres a real second), spin].
 var _shards: Array = []
 
-## A bone the round has gone through breaking: splinters thrown out of it
-## along the round's way, slowly, and a crack across it.
-func _shatter(p: Array) -> void:
+## A splinter, to be scaled: with a point to it, and not a little brick.
+static func _shard() -> Mesh:
+	return MeshKit.once(&"splinter", func() -> Mesh: return PrismMesh.new())
+
+## `n` splinters thrown out of a bone at `at`, along the round's way, slowly.
+func _splinter(at: Vector3, n: int) -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(p[0]) + _shards.size()
-	var at: Vector3 = ((p[3] as Vector3) + (p[4] as Vector3)) * 0.5
-	var n: int = 6 + int(_k * 3.0)
+	rng.seed = hash(at) + _shards.size()
 	for i in n:
 		var sh := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(rng.randf_range(0.002, 0.005), rng.randf_range(0.004, 0.012), rng.randf_range(0.002, 0.004))
-		sh.mesh = bm
+		sh.mesh = _shard()
 		sh.material_override = _mat(Organs.BONE, 1.0)
 		add_child(sh)
 		sh.position = at
 		sh.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU)
+		sh.scale = Vector3(rng.randf_range(0.002, 0.005), rng.randf_range(0.004, 0.013), rng.randf_range(0.001, 0.003))
 		var v: Vector3 = (_dir * rng.randf_range(0.4, 1.0) + Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1),
 			rng.randf_range(-1, 1)) * 0.6).normalized() * rng.randf_range(0.02, 0.07)
 		_shards.append([sh, v, Vector3(rng.randf_range(-6, 6), rng.randf_range(-6, 6), rng.randf_range(-6, 6))])
-	# the crack: dark, across the bone where it went through
-	var c := MeshInstance3D.new()
-	var cm := BoxMesh.new()
-	var r: float = maxf(float(p[12]), 0.012) * 2.6
-	cm.size = Vector3(r, 0.0015, r)
-	c.mesh = cm
-	c.material_override = _mat(Insides.CRACK, 1.0)
-	add_child(c)
-	c.transform = Transform3D(Basis.looking_at(_dir, Vector3.UP if absf(_dir.y) < 0.95 else Vector3.RIGHT)
-		* Basis(Vector3.RIGHT, PI * 0.5), at)
 
 func _process(delta: float) -> void:
 	# Only while the screen is the camera's that rode it in. Drawn over
@@ -493,14 +539,13 @@ func _process(delta: float) -> void:
 			queue_free()
 		return
 	# slowed right down inside whatever it is going through
-	var inside := false
-	for e in _lit:
-		if _s >= float(e[2]) and _s <= float(e[3]):
-			inside = true
+	var inside: bool = _met.any(func(m: Met) -> bool: return _s >= m.into and _s <= m.out)
 	_s += real * (SPEED_IN if inside else SPEED)
-	for e in _lit:
-		if not bool(e[4]) and _s >= float(e[2]):
-			_light(e)
+	for m in _met:
+		if _s >= m.into:
+			_light(m)
+		if _s >= m.done:
+			_leave(m)
 	for sd in _shards:
 		var sn := sd[0] as Node3D
 		if is_instance_valid(sn):
@@ -509,10 +554,9 @@ func _process(delta: float) -> void:
 			sd[1] = (sd[1] as Vector3) * (1.0 - minf(real * 0.6, 1.0))
 	# the lit ones beat
 	var pulse: float = 1.0 + 0.06 * sin(float(Time.get_ticks_msec()) * 0.014)
-	for e in _lit:
-		var mi := e[0] as MeshInstance3D
-		if is_instance_valid(mi) and mi.visible:
-			mi.scale = (mi.get_meta("base") as Vector3) * pulse
+	for m in _met:
+		if m.lit:
+			m.mesh.scale = (m.mesh.get_meta("base") as Vector3) * pulse
 	if _s >= _len - TAIL and is_instance_valid(_round):
 		# out the far side, and the round flies on: back onto it, at its
 		# calibre, from where it came out

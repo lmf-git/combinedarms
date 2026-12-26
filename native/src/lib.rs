@@ -23,6 +23,8 @@
 //! - `index`  cell keys, and the segment grid the world is indexed on
 //! - `drawn`  the ground as it is drawn, under a set of wheels
 //! - `solid`  what stands on it, as boxes, and what a line meets of them
+//! - `limp`   somebody who has fallen: his limbs, his joints and what they come up against
+//! - `fallen` the same in the game, and what there is round him
 //! - `sculpt` bodies and faces near to, as one closed surface
 //! - `face`   a head as it is drawn from across a street
 //! - `shapes` a mesh put together out of a few simple shapes
@@ -39,9 +41,11 @@ mod dips;
 mod discord;
 mod drawn;
 mod face;
+mod fallen;
 mod field;
 mod flight;
 mod index;
+mod limp;
 mod nav;
 mod panels;
 mod pieces;
@@ -52,8 +56,10 @@ mod sculpt;
 mod shapes;
 mod solid;
 mod sphere;
+mod steelwork;
 mod survey;
 mod tree;
+mod truss;
 mod walls;
 mod world;
 
@@ -1271,12 +1277,15 @@ impl Terra {
     /// The levelled town platforms, as (x, z, radius, height) quadruples, and
     /// the aerodromes as (x, z, yaw, elevation). Both have to be in before any
     /// road is routed: a road is surveyed against the ground as the towns have
-    /// already left it, and steered around the runways.
+    /// already left it, and steered around the runways. `over`: platforms laid
+    /// after the aerodromes (`World::over`), as `pads`.
     #[func]
-    fn set_world(&self, pads: PackedFloat32Array, fields: PackedFloat32Array) {
+    fn set_world(&self, pads: PackedFloat32Array, fields: PackedFloat32Array, over: PackedFloat32Array) {
         let mut w = World::default();
-        for c in pads.as_slice().chunks_exact(4) {
-            w.pads.push(Pad { x: c[0], z: c[1], r: c[2], y: c[3] });
+        for (list, to) in [(&pads, &mut w.pads), (&over, &mut w.over)] {
+            for c in list.as_slice().chunks_exact(4) {
+                to.push(Pad { x: c[0], z: c[1], r: c[2], y: c[3] });
+            }
         }
         for f in fields.as_slice().chunks_exact(4) {
             w.fields.push(Airfield { x: f[0], z: f[1], yaw: f[2], elev: f[3] });

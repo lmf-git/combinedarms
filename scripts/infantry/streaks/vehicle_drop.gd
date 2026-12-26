@@ -7,6 +7,9 @@ extends Node3D
 ## The vehicle being lowered. Made by the world's own spawner, stood where
 ## there is room for it, then lifted to the drop height and let down.
 var vehicle: Tank = null
+## One of the men sent for it, and it comes with its own crew, who drive off in it: nobody's
+## to walk up to.
+var crewed := false
 const FROM := 160.0
 const SINK := 9.0
 
@@ -20,6 +23,9 @@ func _ready() -> void:
 		return
 	_ground = vehicle.global_position.y
 	vehicle.freeze = true
+	if crewed:
+		# seen coming down on every screen (`NetUnits`)
+		vehicle.set_meta("strike", true)
 	vehicle.global_position += Vector3(0, FROM, 0)
 	# three canopies over it on risers
 	_canopies = Node3D.new()
@@ -54,11 +60,16 @@ func _land() -> void:
 	_down = true
 	vehicle.freeze = false
 	# his, for as long as it lasts: the map keeps it marked
-	vehicle.set_meta("dropped", true)
+	if crewed:
+		vehicle.ai = true
+		vehicle.remove_meta("strike")
+	else:
+		vehicle.set_meta("dropped", true)
 	Effects.dust(get_tree().current_scene, vehicle.global_position + Vector3(0, 0.5, 0), 6.0)
 	Sfx.play_at(get_tree().current_scene, "thump", vehicle.global_position, -2.0, 0.6, 400.0)
-	Sim.report("%s is down — walk up to it and press U to board" % vehicle.display_name(),
-		Sim.Ev.GOOD)
+	if not crewed:
+		Sim.report("%s is down — walk up to it and press U to board" % vehicle.display_name(),
+			Sim.Ev.GOOD)
 	# the canopies collapse and are cut away
 	if is_instance_valid(_canopies):
 		var tw := _canopies.create_tween()

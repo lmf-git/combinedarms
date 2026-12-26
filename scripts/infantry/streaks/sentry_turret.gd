@@ -129,8 +129,11 @@ func _destroyed(_by: Node) -> void:
 	alive = false
 	_target = null
 	var world := get_tree().current_scene
+	var was_by: Array = Effects.burst_by(null, team)
 	Effects.explosion(world, global_position + Vector3(0, 0.8, 0), 3.0, true)
-	Sim.report("%s %s knocked out" % ["your" if team == 0 else "their", what()],
+	Effects.burst_over(was_by)
+	var his: bool = owner_node is StreakHand and (owner_node as StreakHand).callsign == ""
+	Sim.report("%s %s knocked out" % ["their" if team != 0 else ("your" if his else "our"), what()],
 		Sim.Ev.BAD if team == 0 else Sim.Ev.GOOD)
 	# it slumps on its tripod, and is gone a little after
 	if is_instance_valid(_head):
@@ -208,10 +211,11 @@ func _physics_process(delta: float) -> void:
 	if off > 0.06 or _cd > 0.0:
 		return
 	var world := get_tree().current_scene
-	# his kill, but the feed puts it down to the turret (the rounds carry it)
+	# his kill (`Killstreaks.whose`), but the feed puts it down to the turret (the rounds
+	# carry it), and whoever is hit looks to the turret for it
 	var was: String = KillFeed.cause
 	KillFeed.cause = "sentry"
-	Firearm.fire(world, owner_node if is_instance_valid(owner_node) else self, team,
+	Firearm.fire(world, self, team,
 		Firearm.spec(GUN), _muzzle.global_position, dir, SPREAD, 1.0, false, Vector3.ZERO, _muzzle)
 	KillFeed.cause = was
 	rounds -= 1

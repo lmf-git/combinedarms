@@ -536,6 +536,9 @@ func tick_town() -> void:
 			built += 1
 			# half the footprint, from the instance scale
 			var halfw: float = maxf(xf.basis.x.length(), xf.basis.z.length()) * 0.5
+			# (a shop stands on its own forecourt, which is paved: `--waytest`)
+			if world.scenery.wayside.taken(Vector2(xf.origin.x, xf.origin.z)):
+				continue
 			var d := Sim.roads.road_distance(xf.origin.x, xf.origin.z)
 			if d < halfw + 4.0:
 				clash += 1

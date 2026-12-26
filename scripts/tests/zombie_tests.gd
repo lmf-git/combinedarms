@@ -190,9 +190,9 @@ func _gore_run(dir: String) -> void:
 	await _sculpted([zr.body], zc + Vector3(0, 0.1, -1.4), zc)
 	for i in 10:
 		await world.get_tree().process_frame
-	print("[gore] the worst one: %d holes, insides %s, damage at %s" % [zr.body.holes.size(), str(zr.body.has_insides),
+	print("[gore] the worst one: %d holes, insides %s, damage at %s" % [zr.body.holes.size(), str(zr.body.insides.keys()),
 		str(zr.body.inner_damage.keys())])
-	if not zr.body.has_insides:
+	if zr.body.insides.is_empty():
 		bad.append("the ribs and the gut through holes in him, but his insides not in him")
 	# from in front of him, whichever way he faces (his front is his -Z)
 	var fz: Vector3 = -zr.body.torso.global_basis.z.normalized()
@@ -468,7 +468,7 @@ func _organ_run(dir: String) -> void:
 	print("[organ] damage inside him: %d things, at %s" % [dn, str(fig.inner_damage.keys())])
 	if dn < 8:
 		bad.append("the rounds through him left little inside him")
-	Insides.give(fig)
+	Insides.give(fig, true)
 	fig.visible = true
 	for mi in fig.find_children("*", "MeshInstance3D", true, false):
 		if String(mi.name) != "Inside":
@@ -998,7 +998,7 @@ func _wound_run(dir: String) -> void:
 	var rd := Ragdoll.new()
 	rd.dress_as(b)
 	var took: bool = rd._sk != null
-	rd.spawn_from(b.global_transform, Vector3(0, 0, 1.5))
+	rd._going = Vector3(0, 0, 1.5)
 	world.add_child(rd)
 	b.queue_free()
 	print("[wound] the ragdoll took his sculpted body: %s" % str(took))
@@ -2107,6 +2107,11 @@ func _charge_run(dir: String) -> void:
 		var z_m: Variant = _held_zombie(mine.global_position + fwd * 3.0)
 		for i in 90:
 			await world.get_tree().physics_frame
+		# (armed first, however few ticks the picture took)
+		for i in 600:
+			if not is_instance_valid(mine) or mine.arm_t <= 0.0:
+				break
+			await world.get_tree().physics_frame
 		if not is_instance_valid(mine):
 			bad.append("the mine went off with nobody on it")
 		if is_instance_valid(mine) and is_instance_valid(z_m):
@@ -2310,7 +2315,7 @@ func _flash_run(dir: String) -> void:
 var _rp := false
 var _rp_t := 0
 var _rp_i := 0
-## How far the body's own floor got up into any limb.
+## How far into the ground any of them went.
 var _rp_in := 0.0
 
 func tick_range_pop() -> void:
@@ -2360,29 +2365,25 @@ func _range_pop_run() -> void:
 			if not is_instance_valid(fresh):
 				break
 			for k in fresh.bodies:
-				var rb: RigidBody3D = fresh.bodies[k]
+				var rb: Ragdoll.Limb = fresh.bodies[k]
 				if not is_instance_valid(rb):
 					continue
 				if rb.global_position.y - floor_y > top:
 					top = rb.global_position.y - floor_y
 					who = "%s@f%d" % [k, f]
-				if is_instance_valid(fresh._patch):
-					var ptop: float = (fresh._patch.global_position + fresh._patch.global_basis.y * 20.0).y
-					var bx: AABB = Ragdoll._box_of(rb)
-					for c in 8:
-						var h: Vector3 = bx.size * 0.5
-						var cn := Vector3(h.x if c & 1 else -h.x, h.y if c & 2 else -h.y, h.z if c & 4 else -h.z)
-						_rp_in = maxf(_rp_in, ptop - (rb.global_transform * (bx.get_center() + cn)).y)
 				if rb.linear_velocity.y > climb:
 					climb = rb.linear_velocity.y
 					who += " v:%s@f%d" % [k, f]
+			# (once he is on his way down: a man on his feet may have them in the turf)
+			if fresh.him.stands().y - floor_y < 1.2:
+				_rp_in = maxf(_rp_in, fresh.him.amiss().y)
 		if fresh == null:
 			gibs += 1
 			print("[rpop] no ragdoll (alive=%s)" % str(is_instance_valid(s) and s.alive))
 			continue
-		print("[rpop] body: highest limb %.2f m over the ground (%s), fastest climb %.1f m/s, posed=%s" % [top, who, climb, str(not fresh._posed.is_empty())])
+		print("[rpop] body: highest limb %.2f m over the ground (%s), fastest climb %.1f m/s" % [top, who, climb])
 		worst = Vector2(maxf(worst.x, top), maxf(worst.y, climb))
-	print("[rpop] floor into a limb at most %.2f m" % _rp_in)
+	print("[rpop] into the ground at most %.2f m" % _rp_in)
 	print("[rpop] RESULT worst %.2f m, %.1f m/s, %d without a ragdoll" % [worst.x, worst.y, gibs])
 	world.get_tree().quit()
 #endregion
@@ -2495,7 +2496,7 @@ func _range_bodies_run(dir: String) -> void:
 		for i in 120:
 			await world.get_tree().process_frame
 		print("[rbody] lying body shot: holes %d -> %d, marks %d -> %d, opened %s" % [h0, lying.holes.size(), m0,
-			lying.marks.size(), str(lying._opened)])
+			lying.marks.size(), str(lying.insides.keys())])
 		if lying.holes.size() <= h0:
 			bad.append("rounds into a body lying did not hole it")
 		var path: Array = Organs.trace_in(lying.frames(), from2, tc + (tc - from2) * 0.3)
@@ -3254,6 +3255,11 @@ func _run() -> void:
 	w._take(d)
 	_check(w.slots.size() == 2 and w.slots.has(pistol) and w.slots.has(Firearm.index_of("shotgun")),
 		"a shotgun goes beside the pistol, not in place of it (%s)" % str(w.slots))
+	# (a file of JSON gives every number back as 4.0)
+	land.stow(w)
+	var read_back: Dictionary = JSON.parse_string(JSON.stringify(land.kit))
+	_check(land._kit_ok(read_back) and (read_back["slots"] as Array).has(pistol),
+		"kept in a file and read back, the guns are still his (%s)" % str(read_back["slots"]))
 	var spare0: int = w.spare
 	var box := ZombieLoot.Supply.new()
 	box.what = "ammo"

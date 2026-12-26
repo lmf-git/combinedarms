@@ -89,18 +89,21 @@ func lead(aim: Vector3, from: Vector3) -> Vector3:
 	var v0: float = float(g.get("muzzle", 0.0))
 	if v0 <= 1.0:
 		return aim
-	var vt := _mark_velocity(aim)
+	# a long way out along the solution, so the mounts -- which lay from
+	# their own trunnions, a couple of metres from the muzzle -- read the
+	# direction and not the point
+	return from + laid_on(aim, from, v0, ac.linear_velocity, _mark_velocity(aim)) * 100000.0
+
+## Which way a round goes out of `from` at `v0`, carried along at `carried`, to come down on what
+## is at `aim` and moving at `vt`.
+static func laid_on(aim: Vector3, from: Vector3, v0: float, carried: Vector3, vt: Vector3) -> Vector3:
 	var dt: float = 1.0 / float(maxi(Engine.physics_ticks_per_second, 1))
 	var t: float = from.distance_to(aim) / v0
 	var d := aim - from
 	for i in 10:
-		d = aim + vt * t - from - ac.linear_velocity * t \
-			+ Vector3.UP * 4.905 * (t * t + t * dt)
+		d = aim + vt * t - from - carried * t + Vector3.UP * 4.905 * (t * t + t * dt)
 		t = d.length() / v0
-	# a long way out along the solution, so the mounts -- which lay from
-	# their own trunnions, a couple of metres from the muzzle -- read the
-	# direction and not the point
-	return from + d.normalized() * 100000.0
+	return d.normalized()
 
 ## The training and elevation the first mount needs for a point, in degrees,
 ## against its limits. For the harness: "cannot train" says nothing about which
